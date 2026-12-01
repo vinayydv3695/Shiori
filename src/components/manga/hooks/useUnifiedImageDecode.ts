@@ -4,6 +4,17 @@ import { useMangaContentStore } from '@/store/mangaReaderStore';
 import { api } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
 
+const PROXIED_ONLINE_IMAGE_SOURCES = new Set([
+    'toongod',
+    'weebrook',
+    'manhwahub',
+    'mangafire',
+    'toonily',
+    'toontop',
+    'manhwaread',
+    'mangadex',
+]);
+
 /**
  * Unified hook for image loading that works with both local and online sources.
  * 
@@ -147,9 +158,7 @@ export function useUnifiedImageDecode(
                     const activeSourceId = overrideSourceId || onlineSource.sourceId;
                     const activeChapterId = overrideChapterId || onlineSource.chapterId;
 
-                    // Route hotlink- and bot-protected online sources through backend proxy
-                    // so required Referer / Shiori User-Agent headers are applied.
-                    const needsProxy = ['toongod', 'weebrook', 'manhwahub', 'mangafire', 'toonily', 'toontop', 'manhwaread', 'mangadex'].includes(activeSourceId);
+                    const needsProxy = PROXIED_ONLINE_IMAGE_SOURCES.has(activeSourceId);
                     
                     if (needsProxy) {
                         // Check cache first
@@ -236,7 +245,7 @@ export async function preloadOnlinePages(
     centerPage: number,
     radius: number = 3
 ): Promise<void> {
-    const needsProxy = ['toongod', 'weebrook', 'manhwahub', 'mangafire', 'toonily', 'toontop', 'manhwaread'].includes(sourceId);
+    const needsProxy = PROXIED_ONLINE_IMAGE_SOURCES.has(sourceId);
     
     for (let offset = 1; offset <= radius; offset++) {
         const indices = [centerPage + offset, centerPage - offset].filter(

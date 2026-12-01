@@ -87,6 +87,11 @@ interface OnlineMangaDetailViewProps {
   onDownloadChapters?: (chapters: UnifiedChapter[]) => void;
   /** Download the whole manga (header "Download Manga" button). */
   onDownloadAll?: () => void;
+  /** Retry loading chapters after a failure. */
+  onRetryChapters?: () => void;
+  /** Launch interactive browser verification when a Cloudflare challenge blocks chapters. */
+  onVerifyCf?: () => void;
+  cfVerifying?: boolean;
 }
 
 export function OnlineMangaDetailView({
@@ -115,6 +120,9 @@ export function OnlineMangaDetailView({
   onDownloadChapter,
   onDownloadChapters,
   onDownloadAll,
+  onRetryChapters,
+  onVerifyCf,
+  cfVerifying = false,
 }: OnlineMangaDetailViewProps) {
   const parentRef = useRef<HTMLDivElement>(null);
 
@@ -841,7 +849,33 @@ export function OnlineMangaDetailView({
                     </div>
                   </div>
                 ) : chaptersError ? (
-                  <div className="p-8 text-center text-red-400">{chaptersError}</div>
+                  <div className="p-8 text-center flex flex-col items-center justify-center gap-3">
+                    <div className="text-sm text-red-400 max-w-md">{chaptersError}</div>
+                    {(onVerifyCf || onRetryChapters) && (
+                      <div className="flex items-center gap-2">
+                        {onVerifyCf && (
+                          <Button
+                            size="sm"
+                            variant="default"
+                            onClick={onVerifyCf}
+                            disabled={cfVerifying}
+                          >
+                            {cfVerifying ? "Verifying..." : "Verify in Browser"}
+                          </Button>
+                        )}
+                        {onRetryChapters && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={onRetryChapters}
+                            disabled={cfVerifying}
+                          >
+                            Retry
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 ) : filteredAndSortedChapters.length === 0 ? (
                   <div className="p-8 text-center text-muted-foreground/80">No chapters found</div>
                 ) : activeTab === 'CHAPTER' ? (

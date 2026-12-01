@@ -43,6 +43,42 @@ pub fn build_epub_with_report(
     opts: &BuildOptions,
     report: &mut ConversionReport,
 ) -> Result<(), ConversionError> {
+    build_epub_with_chapter_files(
+        book,
+        output_path,
+        opts,
+        report,
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// File values are XHTML body fragments; descriptors retain only chapter metadata.
+pub fn build_epub_with_chapter_files(
+    book: &OebBook,
+    output_path: &Path,
+    opts: &BuildOptions,
+    report: &mut ConversionReport,
+    chapter_files: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> Result<(), ConversionError> {
+    let result = (|| {
+        let mut file = std::fs::File::create(output_path)?;
+        build_epub_to_file(book, &mut file, opts, report, chapter_files)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(output_path);
+    }
+    result
+}
+
+/// Assemble into an already exclusively created, empty staging file.
+/// The caller owns cleanup and publication; no output path is reopened.
+pub fn build_epub_to_file<W: Write + Seek>(
+    book: &OebBook,
+    file: &mut W,
+    opts: &BuildOptions,
+    report: &mut ConversionReport,
+    chapter_files: &std::collections::HashMap<String, std::path::PathBuf>,
+) -> Result<(), ConversionError> {
     // Validate the TOC against the chapter set; dead entries are dropped
     // with a report item so the nav can never contain broken links
     // (IR-SPEC §3). Chapters may legitimately carry `#anchor` suffixes.
@@ -75,10 +111,9 @@ pub fn build_epub_with_report(
         );
     }
 
-    let result = (|| {
-        let file = std::fs::File::create(output_path)?;
+    (|| {
         let mut zip = zip::ZipWriter::new(BufWriter::new(file));
-        assemble_epub_zip(book, &toc, opts, &mut zip)?;
+        assemble_epub_zip(book, &toc, opts, &mut zip, chapter_files)?;
         let mut inner = zip
             .finish()
             .map_err(|e| ConversionError::Other(e.to_string()))?;
@@ -88,12 +123,7 @@ pub fn build_epub_with_report(
             .flush()
             .map_err(|e| ConversionError::Other(e.to_string()))?;
         Ok(())
-    })();
-    if result.is_err() {
-        // Never leave a partial EPUB behind on failure.
-        let _ = std::fs::remove_file(output_path);
-    }
-    result
+    })()
 }
 
 /// Backward-compatible wrapper with deterministic defaults.
@@ -140,6 +170,7 @@ fn assemble_epub_zip<W: Write + Seek>(
     toc: &[super::oeb::TocEntry],
     opts: &BuildOptions,
     zip: &mut zip::ZipWriter<W>,
+    chapter_files: &std::collections::HashMap<String, std::path::PathBuf>,
 ) -> Result<(), ConversionError> {
     // Deterministic archives (IR-SPEC §5): every entry pinned to 1980-01-01.
     let pinned = pinned_zip_time();
@@ -205,7 +236,15 @@ fn assemble_epub_zip<W: Write + Seek>(
         zip.start_file(&filename, deflated)
             .map_err(|e| ConversionError::Other(e.to_string()))?;
         let title = chapter.title.as_deref().unwrap_or(&book.title);
-        let xhtml = build_chapter_xhtml(&book.language, title, &chapter.html);
+        let body = chapter_files
+            .get(&chapter.id)
+            .map(std::fs::read_to_string)
+            .transpose()?;
+        let xhtml = build_chapter_xhtml(
+            &book.language,
+            title,
+            body.as_deref().unwrap_or(&chapter.html),
+        );
         zip.write_all(xhtml.as_bytes())
             .map_err(|e| ConversionError::Other(e.to_string()))?;
     }

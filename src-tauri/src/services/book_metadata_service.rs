@@ -13,12 +13,19 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[path = "book_metadata_search.rs"]
+mod search;
+
 // ═══════════════════════════════════════════════════════════
 // API TYPES
 // ═══════════════════════════════════════════════════════════
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookMetadata {
+    #[serde(default = "openlibrary_source")]
+    pub source: String,
+    #[serde(default)]
+    pub source_url: Option<String>,
     pub open_library_id: String, // e.g., "OL123M" or "OL456W"
     pub title: String,
     pub subtitle: Option<String>,
@@ -40,6 +47,10 @@ pub struct BookMetadata {
 pub struct AuthorInfo {
     pub name: String,
     pub key: Option<String>, // Open Library author key
+}
+
+fn openlibrary_source() -> String {
+    "openlibrary".to_string()
 }
 
 #[allow(dead_code)]
@@ -141,7 +152,7 @@ impl BookMetadataService {
     pub fn new() -> Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("Shiori/0.1.0 (https://github.com/yourusername/shiori)")
+ .user_agent(format!("Shiori/{} (https://github.com/vinayydv3695/Shiori)", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| ShioriError::Other(format!("Failed to create HTTP client: {}", e)))?;
 
@@ -379,6 +390,8 @@ impl BookMetadataService {
         };
 
         BookMetadata {
+            source: openlibrary_source(),
+            source_url: Some(format!("https://openlibrary.org{}", doc.key)),
             open_library_id: doc.key.trim_start_matches("/works/").to_string(),
             title: doc.title,
             subtitle: doc.subtitle,
@@ -427,6 +440,8 @@ impl BookMetadataService {
         let authors = self.resolve_author_refs(&work.authors).await;
 
         Ok(BookMetadata {
+            source: openlibrary_source(),
+            source_url: Some(format!("https://openlibrary.org/works/{}", work_id)),
             open_library_id: work_id.to_string(),
             title: work.title,
             subtitle: None,
@@ -525,6 +540,8 @@ impl BookMetadataService {
             .unwrap_or_default();
 
         Ok(BookMetadata {
+            source: openlibrary_source(),
+            source_url: None,
             open_library_id: "".to_string(), // Edition doesn't have a clean ID in response
             title: edition.title,
             subtitle: edition.subtitle,

@@ -10,6 +10,7 @@ interface MangaContentRowProps {
   icon?: React.ReactNode;
   items: CarouselItem[];
   loading?: boolean;
+  sourceId?: string;
   onItemClick?: (item: CarouselItem) => void;
   onViewAll?: () => void;
 }
@@ -19,6 +20,7 @@ export function MangaContentRow({
   icon,
   items,
   loading = false,
+  sourceId,
   onItemClick,
   onViewAll,
 }: MangaContentRowProps) {
@@ -115,6 +117,7 @@ export function MangaContentRow({
           {items.map((item) => (
             <div key={item.id} className="w-[128px] sm:w-[150px] md:w-[165px] lg:w-[175px] flex-shrink-0">
               <ModernBookCard
+                sourceId={sourceId}
                 id={item.id}
                 title={item.title}
                 coverUrl={item.coverUrl}

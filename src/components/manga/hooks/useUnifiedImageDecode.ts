@@ -147,8 +147,9 @@ export function useUnifiedImageDecode(
                     const activeSourceId = overrideSourceId || onlineSource.sourceId;
                     const activeChapterId = overrideChapterId || onlineSource.chapterId;
 
-                    // Check if we need to proxy the image (e.g., ToonGod needs Referer header)
-                    const needsProxy = ['toongod', 'weebrook', 'manhwahub', 'mangafire', 'toonily', 'toontop', 'manhwaread'].includes(activeSourceId);
+                    // Route hotlink- and bot-protected online sources through backend proxy
+                    // so required Referer / Shiori User-Agent headers are applied.
+                    const needsProxy = ['toongod', 'weebrook', 'manhwahub', 'mangafire', 'toonily', 'toontop', 'manhwaread', 'mangadex'].includes(activeSourceId);
                     
                     if (needsProxy) {
                         // Check cache first

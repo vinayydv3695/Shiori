@@ -1,4 +1,4 @@
-import { CheckCircle2, AlertCircle, Loader2, BookOpen, X, XCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Loader2, BookOpen, X, XCircle, Pause, Play, ShieldCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { DownloadProgress } from '@/store/onlineDownloadStore';
 
@@ -8,6 +8,9 @@ interface DownloadProgressBarProps {
   onClear?: () => void;
   /** Cancel an in-flight manga chapter download (F9); partial pages are kept for resume. */
   onCancel?: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
+  onVerify?: () => void;
 }
 
 /** Format bytes as "X.X MB" (1 decimal). */
@@ -15,7 +18,7 @@ function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel }: DownloadProgressBarProps) {
+export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel, onPause, onResume, onVerify }: DownloadProgressBarProps) {
   if (!progress) return null;
 
   const hasTotal = progress.total_bytes !== null && progress.total_bytes > 0;
@@ -26,12 +29,15 @@ export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel }: 
 
   const isPages = progress.unit === 'pages';
 
-  const downloaded = isPages ? `${progress.downloaded_bytes}` : formatMb(progress.downloaded_bytes);
-  const total = totalBytes !== null ? (isPages ? `${totalBytes}` : formatMb(totalBytes)) : null;
+  const downloaded = isPages || progress.unit === 'chapters' ? `${progress.downloaded_bytes}` : formatMb(progress.downloaded_bytes);
+  const total = totalBytes !== null ? (isPages || progress.unit === 'chapters' ? `${totalBytes}` : formatMb(totalBytes)) : null;
 
   const isDone = progress.status === 'completed';
   const isError = progress.status === 'error';
   const isCancelled = progress.status === 'cancelled';
+  const isActive = ['queued', 'resolving', 'downloading', 'assembling', 'importing'].includes(progress.status);
+  const isPaused = progress.status === 'paused';
+  const isChapters = progress.unit === 'chapters';
 
   return (
     <div className="p-4 rounded-2xl bg-card/90 border border-border/60 hover:border-primary/40 transition-all duration-300 shadow-sm backdrop-blur-xl group">
@@ -51,9 +57,18 @@ export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel }: 
               {isDone
                 ? 'Added to library'
                 : isError
-                  ? 'Download failed'
+                  ? (progress.error || 'Download failed')
                   : isCancelled
                     ? 'Cancelled — download again to resume'
+                    : progress.status === 'resolving'
+                      ? 'Finding a download source…'
+                    : progress.status === 'importing'
+                        ? 'Adding to your library…'
+                        : progress.status === 'assembling'
+                          ? 'Building EPUB…'
+                          : progress.status === 'paused'
+                            ? (progress.reason || 'Paused — resume when ready')
+                            : progress.status === 'queued' ? 'Queued…'
                     : isPages
                       ? (hasTotal ? `Downloading page ${progress.downloaded_bytes} of ${totalBytes}…` : 'Fetching chapter pages…')
                       : 'Downloading…'}
@@ -77,18 +92,33 @@ export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel }: 
               <XCircle className="w-3.5 h-3.5" />
               <span>Cancelled</span>
             </div>
-          ) : (
+          ) : isActive || isPaused ? (
             <div className="flex items-center gap-1.5 text-[10px] font-extrabold text-primary bg-primary/10 px-2.5 py-1 rounded-full border border-primary/20">
-              <Loader2 className="w-3 h-3 animate-spin" />
-              <span>{percent !== null ? `${percent}%` : 'Active'}</span>
+              {isPaused ? <Pause className="w-3 h-3" /> : <Loader2 className="w-3 h-3 animate-spin" />}
+              <span>{progress.status === 'paused' ? 'Paused' : progress.status === 'importing' ? 'Importing' : progress.status === 'assembling' ? 'Building EPUB' : percent !== null ? `${percent}%` : 'Active'}</span>
             </div>
-          )}
+          ) : null}
 
-          {!isDone && !isError && !isCancelled && onCancel && (
+          {onPause && (
+            <button onClick={onPause} aria-label="Pause download" title="Pause download" className="w-9 h-9 rounded-xl flex items-center justify-center text-muted-foreground/60 hover:text-foreground hover:bg-secondary transition-colors cursor-pointer">
+              <Pause className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onResume && (
+            <button onClick={onResume} aria-label="Resume download" title="Resume download" className="w-9 h-9 rounded-xl flex items-center justify-center text-muted-foreground/60 hover:text-primary hover:bg-primary/10 transition-colors cursor-pointer">
+              <Play className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onVerify && (
+            <button onClick={onVerify} aria-label="Verify source" title="Verify source" className="w-9 h-9 rounded-xl flex items-center justify-center text-amber-500 hover:bg-amber-500/10 transition-colors cursor-pointer">
+              <ShieldCheck className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {(isActive || isPaused) && onCancel && (
             <button
               onClick={onCancel}
               aria-label="Cancel download"
-              className="p-1 rounded-full text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
+              className="w-9 h-9 rounded-xl flex items-center justify-center text-muted-foreground/60 hover:text-destructive hover:bg-destructive/10 transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -129,11 +159,15 @@ export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel }: 
 
       <div className="flex items-center justify-between mt-2 text-[10px] text-muted-foreground font-semibold">
         <span className="tabular-nums">
-          {isPages
+          {isChapters
+            ? `${downloaded}${total ? ` / ${total}` : ''} chapters`
+            : isPages
             ? (isDone ? `${totalBytes || downloaded} pages` : hasTotal ? `${downloaded} / ${total} pages` : 'Connecting…')
-            : (isDone ? `${downloaded} MB` : total ? `${downloaded} MB / ${total} MB` : `${downloaded} MB`)}
+            : progress.status === 'resolving' ? 'Resolving LibGen link…'
+              : progress.status === 'importing' ? 'Finishing library import…'
+                : isDone ? `${downloaded} MB` : total ? `${downloaded} MB / ${total} MB` : `${downloaded} MB`}
         </span>
-        {!isDone && !isError && !isCancelled && percent !== null && (
+        {progress.status === 'downloading' && percent !== null && (
           <span className="font-bold text-primary">{percent}%</span>
         )}
       </div>

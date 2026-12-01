@@ -434,6 +434,7 @@ pub async fn set_source_config(
 #[tauri::command]
 pub async fn proxy_manga_image(
     state: State<'_, crate::AppState>,
+    cf_state: State<'_, crate::cloudflare::commands::CloudflareState>,
     source_id: String,
     image_url: String,
 ) -> Result<Vec<u8>> {
@@ -449,21 +450,12 @@ pub async fn proxy_manga_image(
         return Ok(cached);
     }
 
-    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
-
-    // Determine referer based on source
-    let referer = match source_id.as_str() {
-        "toongod" => Some("https://www.toongod.org/"),
-        "toonily" => Some("https://toonily.com/"),
-        "toontop" => Some("https://toontop.io/"),
-        "manhwaread" => Some("https://manhwaread.com/"),
-        "mangadex" => Some("https://mangadex.org/"),
-        "weebrook" => Some("https://weebrook.com/"),
-        "manhwahub" => Some("https://manhwahub.net/"),
-        "libgen" => Some("https://libgen.li/"),
-        "mangafire" => Some("https://mangafire.to/"),
-        _ => None,
-    };
+    let session_headers = crate::cloudflare::commands::session_headers_for_image(
+        &cf_state.store,
+        &source_id,
+        &image_url,
+    );
+    let referer = source_referer_for(&source_id);
 
     static HTTP_CLIENT: once_cell::sync::Lazy<reqwest::Client> = once_cell::sync::Lazy::new(|| {
         reqwest::Client::builder()
@@ -473,21 +465,7 @@ pub async fn proxy_manga_image(
     });
 
     let mut response = crate::guarded_get_with(&HTTP_CLIENT, &image_url, |req| {
-        let req = req
-            .header("User-Agent", user_agent)
-            .header(
-                "Accept",
-                "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-            )
-            .header("Accept-Language", "en-US,en;q=0.9")
-            .header("Sec-Fetch-Dest", "image")
-            .header("Sec-Fetch-Mode", "no-cors")
-            .header("Sec-Fetch-Site", "cross-site");
-        if let Some(ref_url) = referer {
-            req.header("Referer", ref_url)
-        } else {
-            req
-        }
+        apply_manga_image_headers(req, &source_id, &image_url, session_headers.as_ref(), referer)
     })
     .await
     .map_err(|e| ShioriError::Other(format!("Failed to fetch image: {}", e)))?;
@@ -674,17 +652,79 @@ impl Drop for DownloadCancelGuard {
     }
 }
 
-fn download_referer_for(source_id: &str) -> Option<&'static str> {
+fn is_mangadex_image_target(source_id: &str, image_url: &str) -> bool {
+    if source_id == "mangadex" {
+        return true;
+    }
+    url::Url::parse(image_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|h| {
+            h == "mangadex.org"
+                || h.ends_with(".mangadex.org")
+                || h.ends_with(".mangadex.network")
+        })
+}
+
+pub(crate) fn apply_manga_image_headers(
+    req: reqwest::RequestBuilder,
+    source_id: &str,
+    image_url: &str,
+    session_headers: Option<&(String, String)>,
+    referer: Option<&str>,
+) -> reqwest::RequestBuilder {
+    // MangaDex edge rejects browser User-Agent / Sec-Fetch-* headers without a browser
+    // challenge cookie, explicitly instructing non-browser clients to send an app UA.
+    if is_mangadex_image_target(source_id, image_url) {
+        let req = req
+            .header("User-Agent", "Shiori/1.0 (github.com/vinayydv3695/Shiori)")
+            .header("Accept", "image/*,*/*;q=0.8");
+        return if let Some(ref_url) = referer.or(Some("https://mangadex.org/")) {
+            req.header("Referer", ref_url)
+        } else {
+            req
+        };
+    }
+
+    let ua = session_headers
+        .map(|(u, _)| u.as_str())
+        .unwrap_or("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36");
+    let req = req
+        .header("User-Agent", ua)
+        .header(
+            "Accept",
+            "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        )
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .header("Sec-Fetch-Dest", "image")
+        .header("Sec-Fetch-Mode", "no-cors")
+        .header("Sec-Fetch-Site", "cross-site");
+    let req = if let Some((_, cookie_hdr)) = session_headers {
+        req.header("Cookie", cookie_hdr)
+    } else {
+        req
+    };
+    if let Some(ref_url) = referer {
+        req.header("Referer", ref_url)
+    } else {
+        req
+    }
+}
+
+pub(crate) fn source_referer_for(source_id: &str) -> Option<&'static str> {
     match source_id {
         "toongod" => Some("https://www.toongod.org/"),
         "toonily" => Some("https://toonily.com/"),
         "toontop" => Some("https://toontop.io/"),
-        "manhwaread" => Some("https://manhwaread.com/"),
+        "manhwaread" => Some("https://www.manhwaread.com/"),
         "mangadex" => Some("https://mangadex.org/"),
         "weebrook" => Some("https://weebrook.com/"),
         "manhwahub" => Some("https://manhwahub.net/"),
         "mangafire" => Some("https://mangafire.to/"),
         "libgen" => Some("https://libgen.li/"),
+        "royalroad" => Some("https://www.royalroad.com/"),
+        "scribblehub" => Some("https://www.scribblehub.com/"),
+        "annas-archive" => Some("https://annas-archive.gl/"),
         _ => None,
     }
 }
@@ -872,8 +912,10 @@ pub async fn download_manga_chapter_as_cbz(
     let pending = pending_page_indices(&parts_dir, total);
     let mut downloaded = total - pending.len();
 
-    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
-    let referer = download_referer_for(&source_id);
+    let cf_store = app_handle
+        .try_state::<crate::cloudflare::commands::CloudflareState>()
+        .map(|s| std::sync::Arc::clone(&s.store));
+    let referer = source_referer_for(&source_id);
 
     // Shared connection pool (slice F3): built once per process instead of
     // per chapter; reqwest::Client is Arc-backed so clones are cheap.
@@ -898,6 +940,8 @@ pub async fn download_manga_chapter_as_cbz(
     let page_jobs = pending.into_iter().map(|idx| {
         let page = pages[idx].clone();
         let referer = referer;
+        let source_id = source_id.clone();
+        let cf_store = cf_store.clone();
         let cancel = std::sync::Arc::clone(&cancel_flag);
         async move {
             // Cooperative cancel (slice F9): checked before the request and
@@ -915,20 +959,16 @@ pub async fn download_manga_chapter_as_cbz(
                 )));
             }
 
-            let mut req = DOWNLOAD_CLIENT
-                .get(&page.url)
-                .header("User-Agent", user_agent)
-                .header(
-                    "Accept",
-                    "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-                )
-                .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Sec-Fetch-Dest", "image")
-                .header("Sec-Fetch-Mode", "no-cors")
-                .header("Sec-Fetch-Site", "cross-site");
-            if let Some(ref_url) = referer {
-                req = req.header("Referer", ref_url);
-            }
+            let session_headers = cf_store.as_ref().and_then(|store| {
+                crate::cloudflare::commands::session_headers_for_image(store, &source_id, &page.url)
+            });
+            let req = apply_manga_image_headers(
+                DOWNLOAD_CLIENT.get(&page.url),
+                &source_id,
+                &page.url,
+                session_headers.as_ref(),
+                referer,
+            );
 
             let response = req
                 .send()
@@ -1619,6 +1659,117 @@ pub async fn annas_archive_download(
 }
 
 #[cfg(test)]
+#[path = "direct_book_tests.rs"]
+mod direct_book_tests;
+
+async fn validate_direct_book(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).map_err(|_| ShioriError::Other("Downloaded book is empty or truncated".into()))?;
+    let format = if magic == *b"PK\x03\x04" {
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?)
+            .map_err(|_| ShioriError::Other("Invalid downloaded book archive".into()))?;
+        let mut mimetype = String::new();
+        archive.by_name("mimetype")
+            .map_err(|_| ShioriError::Other("Downloaded ZIP is not an EPUB".into()))?
+            .take(64).read_to_string(&mut mimetype)?;
+        if mimetype.trim() != "application/epub+zip" {
+            return Err(ShioriError::Other("Downloaded ZIP is not an EPUB".into()));
+        }
+        "epub".to_string()
+    } else {
+        crate::services::format_detector::detect_format(path).await?
+    };
+    if !matches!(format.as_str(), "epub" | "pdf" | "mobi" | "azw3" | "fb2") {
+        return Err(ShioriError::Other("LibGen returned HTML, a challenge, or an unsupported book format; verify the source and retry".into()));
+    }
+    if !crate::services::format_detector::validate_file_integrity(path, &format).await? {
+        return Err(ShioriError::Other("Downloaded book failed integrity validation".into()));
+    }
+    Ok(format)
+}
+
+/// Returns a validated file for the existing `import_books` workflow; no new queue.
+#[tauri::command]
+pub async fn source_download_book(
+    app_handle: tauri::AppHandle,
+    state: State<'_, crate::AppState>,
+    source_id: String,
+    content_id: String,
+    title_hint: Option<String>,
+) -> Result<String> {
+    use crate::sources::libgen::LibgenSource;
+    if source_id != "libgen" {
+        return Err(ShioriError::Validation("Direct book download is not supported for this source".into()));
+    }
+    LibgenSource::validate_md5(&content_id)?;
+    let source = get_enabled_source(&state, &source_id).await?;
+    let source = source.as_any().downcast_ref::<LibgenSource>()
+        .ok_or_else(|| ShioriError::Other("LibGen source type mismatch".into()))?;
+    let _download_guard = crate::ActiveDownloads::increment(app_handle.state::<crate::ActiveDownloads>());
+    let cancel = app_handle.state::<crate::ActiveDownloads>().register_cancel(&content_id);
+    let _cancel_guard = DownloadCancelGuard { app: app_handle.clone(), chapter_id: content_id.clone() };
+    let title = title_hint.unwrap_or_else(|| content_id.clone());
+    let emit = |status: &str, downloaded: u64, total: Option<u64>| {
+        let _ = app_handle.emit("online-book-download-progress", serde_json::json!({
+            "target_id": content_id, "status": status,
+            "downloaded_bytes": downloaded, "total_bytes": total
+        }));
+    };
+    emit("resolving", 0, None);
+    let result = async {
+        let cookie = app_handle.store("sources.json")
+            .map_err(|e| ShioriError::Other(e.to_string()))?
+            .get("libgen.authCookie").and_then(|value| value.as_str().map(str::to_owned));
+        let mut response = tokio::time::timeout(Duration::from_secs(90), source.resolve_download(&content_id, cookie.as_deref()))
+            .await.map_err(|_| ShioriError::Other("LibGen resolution timed out; verify the source and retry".into()))??;
+        let prefs = crate::commands::preferences::get_user_preferences(state.clone()).await?;
+        let directory = if !prefs.default_import_path.is_empty() && !prefs.default_import_path.starts_with("content://") {
+            PathBuf::from(&prefs.default_import_path).join("Online Books")
+        } else { fallback_download_dir(&app_handle) };
+        tokio::fs::create_dir_all(&directory).await?;
+        let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
+        let total = response.content_length();
+        let mut downloaded = 0u64;
+        let mut last_emit = Instant::now() - Duration::from_millis(250);
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(ShioriError::Other("download cancelled".into()));
+            }
+            let chunk = tokio::time::timeout(Duration::from_secs(30), response.chunk()).await
+                .map_err(|_| ShioriError::Other("LibGen download stalled".into()))?
+                .map_err(|e| ShioriError::Other(format!("LibGen download failed: {e}")))?;
+            let Some(chunk) = chunk else { break };
+            downloaded += chunk.len() as u64;
+            if downloaded > 1024 * 1024 * 1024 {
+                return Err(ShioriError::Other("Book exceeds 1 GiB download limit".into()));
+            }
+            temporary.write_all(&chunk)?;
+            if last_emit.elapsed() >= Duration::from_millis(250) {
+                emit("downloading", downloaded, total);
+                last_emit = Instant::now();
+            }
+        }
+        temporary.flush()?;
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(ShioriError::Other("download cancelled".into()));
+        }
+        let format = validate_direct_book(temporary.path()).await?;
+        let destination = directory.join(format!("{}-{}.{}", sanitize_filename(&title), uuid::Uuid::new_v4(), format));
+        temporary.persist_noclobber(&destination)
+            .map_err(|e| ShioriError::Other(format!("Failed to save downloaded book: {}", e.error)))?;
+        emit("completed", downloaded, total);
+        Ok(destination.to_string_lossy().into_owned())
+    }.await;
+    if let Err(error) = &result {
+        emit("failed", 0, None);
+        let _ = app_handle.emit("download_failed", serde_json::json!({"title": title, "error": error.to_string()}));
+    }
+    result
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::sources::registry::SourceRegistry;
@@ -1926,5 +2077,44 @@ mod parts_protocol_tests {
             pending_page_indices(&root.path().join("missing"), 2),
             vec![0, 1]
         );
+    }
+}
+
+#[cfg(test)]
+mod image_header_tests {
+    use super::apply_manga_image_headers;
+
+    #[test]
+    fn mangadex_image_headers_avoid_browser_ua_and_sec_fetch() {
+        let client = reqwest::Client::new();
+        let req = apply_manga_image_headers(
+            client.get("https://uploads.mangadex.org/covers/abc/def.jpg"),
+            "generic",
+            "https://uploads.mangadex.org/covers/abc/def.jpg",
+            None,
+            None,
+        )
+        .build()
+        .unwrap();
+        assert_eq!(
+            req.headers().get(reqwest::header::USER_AGENT).unwrap().to_str().unwrap(),
+            "Shiori/1.0 (github.com/vinayydv3695/Shiori)"
+        );
+        assert!(req.headers().get("sec-fetch-dest").is_none());
+        assert_eq!(
+            req.headers().get(reqwest::header::REFERER).unwrap().to_str().unwrap(),
+            "https://mangadex.org/"
+        );
+
+        let hotlink_req = apply_manga_image_headers(
+            client.get("https://www.toongod.org/cover.jpg"),
+            "toongod",
+            "https://www.toongod.org/cover.jpg",
+            None,
+            Some("https://www.toongod.org/"),
+        )
+        .build()
+        .unwrap();
+        assert!(hotlink_req.headers().get("sec-fetch-dest").is_some());
     }
 }

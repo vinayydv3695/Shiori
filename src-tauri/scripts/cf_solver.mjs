@@ -1,242 +1,152 @@
 #!/usr/bin/env node
-/**
- * cf_solver.mjs  —  Shiori Cloudflare Challenge Solver  (v5 — visible-only)
- *
- * Usage:
- *   node cf_solver.mjs <url> visible <timeout_secs>
- *
- * Output (stdout, last JSON line):
- *   { "cookies": [...], "user_agent": "...", "final_url": "..." }
- *
- * Exit codes:  0 = success   1 = challenge not solved
- *
- * SECURITY POSTURE:
- *   This script is invoked ONLY by the user-initiated `cf_solve` command
- *   (Settings → Verify). It opens a fully visible browser with NO automation:
- *   no stealth flags, no auto-clicking, no token extraction. The user
- *   completes any Cloudflare/Turnstile verification themselves in the window.
- */
+import { chromium } from 'playwright';
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 
-import { chromium }   from 'playwright';
-import { execSync }   from 'child_process';
-import { existsSync } from 'fs';
-
-const [, , targetUrl, modeArg, timeoutArg] = process.argv;
-
-if (!targetUrl) {
-  console.error('Usage: node cf_solver.mjs <url> visible <timeout_secs>');
-  process.exit(1);
+export function browserCandidates(platform = process.platform, env = process.env) {
+  if (platform === 'win32') return [env.LOCALAPPDATA, env.PROGRAMFILES, env['PROGRAMFILES(X86)'], env.ProgramFiles, env['ProgramFiles(x86)']]
+    .filter(Boolean).flatMap(root => ['Google/Chrome/Application/chrome.exe', 'Microsoft/Edge/Application/msedge.exe',
+      'BraveSoftware/Brave-Browser/Application/brave.exe'].map(file => path.win32.join(root, file)));
+  return ['/usr/bin/google-chrome-stable', '/usr/bin/google-chrome', '/usr/bin/google-chrome-beta',
+    '/opt/google/chrome/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium',
+    '/usr/bin/brave-browser', '/usr/bin/brave-browser-stable', '/usr/bin/brave', '/usr/bin/brave-origin-beta',
+    '/opt/brave.com/brave/brave', '/snap/bin/brave',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser'];
 }
 
-if (modeArg !== 'visible') {
-  console.error('[solver] Only visible mode is supported — no headless automation.');
-  process.exit(1);
-}
-
-const timeoutMs   = parseInt(timeoutArg || '120', 10) * 1000;
-
-// ─── Find system Chrome ───────────────────────────────────────────────────────
-
-const CHROME_CANDIDATES = [
-  // Google Chrome
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/google-chrome',
-  '/usr/bin/google-chrome-beta',
-  '/opt/google/chrome/google-chrome',
-  // Chromium
-  '/usr/bin/chromium',
-  '/usr/bin/chromium-browser',
-  '/snap/bin/chromium',
-  // Brave
-  '/usr/bin/brave-browser',
-  '/usr/bin/brave-browser-stable',
-  '/usr/bin/brave',
-  '/usr/bin/brave-origin-beta',
-  '/opt/brave.com/brave/brave',
-  '/snap/bin/brave',
-  // macOS
-  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-  '/Applications/Chromium.app/Contents/MacOS/Chromium',
-];
-
-// Cheap sanity check: the candidate must actually run and print a version.
-function isRunnable(p) {
-  try {
-    execSync(`"${p}" --version`, { encoding: 'utf8', timeout: 5000, stdio: 'ignore' });
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
-function findSystemChrome() {
-  for (const p of CHROME_CANDIDATES) {
-    if (existsSync(p) && isRunnable(p)) {
-      console.error(`[solver] Using: ${p}`);
-      return p;
-    }
-  }
-  for (const cmd of ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave-browser', 'brave']) {
+export function findSystemChrome(platform = process.platform, env = process.env, exists = existsSync, execute = execFileSync) {
+  const installed = browserCandidates(platform, env).find(exists);
+  if (installed) return installed;
+  for (const command of platform === 'win32' ? ['chrome.exe', 'msedge.exe', 'brave.exe']
+    : ['google-chrome-stable', 'google-chrome', 'chromium', 'chromium-browser', 'brave-browser', 'brave']) {
     try {
-      const p = execSync(`which ${cmd} 2>/dev/null`, { encoding: 'utf8' }).trim();
-      if (p && existsSync(p) && isRunnable(p)) { console.error(`[solver] Using (PATH): ${p}`); return p; }
-    } catch (_) { /* skip */ }
+      const found = execute(platform === 'win32' ? 'where.exe' : 'which', [command],
+        { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\r?\n/).find(exists);
+      if (found) return found;
+    } catch { /* Try the next installed browser. */ }
   }
-  console.error('[solver] WARNING: No system Chrome found — bundled Chromium may not pass CF Turnstile');
-  return null;
+  return undefined;
 }
 
-// ─── Cookie helpers ───────────────────────────────────────────────────────────
-
-function transformCookies(browserCookies) {
-  return browserCookies.map(c => ({
-    name:      c.name,
-    value:     c.value,
-    domain:    c.domain.startsWith('.') ? c.domain.slice(1) : c.domain,
-    path:      c.path || '/',
-    expires:   c.expires > 0 ? Math.floor(c.expires) : 0,
-    http_only: c.httpOnly  || false,
-    secure:    c.secure    || false,
-    same_site: c.sameSite  || null,
-  }));
-}
-
-function findClearanceFor(cookies, targetHost) {
-  // Extract just the TLD+1 from targetHost for matching.
-  const parts = targetHost.replace(/^https?:\/\//, '').split('/')[0].split('.');
-  const tld1  = parts.slice(-2).join('.');
-  return cookies.find(c => {
-    const d = c.domain.replace(/^\./, '');
-    return c.name === 'cf_clearance' && (d === tld1 || d.endsWith('.' + tld1));
-  });
-}
-
-// ─── Main solver ──────────────────────────────────────────────────────────────
-
-async function runSolver() {
-  const executablePath = findSystemChrome();
-
-  const browser = await chromium.launch({
-    headless: false,
-    executablePath: executablePath || undefined,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--window-size=1366,768',
-      '--lang=en-US',
-    ],
-  });
-
-  const context = await browser.newContext({
-    locale:            'en-US',
-    timezoneId:        'America/New_York',
-    viewport:          { width: 1366, height: 768 },
-    acceptDownloads:   false,
-    javaScriptEnabled: true,
-  });
-
-  const page = await context.newPage();
-  page.setDefaultTimeout(timeoutMs);
-  page.setDefaultNavigationTimeout(timeoutMs);
-
-  let finalUrl  = targetUrl;
-  let userAgent = '';
-
+const canonicalHost = host => host.toLowerCase().replace(/^www\./, '');
+export function sameSource(url, target) {
   try {
-    console.error(`[solver] Navigating (visible) → ${targetUrl}`);
-    await page.goto(targetUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+    const parsed = new URL(url);
+    const source = new URL(target);
+    return ['http:', 'https:'].includes(parsed.protocol) && parsed.protocol === source.protocol &&
+      parsed.port === source.port && !parsed.username && !parsed.password &&
+      canonicalHost(parsed.hostname) === canonicalHost(source.hostname);
+  } catch { return false; }
+}
 
-    userAgent = await page.evaluate(() => navigator.userAgent).catch(() => '');
-    console.error(`[solver] UA: ${userAgent.slice(0, 100)}`);
+export function relevantCookies(cookies, host, now = Date.now() / 1000) {
+  return cookies.filter(c => {
+    const domain = c.domain.toLowerCase().replace(/^\./, '');
+    const source = canonicalHost(host);
+    return (domain === source || domain === `www.${source}`) &&
+      typeof c.value === 'string' && c.value.trim().length > 0 &&
+      (c.expires === -1 || c.expires === 0 || c.expires > now);
+  });
+}
 
-    console.error('[solver] ▶ Browser window is open. If a challenge appears, complete it yourself.');
-    console.error('[solver] ▶ Waiting for cf_clearance — no automatic interaction is performed.');
+// Runs in the visible browser; script tags mentioning Cloudflare are not challenge evidence.
+export function inspectDocument() {
+  const text = (document.body?.innerText || '').trim();
+  const heading = document.title.trim();
+  const visible = selector => [...document.querySelectorAll(selector)].some(el => el.getClientRects().length > 0);
+  const challenge = /^(just a moment|checking your browser|verify you are human|performing security verification|enable javascript and cookies to continue)(?:[.!\s]*|[.!\s]*\|\s*cloudflare)$/i.test(heading) ||
+    visible('#challenge-running, #challenge-stage, form#challenge-form');
+  const error = /access denied|attention required|internal server error|bad gateway|service unavailable|this site can.t be reached|error\s*(?:403|404|500|502|503|520|521|522|523|524)\b/i.test(heading) ||
+    visible('#cf-error-details, .cf-error-details') || /^(sign in|log in|login)\b/i.test(document.title);
+  const toonReady = visible('.page-item-detail a[href], .c-tabs-item__content a[href], .c-page__content .post-title a[href], .profile-manga .post-title, .reading-content img, .listing-chapters_wrap a[href]');
+  const genericReady = visible('main a[href], article a[href], .page-item-detail a[href], .c-tabs-item__content a[href], .manga-list a[href], .manga-detail, .reading-content img');
+  return { challenge, error, nonblank: text.length > 0, toonReady, genericReady };
+}
 
-    const deadline = Date.now() + timeoutMs;
-    let   lastLog  = 0;
+export function verificationReady(target, current, status, evidence) {
+  const toon = /(^|\.)toongod\./i.test(new URL(target).hostname);
+  return sameSource(current, target) && status >= 200 && status < 300 &&
+    !evidence.challenge && !evidence.error && evidence.nonblank && (toon ? evidence.toonReady : evidence.genericReady);
+}
 
-    while (Date.now() < deadline) {
-      const raw     = await context.cookies().catch(() => []);
-      const cookies = transformCookies(raw);
+function transformCookies(cookies) {
+  return cookies.map(c => ({ name: c.name, value: c.value, domain: c.domain.replace(/^\./, ''),
+    path: c.path || '/', expires: c.expires > 0 ? Math.floor(c.expires) : 0,
+    http_only: c.httpOnly || false, secure: c.secure || false, same_site: c.sameSite || null }));
+}
 
-      // Check for cf_clearance on the target domain.
-      const clearance = findClearanceFor(cookies, targetUrl);
-      if (clearance) {
-        // Never log the cookie value (or even a prefix) — presence only.
-        console.error('[solver] ✓ cf_clearance present');
-        finalUrl = page.url();
-
-        // Short settle wait for any trailing cookies.
-        await page.waitForTimeout(1000);
-        const settled = transformCookies(await context.cookies().catch(() => raw));
-
-        // Return only relevant cookies (target domain + CF cookies).
-        const host = new URL(targetUrl).hostname.split('.').slice(-2).join('.');
-        const relevant = settled.filter(c =>
-          c.domain.includes(host) ||
-          c.name === 'cf_clearance' ||
-          c.name === '__cf_bm'      ||
-          c.name === '__cflb'       ||
-          c.name === '__cfruid'
-        );
-
-        const result = {
-          cookies:    relevant.length ? relevant : settled,
-          user_agent: userAgent,
-          final_url:  page.url(),
-        };
-        console.log(JSON.stringify(result));
-        await browser.close().catch(() => {});
-        return true;
-      }
-
-      // Log status every 5s.
-      const now = Date.now();
-      if (now - lastLog > 5000) {
-        lastLog = now;
-        const remaining = Math.ceil((deadline - now) / 1000);
-        const content   = await page.content().catch(() => '');
-        const lo        = content.toLowerCase();
-
-        if (lo.includes('just a moment') || lo.includes('checking your browser') || lo.includes('challenge-platform')) {
-          console.error(`[solver] CF challenge visible — complete it in the window (${remaining}s left)`);
-        } else if (lo.includes('verify you are human')) {
-          console.error(`[solver] Turnstile waiting for manual click — ${remaining}s left`);
-        } else if (content.length > 5000 && !lo.includes('challenge')) {
-          // Real content without cf_clearance (CF not enforcing on this request).
-          console.error('[solver] Real content loaded without cf_clearance — accepting');
-          const result = { cookies, user_agent: userAgent, final_url: page.url() };
-          console.log(JSON.stringify(result));
-          await browser.close().catch(() => {});
-          return true;
-        } else {
-          console.error(`[solver] Waiting for cf_clearance — ${remaining}s left | ${page.url().slice(0, 60)}`);
-        }
-      }
-
-      await page.waitForTimeout(1000);
+export async function runSolver(target, timeoutMs, profileRoot, navTimeoutMs = 30000, browserType = chromium) {
+  const host = new URL(target).hostname;
+  const profile = path.join(profileRoot || path.join(process.env.LOCALAPPDATA || tmpdir(), 'shiori-cf-profiles'), host.replace(/[^a-z0-9.-]/gi, '_'));
+  let context;
+  try {
+    try {
+      context = await browserType.launchPersistentContext(profile, {
+        headless: false, executablePath: findSystemChrome(), viewport: null, timeout: Math.min(30000, timeoutMs),
+      });
+    } catch {
+      throw new Error('Could not open the dedicated verification profile. Close any other Shiori verification window for this host and check browser installation/profile permissions.');
     }
-
-    // Timeout — collect whatever we have.
-    const raw     = await context.cookies().catch(() => []);
-    const cookies = transformCookies(raw);
-    console.error(`[solver] Timed out. Cookies collected: ${cookies.filter(c => c.name === 'cf_clearance').length} cf_clearance`);
-    console.log(JSON.stringify({ cookies, user_agent: userAgent, final_url: page.url() }));
-
-  } catch (err) {
-    console.error(`[solver] Error: ${err.message}`);
-    const raw = await context.cookies().catch(() => []);
-    console.log(JSON.stringify({ cookies: transformCookies(raw), user_agent: userAgent, final_url: finalUrl }));
-  } finally {
-    await browser.close().catch(() => {});
-  }
-
-  return false;
+    const page = context.pages()[0] || await context.newPage();
+    let closed = false;
+    context.on('close', () => { closed = true; });
+    page.on('close', () => { closed = true; });
+    let navigation = { url: '', status: 0 };
+    page.on('response', response => {
+      if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) navigation = { url: response.url(), status: response.status() };
+    });
+    page.on('requestfailed', request => {
+      if (request.isNavigationRequest() || /\/cdn-cgi\/challenge-platform\//.test(request.url()))
+        console.error('[solver] Navigation or challenge request failed. Check connectivity/browser diagnostics; server policy may still reject this browser.');
+    });
+    const deadline = Date.now() + timeoutMs;
+    console.error('[solver] Visible browser open. Complete verification manually; close the window to cancel.');
+    try { await page.goto(target, { waitUntil: 'domcontentloaded', timeout: Math.min(navTimeoutMs, timeoutMs) }); }
+    catch { console.error('[solver] Initial navigation did not complete. Waiting for a successful source-page navigation.'); }
+    let lastLog = 0;
+    while (Date.now() < deadline) {
+      if (closed || page.isClosed()) throw new Error('Verification cancelled: browser window was closed.');
+      try {
+        const evidence = await page.evaluate(inspectDocument);
+        if (navigation.url === page.url() && verificationReady(target, page.url(), navigation.status, evidence)) {
+          const cookies = relevantCookies(await context.cookies(), host);
+          const user_agent = await page.evaluate(() => navigator.userAgent);
+          if (!user_agent) throw new Error('Browser returned no User-Agent.');
+          return { cookies: transformCookies(cookies), user_agent, final_url: page.url() };
+        }
+        if (Date.now() - lastLog > 5000) {
+          lastLog = Date.now();
+          console.error(evidence.challenge ? '[solver] Challenge still visible; waiting for manual completion.' : '[solver] Waiting for a successful source page with recognizable content.');
+        }
+      } catch (error) {
+        if (closed || page.isClosed()) throw new Error('Verification cancelled: browser window was closed.');
+        // Manual navigation can replace the JavaScript execution context.
+        if (!/execution context|navigation|target.*closed/i.test(error.message)) throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    throw new Error('Verification timed out without a confirmed source page. A cookie alone is not proof; server policy may still reject this browser.');
+  } finally { await context?.close().catch(() => {}); }
 }
 
 async function main() {
-  const ok = await runSolver();
-  process.exit(ok ? 0 : 1);
+  const [, , target, mode, seconds = '150', profileRoot, navSeconds = '30'] = process.argv;
+  try {
+    const url = new URL(target);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || mode !== 'visible' ||
+      !Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || !Number.isFinite(Number(navSeconds)) || Number(navSeconds) <= 0)
+      throw new Error('Invalid arguments: expected an HTTP(S) URL, visible mode, and positive timeouts.');
+    console.log(JSON.stringify(await runSolver(target, Number(seconds) * 1000, profileRoot, Number(navSeconds) * 1000)));
+  } catch (error) {
+    // Playwright errors may contain URL query tokens; never relay them verbatim.
+    const safe = /^(Verification |Could not open|Invalid arguments|Browser returned)/.test(error.message);
+    console.error(`[solver] ${safe ? error.message : 'Verification failed. Check the browser installation and visible window.'}`);
+    process.exitCode = 1;
+  }
 }
-
-main();
+if (process.argv[1] === 'dummy_pad' || (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href)) await main();

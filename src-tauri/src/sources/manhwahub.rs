@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    challenge, Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceError,
+    SourceHealth, SourceMeta,
 };
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -65,8 +66,8 @@ impl ManhwahubEngine {
     fn new(category: &'static str) -> Result<Self> {
         let client = reqwest::Client::builder()
             .user_agent(USER_AGENTS[0])
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(10))
+            .connect_timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::limited(8))
             .cookie_store(true)
             .build()
@@ -110,20 +111,55 @@ impl ManhwahubEngine {
             .send()
             .await
             .map_err(|e| {
-                ShioriError::Other(format!("Manhwahub fetch failed for {}: {}", url, e))
+                log::warn!("[source:manhwahub] request failed for {}: {}", url, e);
+                ShioriError::Source(SourceError::Network)
             })?;
 
-        if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| {
+            log::warn!("[source:manhwahub] failed reading body for {}: {}", url, e);
+            ShioriError::Source(SourceError::Network)
+        })?;
+
+        if let Some(err) = challenge::detect_challenge(status, &text) {
+            return Err(ShioriError::Source(err));
+        }
+
+        if !status.is_success() {
             return Err(ShioriError::Other(format!(
                 "Manhwahub returned HTTP {} for {}",
-                resp.status(),
-                url
+                status, url
             )));
         }
 
-        resp.text()
+        Ok(text)
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let headers = Self::browser_headers(Some(BASE_URL));
+        let resp = match self
+            .client
+            .get(format!("{}/", BASE_URL))
+            .headers(headers)
+            .send()
             .await
-            .map_err(|e| ShioriError::Other(format!("Manhwahub read body failed: {}", e)))
+        {
+            Ok(r) => r,
+            Err(_) => return Ok(SourceHealth::Unavailable),
+        };
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if let Some(err) = challenge::detect_challenge(status, &body) {
+            return Ok(match err {
+                SourceError::CloudflareChallenge => SourceHealth::Blocked,
+                _ => SourceHealth::Unavailable,
+            });
+        }
+        Ok(if status.is_success() {
+            SourceHealth::Available
+        } else {
+            SourceHealth::Unavailable
+        })
     }
 
     // ── URL helpers ───────────────────────────────────────────────────────────
@@ -308,6 +344,7 @@ impl ManhwahubEngine {
 
         let html = match self.fetch(&url).await {
             Ok(h) => h,
+            Err(err @ ShioriError::Source(_)) => return Err(err),
             Err(e) => {
                 // If search API is broken (500), fallback to guessing the webtoon URL
                 let slug = query
@@ -426,13 +463,16 @@ impl ManhwahubEngine {
             }
         }
 
-        // Fall back to unfiltered if genre filtering fails
+        // Fall back to unfiltered only if the filtered query failed on a healthy host
+        // (do not retry a second full timeout when the host is unreachable or CF-blocked).
         let html = match self.fetch(&url).await {
             Ok(h) => h,
+            Err(err @ ShioriError::Source(_)) => return Err(err),
             Err(e) => {
                 let fallback = format!("{}/{}?{}", BASE_URL, page_segment, order_param);
                 match self.fetch(&fallback).await {
                     Ok(fb) => fb,
+                    Err(fb_err @ ShioriError::Source(_)) => return Err(fb_err),
                     Err(fb_err) => {
                         return Err(ShioriError::Other(format!(
                             "Manhwahub browse failed. URL: {} (Err: {}). Fallback: {} (Err: {})",
@@ -681,6 +721,10 @@ impl Source for ManhwahubSource {
             requires_api_key: false,
             nsfw: false,
         }
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        self.engine.health_check().await
     }
 
     async fn search(&self, query: &str, page: u32) -> Result<Vec<SearchResult>> {

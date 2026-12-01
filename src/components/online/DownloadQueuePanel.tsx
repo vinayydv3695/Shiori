@@ -1,8 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { create } from 'zustand';
 import { Download, X, Inbox, CheckCircle2, Loader2 } from 'lucide-react';
 import { useOnlineDownloadStore, type DownloadProgress } from '@/store/onlineDownloadStore';
+import { api, type SourceDownloadJob } from '@/lib/tauri';
+import { listen } from '@tauri-apps/api/event';
+import { solveCfChallenge } from '@/cloudflare';
 import { DownloadProgressBar } from './DownloadProgressBar';
 import { cn } from '@/lib/utils';
 import { AppTooltip } from '@/components/ui/tooltip';
@@ -48,7 +51,7 @@ export function DownloadsButton({ className, iconOnly }: { className?: string; i
   const activeCount = useOnlineDownloadStore((s) => {
     let n = 0;
     for (const d of Object.values(s.downloads)) {
-      if (d.status === 'downloading') n++;
+      if (['queued', 'resolving', 'downloading', 'assembling', 'importing'].includes(d.status)) n++;
     }
     return n;
   });
@@ -135,18 +138,44 @@ export function DownloadQueuePanel() {
   const setOpen = useDownloadQueueUI((s) => s.setOpen);
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all');
   const cancelTarget = useDownloadQueueUI((s) => s.cancelTarget);
+
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    const eventJobIds = new Set<string>();
+    const subscription = listen<SourceDownloadJob>('online-download-job-progress', (event) => {
+      eventJobIds.add(event.payload.jobId);
+      useOnlineDownloadStore.getState().setSourceDownloadJob(event.payload);
+    });
+
+    void subscription.then(async (stopListening) => {
+      if (!active) {
+        stopListening();
+        return;
+      }
+      unlisten = stopListening;
+      const jobs = await api.listSourceDownloads();
+      if (active) useOnlineDownloadStore.getState().restoreSourceDownloadJobs(jobs.filter((job) => !eventJobIds.has(job.jobId)));
+    }).catch((error) => console.error('Failed to restore source download jobs:', error));
+
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+      else void subscription.then((stopListening) => stopListening());
+    };
+  }, []);
   
   // Panel is mounted globally — only subscribe to the live object while open.
   const downloads = useOnlineDownloadStore((s) => (open ? s.downloads : EMPTY_DOWNLOADS));
 
   const entries = Object.values(downloads);
-  const activeCount = entries.filter((d) => d.status === 'downloading').length;
+  const activeCount = entries.filter((d) => ['queued', 'resolving', 'downloading', 'assembling', 'importing'].includes(d.status)).length;
   const isFinished = (s: DownloadProgress['status']) =>
     s === 'completed' || s === 'error' || s === 'cancelled';
   const finishedCount = entries.filter((d) => isFinished(d.status)).length;
 
   const filteredEntries = entries.filter((d) => {
-    if (filter === 'active') return d.status === 'downloading';
+    if (filter === 'active') return ['queued', 'resolving', 'downloading', 'paused', 'assembling', 'importing'].includes(d.status);
     if (filter === 'done') return isFinished(d.status);
     return true;
   });
@@ -161,6 +190,20 @@ export function DownloadQueuePanel() {
 
   const handleClearItem = (targetId: string) => {
     useOnlineDownloadStore.getState().clearDownload(targetId);
+  };
+
+  const updateSourceJob = async (jobId: string, action: 'pause' | 'resume' | 'cancel') => {
+    try {
+      const job = action === 'pause' ? await api.pauseSourceDownload(jobId)
+        : action === 'resume' ? await api.resumeSourceDownload(jobId)
+          : await api.cancelSourceDownload(jobId);
+      useOnlineDownloadStore.getState().setSourceDownloadJob(job);
+    } catch (error) {
+      const current = useOnlineDownloadStore.getState().downloads[jobId];
+      if (current) useOnlineDownloadStore.getState().setDownload(jobId, {
+        ...current, status: 'error', error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
 
   return (
@@ -284,10 +327,18 @@ export function DownloadQueuePanel() {
                   progress={entry}
                   onClear={() => handleClearItem(entry.target_id)}
                   onCancel={
-                    entry.status === 'downloading' && entry.unit === 'pages' && cancelTarget
-                      ? () => cancelTarget(entry.target_id)
-                      : undefined
+                    entry.jobType === 'serialEpub'
+                      ? (['queued', 'downloading', 'paused', 'assembling'].includes(entry.status) ? () => void updateSourceJob(entry.target_id, 'cancel') : undefined)
+                      : entry.status === 'downloading' && entry.unit === 'pages' && cancelTarget
+                        ? () => cancelTarget(entry.target_id)
+                        : undefined
                   }
+                  onPause={entry.jobType === 'serialEpub' && ['queued', 'downloading', 'assembling'].includes(entry.status)
+                    ? () => void updateSourceJob(entry.target_id, 'pause') : undefined}
+                  onResume={entry.jobType === 'serialEpub' && ['paused', 'error'].includes(entry.status)
+                    ? () => void updateSourceJob(entry.target_id, 'resume') : undefined}
+                  onVerify={entry.jobType === 'serialEpub' && entry.status === 'paused' && entry.verificationUrl
+                    ? () => void solveCfChallenge(entry.verificationUrl!, 'visible').catch((error) => console.error('Source verification failed:', error)) : undefined}
                 />
               ))
             )}

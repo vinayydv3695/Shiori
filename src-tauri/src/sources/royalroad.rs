@@ -1,0 +1,211 @@
+use super::{
+    novel_http as h,
+    serial::{
+        SerialChapterAvailability as Availability, SerialChapterHtml, SerialChapterRef,
+        SerialManifest,
+    },
+    Chapter, ContentType, Page, SearchResult, Source, SourceError, SourceMeta,
+};
+use crate::{cloudflare::client::CfClient, error::Result};
+use async_trait::async_trait;
+use scraper::Html;
+use std::{collections::HashSet, sync::Arc};
+const ORIGIN: &str = "https://www.royalroad.com";
+pub struct RoyalRoad {
+    cf: Arc<CfClient>,
+}
+impl RoyalRoad {
+    pub fn new(cf: Arc<CfClient>) -> Result<Self> {
+        h::url(ORIGIN, cf.base_url())?;
+        Ok(Self { cf })
+    }
+}
+fn manifest(id: &str, html: &str) -> Result<SerialManifest> {
+    let doc = Html::parse_document(html);
+    let mut title = h::text(&doc, ".fic-header h1");
+    let mut authors = Vec::new();
+    if let Some(a) = doc
+        .select(&h::selector("meta[property='books:author']"))
+        .next()
+        .and_then(|e| e.value().attr("content"))
+    {
+        authors.push(a.into());
+    }
+    for script in doc.select(&h::selector("script[type='application/ld+json']")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&script.inner_html()) {
+            if title.is_empty() {
+                title = v["name"].as_str().unwrap_or_default().into();
+            }
+            if authors.is_empty() {
+                if let Some(a) = v["author"]["name"].as_str() {
+                    authors.push(a.into());
+                }
+            }
+        }
+    }
+    let re = regex::Regex::new(r"window\.chapters\s*=\s*").expect("static chapter regex");
+    let assignment = re.find(html).ok_or(SourceError::Parser)?;
+    let mut rows: Vec<serde_json::Value> = serde::Deserialize::deserialize(
+        &mut serde_json::Deserializer::from_str(&html[assignment.end()..]),
+    )
+    .map_err(|_| SourceError::Parser)?;
+    rows.sort_by_key(|v| v["order"].as_i64().unwrap_or(i64::MAX));
+    let mut seen = HashSet::new();
+    let mut chapters = Vec::new();
+    for v in rows {
+        let cid = v["id"].as_u64().ok_or(SourceError::Parser)?.to_string();
+        if !seen.insert(cid.clone()) {
+            continue;
+        }
+        let tiers = &v["subscriptionTiers"];
+        let paid = !tiers.is_null() && tiers.as_array().map_or(true, |a| !a.is_empty());
+        let availability = if v["visible"].as_i64() == Some(0) {
+            Availability::Unavailable
+        } else if paid {
+            Availability::Locked
+        } else {
+            Availability::Available
+        };
+        chapters.push(SerialChapterRef {
+            id: cid,
+            ordinal: chapters.len() as u32 + 1,
+            title: v["title"].as_str().ok_or(SourceError::Parser)?.into(),
+            url: h::url(ORIGIN, v["url"].as_str().ok_or(SourceError::Parser)?)?,
+            availability,
+        });
+    }
+    if title.is_empty() || chapters.is_empty() {
+        return Err(SourceError::Parser.into());
+    }
+    Ok(SerialManifest {
+        source_id: "royalroad".into(),
+        content_id: id.into(),
+        title,
+        authors,
+        language: "en".into(),
+        chapters,
+    })
+}
+fn chapter_url(chapter: &SerialChapterRef) -> Result<String> {
+    h::numeric(&chapter.id)?;
+    let absolute = h::url(ORIGIN, &chapter.url)?;
+    let parsed = url::Url::parse(&absolute).map_err(|_| SourceError::InvalidResponse)?;
+    let parts: Vec<_> = parsed
+        .path_segments()
+        .ok_or(SourceError::InvalidResponse)?
+        .collect();
+    let valid = match parts.as_slice() {
+        ["fiction", "chapter", id, rest @ ..] => {
+            *id == chapter.id && (rest.is_empty() || rest == &[""])
+        }
+        ["fiction", fiction, slug, "chapter", id, rest @ ..] => {
+            h::numeric(fiction).is_ok()
+                && !slug.is_empty()
+                && *id == chapter.id
+                && matches!(rest, [] | [_] | [_, ""])
+        }
+        _ => false,
+    };
+    if !valid || parsed.query().is_some() {
+        return Err(SourceError::InvalidResponse.into());
+    }
+    Ok(absolute)
+}
+#[async_trait]
+impl Source for RoyalRoad {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn meta(&self) -> SourceMeta {
+        SourceMeta {
+            id: "royalroad".into(),
+            name: "RoyalRoad".into(),
+            base_url: ORIGIN.into(),
+            version: "1.0.0".into(),
+            content_type: ContentType::Book,
+            supports_search: true,
+            supports_download: true,
+            requires_api_key: false,
+            nsfw: false,
+        }
+    }
+    async fn search(&self, query: &str, page: u32) -> Result<Vec<SearchResult>> {
+        let q: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("title", query)
+            .append_pair("page", &page.max(1).to_string())
+            .finish();
+        let html = h::fetch(&self.cf, ORIGIN, &format!("/fictions/search?{q}"), None).await?;
+        h::search(
+            &html,
+            ORIGIN,
+            "royalroad",
+            "h2 a[href], h3 a[href]",
+            "fiction",
+        )
+    }
+    async fn get_serial_manifest(&self, id: &str) -> Result<SerialManifest> {
+        h::numeric(id)?;
+        manifest(
+            id,
+            &h::fetch(&self.cf, ORIGIN, &format!("/fiction/{id}"), None).await?,
+        )
+    }
+    async fn get_chapter_html(&self, chapter: &SerialChapterRef) -> Result<SerialChapterHtml> {
+        let source_url = chapter_url(chapter)?;
+        let html = h::fetch(&self.cf, ORIGIN, &source_url, None).await?;
+        Ok(SerialChapterHtml {
+            chapter_id: chapter.id.clone(),
+            source_url,
+            html: h::body(&html, ".chapter-inner.chapter-content")?,
+        })
+    }
+    async fn get_chapters(&self, id: &str) -> Result<Vec<Chapter>> {
+        Ok(h::chapters(
+            "royalroad",
+            id,
+            self.get_serial_manifest(id).await?.chapters,
+        ))
+    }
+    async fn get_pages(&self, _: &str) -> Result<Vec<Page>> {
+        Err(h::unsupported())
+    }
+    async fn health_check(&self) -> Result<super::SourceHealth> {
+        h::fetch(&self.cf, ORIGIN, "/fictions/search", None).await?;
+        Ok(super::SourceHealth::Available)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn complete_toc_stable_order_and_locked() {
+        let m = manifest("1", include_str!("fixtures/royalroad.html")).unwrap();
+        assert_eq!(
+            m.chapters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec!["20", "10"]
+        );
+        assert_eq!(m.chapters[1].availability, Availability::Locked);
+        assert_eq!(m.title, "雪 & Fire");
+        assert!(
+            h::body(include_str!("fixtures/royalroad.html"), ".chapter-content")
+                .unwrap()
+                .contains("Hello")
+        );
+        assert!(manifest("1", "<html>removed</html>").is_err());
+    }
+    #[test]
+    fn multiline_json_and_frozen_url_validation() {
+        let fixture = include_str!("fixtures/royalroad.html")
+            .replace("[{", "[\n{")
+            .replace("},{", "},\n{");
+        let m = manifest("1", &fixture).unwrap();
+        assert_eq!(m.chapters.len(), 2);
+        let mut chapter = m.chapters[0].clone();
+        assert_eq!(chapter_url(&chapter).unwrap(), chapter.url);
+        chapter.url = format!("{ORIGIN}/fiction/chapter/999");
+        assert!(chapter_url(&chapter).is_err());
+        chapter.url = "https://evil.test/fiction/chapter/20".into();
+        assert!(chapter_url(&chapter).is_err());
+    }
+}

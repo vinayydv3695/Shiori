@@ -9,7 +9,15 @@ export function getProxyUrl(sourceId: string, url: string): string {
   if (!isTauri) {
     return url;
   }
-  // Sources whose cover hosts are publicly fetchable (no hotlink protection)
+  if (
+    url.startsWith('shiori-proxy:') ||
+    url.includes('://shiori-proxy.localhost') ||
+    url.startsWith('blob:') ||
+    url.startsWith('data:')
+  ) {
+    return url;
+  }
+  // Sources whose cover hosts are publicly fetchable (no hotlink/bot protection)
   // bypass the proxy entirely and load straight from https — the WebView loads
   // those fine and the CSP already allows img-src https:.
   if (
@@ -44,10 +52,9 @@ export function getEpubResourceUrl(bookId: number, resourcePath: string): string
   return `${base}/${bookId}/${encoded}`;
 }
 
-// Cover hosts that serve images publicly (no Referer/UA requirement).
-// Everything else keeps going through the proxy (hotlink protection).
+// Cover hosts that serve images publicly (no Referer/UA/bot-challenge requirement).
+// MangaDex now blocks WebKit browser UAs unless fetched via shiori-proxy with Shiori/1.0 UA.
 const PUBLIC_COVER_SOURCES = new Set([
-  'mangadex',
   'gutenberg',
   'openlibrary',
 ]);
@@ -308,6 +315,35 @@ export interface ImportResult {
   failed: [string, string][]
   duplicates: string[]
   previouslyDeleted: string[]
+}
+
+export interface SerialManifest {
+  sourceId: string;
+  contentId: string;
+  title: string;
+  authors: string[];
+  language: string;
+  chapters: Array<{
+    id: string;
+    ordinal: number;
+    title: string;
+    url: string;
+    availability: 'available' | 'loginRequired' | 'locked' | 'unavailable';
+  }>;
+}
+
+export interface SourceDownloadJob {
+  jobId: string;
+  sourceId: string;
+  contentId: string;
+  title: string;
+  status: 'queued' | 'downloading' | 'paused' | 'assembling' | 'importing' | 'completed' | 'error' | 'cancelled';
+  completedUnits: number;
+  totalUnits: number | null;
+  unit: 'chapters';
+  reason: string | null;
+  blockedChapterId?: string | null;
+  verificationUrl?: string | null;
 }
 
 // Result of ingesting one "Open with Shiori" file. status is one of
@@ -1055,6 +1091,34 @@ export const api = {
       logger.error('[API] importBooks error:', error)
       throw error
     }
+  },
+
+  async sourceDownloadBook(sourceId: string, contentId: string, titleHint: string): Promise<string> {
+    return invoke<string>('source_download_book', { sourceId, contentId, titleHint });
+  },
+
+  async getSerialManifest(sourceId: string, contentId: string): Promise<SerialManifest> {
+    return invoke<SerialManifest>('get_serial_manifest', { sourceId, contentId });
+  },
+
+  async startSourceDownload(request: { kind: 'serialEpub'; sourceId: string; contentId: string }): Promise<SourceDownloadJob> {
+    return invoke<SourceDownloadJob>('start_source_download', { request });
+  },
+
+  async listSourceDownloads(): Promise<SourceDownloadJob[]> {
+    return invoke<SourceDownloadJob[]>('list_source_downloads');
+  },
+
+  async pauseSourceDownload(jobId: string): Promise<SourceDownloadJob> {
+    return invoke<SourceDownloadJob>('pause_source_download', { jobId });
+  },
+
+  async resumeSourceDownload(jobId: string): Promise<SourceDownloadJob> {
+    return invoke<SourceDownloadJob>('resume_source_download', { jobId });
+  },
+
+  async cancelSourceDownload(jobId: string): Promise<SourceDownloadJob> {
+    return invoke<SourceDownloadJob>('cancel_source_download', { jobId });
   },
 
   async prepareAudiobookFile(filename: string): Promise<string> {
@@ -2452,6 +2516,10 @@ export const api = {
 
   async exportVocabularyAnki(bookId?: number): Promise<string> {
     return invoke("export_vocabulary_anki", { bookId })
+  },
+
+  async searchBookMetadata(title: string, author?: string, providers?: Array<'openlibrary' | 'anilist' | 'wikipedia'>): Promise<any[]> {
+    return invoke('search_book_metadata', { title, author: author ?? null, providers });
   },
 }
 

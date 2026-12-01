@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::State;
+#[cfg(not(target_os = "android"))]
+use tauri::Manager;
 
 use crate::cloudflare::{
     browser::{solve, validate_solver_url, BrowserConfig},
@@ -107,21 +109,59 @@ pub async fn cf_solve(
 
     let cfg = BrowserConfig::default();
 
-    let session = solve(&url, &host, &cfg, Some(&app))
-        .await
-        .map_err(|e| ShioriError::Other(format!("CF solve failed: {e}")))?;
+    #[cfg(not(target_os = "android"))]
+    let (session, used_browser_rpc) = match browser_verify_target(&host) {
+        Some(BrowserVerifyTarget::MangaFire) => {
+            let source = app.try_state::<Arc<crate::sources::mangafire::MangaFireSource>>()
+                .ok_or_else(|| ShioriError::Other("MangaFire source state not attached".into()))?;
+            (source.verify_browser_session(app.clone(), &host).await?, true)
+        }
+        Some(BrowserVerifyTarget::ManhwaRead) => {
+            let source = app.try_state::<Arc<crate::sources::manhwaread::ManhwaReadSource>>()
+                .ok_or_else(|| ShioriError::Other("ManhwaRead source state not attached".into()))?;
+            (source.verify_browser_session(app.clone(), &host).await?, true)
+        }
+        Some(BrowserVerifyTarget::ToonGod) => {
+            let source = app.try_state::<Arc<crate::sources::toongod::ToonGodSource>>()
+                .ok_or_else(|| ShioriError::Other("ToonGod source state not attached".into()))?;
+            (source.verify_browser_session(app.clone(), &host).await?, true)
+        }
+        None => (
+            solve(&url, &host, &cfg, Some(&app)).await
+                .map_err(|e| ShioriError::Other(format!("CF solve failed: {e}")))?,
+            false,
+        ),
+    };
+    #[cfg(target_os = "android")]
+    let (session, used_browser_rpc) = (
+        solve(&url, &host, &cfg, Some(&app))
+            .await
+            .map_err(|e| ShioriError::Other(format!("CF solve failed: {e}")))?,
+        false,
+    );
 
     let cookie_count = session.cookies.len();
     let user_agent = session.user_agent.clone();
 
     cf_state.store.save(session)?;
 
+    if !used_browser_rpc && matches!(host.as_str(), "toongod.org" | "www.toongod.org") {
+        let state = app.try_state::<crate::AppState>()
+            .ok_or_else(|| ShioriError::Other("ToonGod source is not ready yet".into()))?;
+        let source = state.plugin_registry.read().await.get("toongod")
+            .ok_or_else(|| ShioriError::Other("ToonGod source is unavailable".into()))?;
+        if let Err(err) = require_source_acceptance(source.health_check().await?) {
+            cf_state.store.invalidate(&host);
+            return Err(err);
+        }
+    }
+
     Ok(SolveResult {
         success: true,
         host,
         cookie_count,
         user_agent,
-        message: "Cloudflare challenge solved successfully.".to_string(),
+        message: "Browser session verified successfully.".to_string(),
     })
 }
 
@@ -252,6 +292,18 @@ fn build_suggestions(has_ipv6: bool, reachable: bool) -> Vec<String> {
     }
 }
 
+fn require_source_acceptance(health: crate::sources::SourceHealth) -> Result<()> {
+    match health {
+        crate::sources::SourceHealth::Available => Ok(()),
+        crate::sources::SourceHealth::RateLimited => Err(ShioriError::Other(
+            "Browser verification finished, but ToonGod is rate-limiting requests. Retry later.".into(),
+        )),
+        _ => Err(ShioriError::Other(
+            "Browser verification finished, but ToonGod did not accept the saved session. Verification is not complete.".into(),
+        )),
+    }
+}
+
 fn host_from_url(url: &str) -> String {
     url::Url::parse(url)
         .ok()
@@ -259,11 +311,93 @@ fn host_from_url(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrowserVerifyTarget {
+    MangaFire,
+    ManhwaRead,
+    ToonGod,
+}
+
+fn browser_verify_target(host: &str) -> Option<BrowserVerifyTarget> {
+    match host.to_ascii_lowercase().as_str() {
+        "mangafire.to" | "www.mangafire.to" => Some(BrowserVerifyTarget::MangaFire),
+        "manhwaread.com" | "www.manhwaread.com" => Some(BrowserVerifyTarget::ManhwaRead),
+        "toongod.org" | "www.toongod.org" => Some(BrowserVerifyTarget::ToonGod),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+fn is_mangafire_host(host: &str) -> bool {
+    browser_verify_target(host) == Some(BrowserVerifyTarget::MangaFire)
+}
+
+/// Returns `(User-Agent, Cookie)` headers from a stored CF session only when
+/// `image_url`'s host matches the canonical domain for `source_id`.
+pub(crate) fn session_headers_for_image(
+    store: &SessionStore,
+    source_id: &str,
+    image_url: &str,
+) -> Option<(String, String)> {
+    let base_domain = match source_id {
+        "mangafire" => "mangafire.to",
+        "manhwaread" => "manhwaread.com",
+        "toongod" => "toongod.org",
+        "toonily" => "toonily.com",
+        _ => return None,
+    };
+    let image_host = host_from_url(image_url);
+    if !crate::cloudflare::client::host_matches(&image_host, base_domain) {
+        return None;
+    }
+    let session = store
+        .get(&image_host)
+        .or_else(|| store.get(&format!("www.{base_domain}")))
+        .or_else(|| store.get(base_domain))?;
+    let cookie_header = session.cookie_header();
+    if cookie_header.is_empty() {
+        return None;
+    }
+    Some((session.user_agent, cookie_header))
+}
+
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
     use super::build_suggestions;
+
+    #[test]
+    fn mangafire_route_is_exact() {
+        assert!(super::is_mangafire_host("mangafire.to"));
+        assert!(super::is_mangafire_host("www.mangafire.to"));
+        for host in ["evil.mangafire.to", "mangafire.to.evil", "www.toongod.org"] {
+            assert!(!super::is_mangafire_host(host));
+        }
+        assert_eq!(
+            super::browser_verify_target("www.manhwaread.com"),
+            Some(super::BrowserVerifyTarget::ManhwaRead)
+        );
+        assert_eq!(
+            super::browser_verify_target("manhwaread.com"),
+            Some(super::BrowserVerifyTarget::ManhwaRead)
+        );
+        assert_eq!(
+            super::browser_verify_target("www.toongod.org"),
+            Some(super::BrowserVerifyTarget::ToonGod)
+        );
+        assert_eq!(super::browser_verify_target("evil.toongod.org"), None);
+    }
+
+    #[test]
+    fn verified_browser_requires_source_acceptance() {
+        use crate::sources::SourceHealth;
+        assert!(super::require_source_acceptance(SourceHealth::Available).is_ok());
+        for health in [SourceHealth::Blocked, SourceHealth::RateLimited,
+            SourceHealth::Unavailable, SourceHealth::Unknown] {
+            assert!(super::require_source_acceptance(health).is_err());
+        }
+    }
 
     #[test]
     fn suggestions_no_global_ipv6() {

@@ -40,6 +40,13 @@ const MAX_RETRIES: u32 = 3;
 
 // ─── CfClient ────────────────────────────────────────────────────────────────
 
+pub struct CfResponse {
+    pub status: reqwest::StatusCode,
+    pub final_url: String,
+    pub retry_after: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// A Cloudflare-aware HTTP client.  Create one per host.
 pub struct CfClient {
     host: String,
@@ -157,6 +164,84 @@ impl CfClient {
     }
 
     /// Low-level request with CF handling, retries, and rate-limiting.
+    /// Bounded, SSRF-guarded fetch without retries or automatic challenge handling.
+    pub async fn request_bounded(
+        &self,
+        mut method: reqwest::Method,
+        url: &str,
+        accept: Option<&str>,
+        mut body: Option<String>,
+        max_bytes: usize,
+    ) -> Result<CfResponse> {
+        // Reject invalid limits rather than allocating caller-controlled capacity.
+        if max_bytes == 0 || max_bytes > 64 * 1024 * 1024 {
+            return Err(ShioriError::Other("Body limit must be 1..=64 MiB".into()));
+        }
+        let _permit = self.concurrency.acquire().await
+            .map_err(|e| ShioriError::Other(format!("Request semaphore closed: {e}")))?;
+        let base = url::Url::parse(&self.base_url)
+            .map_err(|e| ShioriError::Other(format!("Invalid source URL: {e}")))?;
+        let mut next = base.join(url)
+            .map_err(|e| ShioriError::Other(format!("Invalid request URL: {e}")))?;
+        let timeout = *self.timeout.lock().unwrap_or_else(|p| p.into_inner());
+        let operation = async {
+            for hop in 0..=10 {
+                validate_source_target(&base, &next)?;
+                // Reuse legacy header construction, never its redirecting transport.
+                let template = self.build_request(
+                    method.clone(), next.as_str(), accept.unwrap_or("text/html,*/*;q=0.8"), body.clone(),
+                ).await?.build()
+                    .map_err(|e| ShioriError::Other(format!("Invalid request: {e}")))?;
+                let mut headers = template.headers().clone();
+                if next.origin() != base.origin() {
+                    headers.remove(header::COOKIE);
+                    headers.remove(header::REFERER);
+                }
+                let request_body = body.clone();
+                let mut response = crate::guarded_request_with(
+                    method.clone(), next.as_str(), false, |req| {
+                        let req = req.timeout(timeout).headers(headers);
+                        if let Some(body) = request_body { req.body(body) } else { req }
+                    },
+                ).await?;
+                let status = response.status();
+                if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                    if let Some(location) = response.headers().get(header::LOCATION) {
+                        if hop == 10 {
+                            return Err(ShioriError::Other("Too many redirects".into()));
+                        }
+                        let location = location.to_str()
+                            .map_err(|e| ShioriError::Other(format!("Invalid redirect: {e}")))?;
+                        next = next.join(location)
+                            .map_err(|e| ShioriError::Other(format!("Invalid redirect URL: {e}")))?;
+                        validate_source_target(&base, &next)?;
+                        if (status == reqwest::StatusCode::SEE_OTHER && method != reqwest::Method::HEAD)
+                            || (matches!(status.as_u16(), 301 | 302) && method == reqwest::Method::POST)
+                        {
+                            method = reqwest::Method::GET;
+                            body = None;
+                        }
+                        continue;
+                    }
+                }
+                let retry_after = response.headers().get(header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok()).map(str::to_owned);
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await
+                    .map_err(|e| ShioriError::Other(format!("Response read failed: {e}")))?
+                {
+                    append_bounded(&mut bytes, &chunk, max_bytes)?;
+                }
+                return Ok(CfResponse {
+                    status, final_url: next.to_string(), retry_after, body: bytes,
+                });
+            }
+            Err(ShioriError::Other("Too many redirects".into()))
+        };
+        tokio::time::timeout(timeout, operation).await
+            .map_err(|_| ShioriError::Other("Bounded request timed out".into()))?
+    }
+
     pub async fn request_bytes(&self, method: reqwest::Method, url: &str, accept: Option<&str>, body: Option<String>) -> Result<Vec<u8>> {
         let _permit = self.concurrency.acquire().await;
 
@@ -175,6 +260,7 @@ impl CfClient {
                 log::debug!("[CfClient] retry {attempt} for {url}");
             }
 
+            let sent_captured_at = self.store.get(&self.host).map(|s| s.captured_at);
             // Build request with current session cookies.
             let req = self.build_request(method.clone(), url, accept_val, body.clone()).await?;
 
@@ -192,25 +278,27 @@ impl CfClient {
             };
 
             let status = resp.status();
+            let cf_mitigated = has_cf_mitigated_header(resp.headers());
             let bytes = resp.bytes().await.unwrap_or_default();
 
-            // For HTML responses, check for CF block.
-            if looks_like_html(&bytes) {
-                let body_str = String::from_utf8_lossy(&bytes);
-                if detector::is_blocked(status, &body_str) {
-                    if session_refreshed || attempt >= MAX_RETRIES {
-                        return Err(ShioriError::Other(format!(
-                            "Cloudflare is blocking access to {url}. \
-                             Shiori cannot bypass it automatically — use Verify in Settings \
-                             after solving the challenge in your browser."
-                        )));
-                    }
-                    log::warn!("[CfClient] CF block detected at {url} (attempt {attempt}) — refreshing session");
-                    self.refresh_session(url).await?;
-                    session_refreshed = true;
-                    attempt += 1;
-                    continue;
+            if is_cf_blocked_response(status, cf_mitigated, &bytes) {
+                if sent_captured_at.is_some()
+                    && self.store.get(&self.host).map(|s| s.captured_at) == sent_captured_at
+                {
+                    self.invalidate_session();
                 }
+                if session_refreshed || attempt >= MAX_RETRIES {
+                    return Err(ShioriError::Other(format!(
+                        "Cloudflare is blocking access to {url}. \
+                         Shiori cannot bypass it automatically — use Verify in Settings \
+                         after solving the challenge in your browser."
+                    )));
+                }
+                log::warn!("[CfClient] CF block detected at {url} (attempt {attempt}) — refreshing session");
+                self.refresh_session(url).await?;
+                session_refreshed = true;
+                attempt += 1;
+                continue;
             }
 
             // Success.
@@ -218,7 +306,13 @@ impl CfClient {
                 return Ok(bytes.to_vec());
             }
 
-            // Non-CF HTTP error.
+            // Fail immediately on non-retryable 4xx (e.g. 404 AJAX probes or 401/403 non-CF)
+            // instead of burning quadratic retry backoff.
+            if !is_retryable_status(status) {
+                return Err(ShioriError::Other(format!("HTTP {status} from {url}")));
+            }
+
+            // Transient HTTP error.
             if attempt >= MAX_RETRIES {
                 return Err(ShioriError::Other(format!(
                     "HTTP {status} from {url} after {MAX_RETRIES} retries"
@@ -313,12 +407,8 @@ impl CfClient {
                 .header(header::COOKIE, session.cookie_header())
                 .header(header::REFERER, &self.base_url);
         } else {
-            // No session yet — use a realistic browser UA as fallback.
-            req = req.header(
-                header::USER_AGENT,
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
-            );
+            // No session yet — use a realistic platform browser UA as fallback.
+            req = req.header(header::USER_AGENT, default_fallback_ua());
         }
 
         if let Some(b) = body {
@@ -350,11 +440,7 @@ impl CfClient {
                 .header(header::COOKIE, session.cookie_header())
                 .header(header::REFERER, &self.base_url);
         } else {
-            req = req.header(
-                header::USER_AGENT,
-                "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 \
-                 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36",
-            );
+            req = req.header(header::USER_AGENT, default_fallback_ua());
         }
 
         Ok(req)
@@ -374,6 +460,7 @@ impl CfClient {
                 sleep(Duration::from_millis(delay_ms)).await;
             }
 
+            let sent_captured_at = self.store.get(&self.host).map(|s| s.captured_at);
             let req = self.build_xhr_request(url, accept).await?;
             let resp = match req.send().await {
                 Ok(r) => r,
@@ -387,23 +474,25 @@ impl CfClient {
             };
 
             let status = resp.status();
+            let cf_mitigated = has_cf_mitigated_header(resp.headers());
             let bytes = resp.bytes().await.unwrap_or_default();
 
-            // If CF blocked, refresh session and retry
-            if looks_like_html(&bytes) {
-                let body_str = String::from_utf8_lossy(&bytes);
-                if detector::is_blocked(status, &body_str) {
-                    if session_refreshed || attempt >= MAX_RETRIES {
-                        return Err(ShioriError::Other(format!(
-                            "Cloudflare is blocking access to {url}. Shiori cannot bypass it automatically — use Verify in Settings after solving the challenge in your browser."
-                        )));
-                    }
-                    log::warn!("[CfClient] CF block on XHR {url} — refreshing session");
-                    self.refresh_session(url).await?;
-                    session_refreshed = true;
-                    attempt += 1;
-                    continue;
+            if is_cf_blocked_response(status, cf_mitigated, &bytes) {
+                if sent_captured_at.is_some()
+                    && self.store.get(&self.host).map(|s| s.captured_at) == sent_captured_at
+                {
+                    self.invalidate_session();
                 }
+                if session_refreshed || attempt >= MAX_RETRIES {
+                    return Err(ShioriError::Other(format!(
+                        "Cloudflare is blocking access to {url}. Shiori cannot bypass it automatically — use Verify in Settings after solving the challenge in your browser."
+                    )));
+                }
+                log::warn!("[CfClient] CF block on XHR {url} — refreshing session");
+                self.refresh_session(url).await?;
+                session_refreshed = true;
+                attempt += 1;
+                continue;
             }
 
             if status.is_success() {
@@ -411,8 +500,12 @@ impl CfClient {
                     .map_err(|e| ShioriError::Other(format!("XHR response not UTF-8: {e}")));
             }
 
+            if !is_retryable_status(status) {
+                return Err(ShioriError::Other(format!("HTTP {status} from XHR {url}")));
+            }
+
             if attempt >= MAX_RETRIES {
-                return Err(ShioriError::Other(format!("HTTP {status} from XHR {url}"))); 
+                return Err(ShioriError::Other(format!("HTTP {status} from XHR {url}")));
             }
             attempt += 1;
         }
@@ -427,6 +520,31 @@ fn extract_host(url: &str) -> String {
         .ok()
         .and_then(|u| u.host_str().map(str::to_string))
         .unwrap_or_else(|| url.to_string())
+}
+
+fn validate_source_target(base: &url::Url, target: &url::Url) -> Result<()> {
+    crate::validate_fetch_url(target.as_str())?;
+    let base_host = base.host_str().unwrap_or_default();
+    let host = target.host_str().unwrap_or_default();
+    let www_alias = (host.strip_prefix("www.") == Some(base_host)
+        || base_host.strip_prefix("www.") == Some(host))
+        && (host_matches(host, base_host) || host_matches(base_host, host));
+    if target.scheme() != base.scheme()
+        || target.port_or_known_default() != base.port_or_known_default()
+        || (host != base_host && !www_alias)
+        || !target.username().is_empty() || target.password().is_some()
+    {
+        return Err(ShioriError::Other("Blocked URL outside source origin".into()));
+    }
+    Ok(())
+}
+
+fn append_bounded(body: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> Result<()> {
+    if chunk.len() > max_bytes.saturating_sub(body.len()) {
+        return Err(ShioriError::Other("Response exceeds body limit".into()));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
 }
 
 /// True if `host` equals `base` or is a subdomain of it (e.g. `img.host.com`
@@ -445,6 +563,29 @@ mod tests {
     use super::host_matches;
 
     #[test]
+    fn bounded_source_policy_rejects_cross_origin_before_credentials() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        for target in ["https://evil.com/", "https://img.example.com/", "https://example.com:444/", "http://example.com/", "https://user@example.com/", "https://127.0.0.1/"] {
+            assert!(super::validate_source_target(&base, &base.join(target).unwrap()).is_err());
+        }
+        assert!(super::validate_source_target(&base, &base.join("/chapter").unwrap()).is_ok());
+        let alias = base.join("https://www.example.com/").unwrap();
+        assert!(super::validate_source_target(&base, &alias).is_ok());
+        assert_ne!(base.origin(), alias.origin(), "alias must not receive source cookies");
+    }
+
+    #[test]
+    fn bounded_chunks_reject_overflow_without_partial_append() {
+        let mut bytes = Vec::new();
+        super::append_bounded(&mut bytes, b"ab", 3).unwrap();
+        assert!(super::append_bounded(&mut bytes, b"cd", 3).is_err());
+        assert_eq!(bytes, b"ab");
+        super::append_bounded(&mut bytes, b"c", 3).unwrap();
+        assert_eq!(bytes, b"abc");
+        assert!(super::append_bounded(&mut Vec::new(), b"a", 0).is_err());
+    }
+
+    #[test]
     fn test_host_matches() {
         // Exact match
         assert!(host_matches("host.com", "host.com"));
@@ -457,13 +598,120 @@ mod tests {
         assert!(!host_matches("nothost.com", "host.com"));
         assert!(!host_matches("host.com.evil.com", "host.com"));
     }
+
+    #[tokio::test]
+    async fn cf_block_invalidates_stale_session_without_retrying_dead_cookies() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use crate::cloudflare::session::{CfSession, SessionStore, StoredCookie};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .insert_header("cf-mitigated", "challenge")
+                    .set_body_string("   \n<!-- cf -->\n<!DOCTYPE html><html><title>Just a moment...</title></html>"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf()).unwrap();
+        let host = super::extract_host(&server.uri());
+        store
+            .save(CfSession::new(
+                &host,
+                vec![StoredCookie {
+                    name: "cf_clearance".into(),
+                    value: "stale-token".into(),
+                    domain: host.clone(),
+                    path: "/".into(),
+                    expires: 0,
+                    http_only: true,
+                    secure: false,
+                    same_site: None,
+                }],
+                "Mozilla/5.0",
+            ))
+            .unwrap();
+
+        let client = super::CfClient::new(server.uri(), store).unwrap();
+        assert!(client.has_session());
+
+        let err = client.get_html(&server.uri()).await.unwrap_err().to_string();
+        assert!(err.contains("Cloudflare is blocking access"), "unexpected err: {err}");
+        assert!(!client.has_session(), "rejected session must be invalidated");
+    }
+
+    #[tokio::test]
+    async fn non_retryable_404_fails_without_retrying() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        use crate::cloudflare::session::SessionStore;
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Not found"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf()).unwrap();
+        let client = super::CfClient::new(server.uri(), store).unwrap();
+
+        let err = client.get_html(&server.uri()).await.unwrap_err().to_string();
+        assert!(err.contains("404"), "unexpected err: {err}");
+    }
+}
+
+fn default_fallback_ua() -> &'static str {
+    #[cfg(target_os = "android")]
+    {
+        "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 \
+         (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+         (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"
+    }
+}
+
+fn has_cf_mitigated_header(headers: &header::HeaderMap) -> bool {
+    headers
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("challenge"))
+}
+
+fn is_cf_blocked_response(status: reqwest::StatusCode, cf_mitigated: bool, bytes: &[u8]) -> bool {
+    if cf_mitigated {
+        return true;
+    }
+    if !matches!(status.as_u16(), 403 | 503) && !looks_like_html(bytes) {
+        return false;
+    }
+    let body_str = String::from_utf8_lossy(bytes);
+    detector::is_blocked(status, &body_str)
+}
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    !status.is_client_error() || matches!(status.as_u16(), 408 | 429)
 }
 
 fn looks_like_html(bytes: &[u8]) -> bool {
     if bytes.len() < 5 {
         return false;
     }
-    let prefix = &bytes[..bytes.len().min(20)];
+    let prefix = &bytes[..bytes.len().min(512)];
     let s = String::from_utf8_lossy(prefix).to_ascii_lowercase();
-    s.contains("<!doc") || s.contains("<html") || s.contains("just a")
+    let trimmed = s.trim_start();
+    trimmed.starts_with("<!doc")
+        || trimmed.starts_with("<html")
+        || trimmed.starts_with("<!--")
+        || s.contains("<html")
+        || s.contains("<!doc")
+        || s.contains("just a moment")
 }

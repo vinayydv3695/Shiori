@@ -146,6 +146,18 @@ function isQueueableTorboxCandidate(
   return false;
 }
 
+function logPluginFailure(context: string, err: unknown): void {
+  const sourceKind =
+    err && typeof err === "object"
+      ? (err as { sourceKind?: unknown }).sourceKind
+      : undefined;
+  if (typeof sourceKind === "string") {
+    logger.warn(`${context} (${sourceKind}):`, getErrorMessage(err));
+    return;
+  }
+  logger.error(context, err);
+}
+
 function getUiErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === "string" && error.trim()) return error;
@@ -170,14 +182,48 @@ function getUiErrorMessage(error: unknown, fallback: string): string {
 
 const CF_SOURCE_FALLBACK_URLS: Record<string, string> = {
   toongod: "https://www.toongod.org",
-  mangafire: "https://mangafire.to",
+  mangafire: "https://mangafire.to/browse",
+  manhwaread: "https://www.manhwaread.com",
+  toonily: "https://toonily.com",
 };
+
+const CF_PROTECTED_SOURCES = new Set([
+  "mangafire",
+  "manhwaread",
+  "toongod",
+  "toonily",
+]);
+
+const BROWSER_RPC_SOURCES = new Set(["mangafire", "manhwaread", "toongod"]);
+
+function needsCfVerification(
+  sourceId: string | null | undefined,
+  message: string | null | undefined,
+): boolean {
+  if (!message) return false;
+  const lower = message.toLowerCase();
+  if (
+    /cloudflare|turnstile|just a moment|browser verification|requires verification|verify access|verify the source|verify in settings/.test(
+      lower,
+    )
+  ) {
+    return true;
+  }
+  return Boolean(
+    sourceId &&
+      CF_PROTECTED_SOURCES.has(sourceId) &&
+      (lower.includes("timed out") ||
+        lower.includes("timeout") ||
+        lower.includes("failed")),
+  );
+}
 
 function getCfVerifyUrl(
   sourceId: string | null | undefined,
   website?: string | null,
 ): string | null {
   if (!sourceId) return null;
+  if (sourceId === "mangafire") return CF_SOURCE_FALLBACK_URLS.mangafire;
   return website?.trim() || CF_SOURCE_FALLBACK_URLS[sourceId] || null;
 }
 
@@ -273,7 +319,7 @@ export function OnlineMangaView() {
   const reportPluginError = useCallback(
     (sourceId: string | null | undefined, message: string) => {
       setPluginError(message);
-      if (message.includes("Cloudflare") || sourceId === "mangafire") {
+      if (needsCfVerification(sourceId, message)) {
         setCfVerifyUrl(getCfVerifyUrl(sourceId, getSourceWebsite(sourceId)));
       } else {
         setCfVerifyUrl(null);
@@ -440,6 +486,11 @@ export function OnlineMangaView() {
   // Load browse data on mount or when active source changes
   useEffect(() => {
     if (!activeSource) return;
+    let cancelled = false;
+    const activeTimeouts = new Set<number>();
+    const isBrowserRpcSource = BROWSER_RPC_SOURCES.has(activeSource.id);
+    const rowTimeoutMs = isBrowserRpcSource ? 30_000 : 15_000;
+    const rowTimeoutSecs = Math.round(rowTimeoutMs / 1000);
 
     // We want to reload if the source changes, so we reset initialized if it changed
     // But since this is simple, we can just clear and reload every time activeSource changes.
@@ -453,22 +504,35 @@ export function OnlineMangaView() {
         setBrowseData((prev) => ({ ...prev, [mode]: cached }));
       }
       setBrowseLoading((prev) => ({ ...prev, [mode]: true }));
-      // Bound each row so a blocked/hung source (Cloudflare challenge, filtered
-      // network) can't stall the whole section for the full Rust timeout.
+      // Bound each row so a blocked/hung source can't stall forever while still giving
+      // BrowserRpc sources (MangaFire, ManhwaRead) enough time to warm & report CF status.
       const withRowTimeout = <T,>(p: Promise<T>, label: string): Promise<T> =>
         new Promise<T>((resolve, reject) => {
-          const t = setTimeout(
-            () => reject(new Error(`${label} timed out after 15s`)),
-            15_000,
+          const t = window.setTimeout(
+            () => {
+              activeTimeouts.delete(t);
+              reject(new Error(`${label} timed out after ${rowTimeoutSecs}s`));
+            },
+            rowTimeoutMs,
           );
+          activeTimeouts.add(t);
           p.then(
-            (v) => { clearTimeout(t); resolve(v); },
-            (e) => { clearTimeout(t); reject(e); },
+            (v) => {
+              window.clearTimeout(t);
+              activeTimeouts.delete(t);
+              resolve(v);
+            },
+            (e) => {
+              window.clearTimeout(t);
+              activeTimeouts.delete(t);
+              reject(e);
+            },
           );
         });
       try {
         if (activeSource.id === "mangadex") {
           const data = await withRowTimeout(browseManga(mode, 20), `Browse ${mode}`);
+          if (cancelled) return false;
           launchCacheSet(cacheKey, data);
           setBrowseData((prev) => ({ ...prev, [mode]: data }));
           return true;
@@ -477,6 +541,7 @@ export function OnlineMangaView() {
             pluginApi.browse(activeSource.id, mode, 1, 20),
             `Browse ${mode}`,
           );
+          if (cancelled) return false;
           const data: MangaDexManga[] = raw.map((item) => ({
             id: item.id,
             title: item.title,
@@ -488,9 +553,9 @@ export function OnlineMangaView() {
           return true;
         }
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : `Failed to load ${mode} manga`;
-        logger.error(
+        if (cancelled) return false;
+        const message = getErrorMessage(err);
+        logPluginFailure(
           `Failed to load ${mode} manga for ${activeSource.id}:`,
           err,
         );
@@ -500,7 +565,7 @@ export function OnlineMangaView() {
         setBrowseData((prev) => ({ ...prev, [mode]: [] }));
         return false;
       } finally {
-        setBrowseLoading((prev) => ({ ...prev, [mode]: false }));
+        if (!cancelled) setBrowseLoading((prev) => ({ ...prev, [mode]: false }));
       }
     };
 
@@ -517,13 +582,13 @@ export function OnlineMangaView() {
     } else {
       const loadSequentially = async () => {
         const ok = await loadBrowseData("popular");
-        if (!ok) {
+        if (!ok || cancelled) {
           // If primary mode timed out or failed (e.g. Cloudflare block), stop sequential loading
-          // immediately so the user isn't stuck waiting 60s for 4 cascading timeouts.
+          // immediately so the user isn't stuck waiting for cascading timeouts.
           return;
         }
-        await loadBrowseData("latest");
-        await loadBrowseData("recent");
+        if (!(await loadBrowseData("latest")) || cancelled) return;
+        if (!(await loadBrowseData("recent")) || cancelled) return;
         await loadBrowseData("top-rated");
       };
       void loadSequentially();
@@ -533,6 +598,13 @@ export function OnlineMangaView() {
     setBrowsePage(1);
     setHasMoreBrowseResults(true);
     setAdvancedBrowseResults([]);
+    return () => {
+      cancelled = true;
+      for (const t of activeTimeouts) {
+        window.clearTimeout(t);
+      }
+      activeTimeouts.clear();
+    };
   }, [activeSource?.id, browseReloadTrigger]); // Re-run when source ID or reload trigger changes
 
   // Trigger search if we arrive with a pre-filled query (e.g. from AniList "Read Online")
@@ -724,11 +796,8 @@ export function OnlineMangaView() {
           setHasSearched(true);
           setLastSearchedQuery(query);
         } catch (err) {
-          const message =
-            err instanceof Error
-              ? err.message
-              : "Failed to search plugin source";
-          logger.error("Plugin manga search failed:", err);
+          const message = getErrorMessage(err) || "Failed to search plugin source";
+          logPluginFailure("Plugin manga search failed:", err);
           reportPluginError(activePluginSourceId, message);
           setPluginResults([]);
         }
@@ -815,7 +884,7 @@ export function OnlineMangaView() {
     !cfPopupDismissed;
 
   const scheduleSearch = useCallback(
-    (value: string) => {
+    (value: string, force = false) => {
       setSearchQuery("manga", value);
 
       const trimmed = value.trim();
@@ -827,7 +896,7 @@ export function OnlineMangaView() {
 
       window.clearTimeout(onlineMangaSearchTimeout);
       onlineMangaSearchTimeout = window.setTimeout(() => {
-        if (trimmed === lastSearchedQuery) return;
+        if (!force && trimmed === lastSearchedQuery) return;
         void handleSearch(1, trimmed);
       }, 300);
     },
@@ -840,15 +909,51 @@ export function OnlineMangaView() {
     ],
   );
 
+  const handleViewPluginChapters = useCallback(async (manga: PluginSearchResult) => {
+    // If the manga was opened from the library, use the stored sourceId; otherwise fall back to the active one
+    const effectiveSourceId =
+      (manga.extra as any)?.librarySourceId ?? activePluginSourceId;
+    if (!effectiveSourceId) return;
+
+    setSelectedManga(null);
+    setSelectedPluginManga(manga);
+    setPluginChapters([]);
+    setChaptersLoading(true);
+    setChapterDownloadStatus({});
+    setPluginError(null);
+    setCfVerifyUrl(null);
+    setCfVerifyMsg(null);
+
+    try {
+      const chapterList = await pluginApi.getChapters(
+        effectiveSourceId,
+        manga.id,
+      );
+      setPluginChapters(chapterList);
+    } catch (err) {
+      const message = getErrorMessage(err) || "Failed to load plugin chapters";
+      logPluginFailure("Plugin chapters load failed:", err);
+      reportPluginError(effectiveSourceId, message);
+      setPluginChapters([]);
+    } finally {
+      setChaptersLoading(false);
+    }
+  }, [activePluginSourceId, reportPluginError, setSelectedManga, setSelectedPluginManga]);
+
   // Handle manual verification from the Cloudflare modal or error banner
   const handleManualCfVerify = useCallback(async () => {
-    if (!activeSource) return;
+    const librarySourceId = (selectedPluginManga?.extra as any)?.librarySourceId as string | undefined;
+    const effectiveSourceId = librarySourceId ?? activeSource?.id;
+    if (!effectiveSourceId) return;
     setCfVerifying(true);
     setCfVerifyMsg(null);
     try {
+      const website =
+        effectiveSourceId === activeSource?.id
+          ? activeSource.website
+          : getSourceWebsite(effectiveSourceId);
       const verifyUrl =
-        cfVerifyUrl ??
-        getCfVerifyUrl(activeSource.id, activeSource.website);
+        cfVerifyUrl ?? getCfVerifyUrl(effectiveSourceId, website);
       if (!verifyUrl) {
         setCfVerifyMsg("Verification failed: no source URL available");
         return;
@@ -857,8 +962,10 @@ export function OnlineMangaView() {
       setCfVerifyMsg("Verification completed — loading manga now.");
       setCfPopupDismissed(true);
       setPluginError(null);
-      if (hasVisibleSearched) {
-        scheduleSearch(searchQuery);
+      if (selectedPluginManga) {
+        await handleViewPluginChapters(selectedPluginManga);
+      } else if (hasVisibleSearched) {
+        scheduleSearch(searchQuery, true);
       } else {
         setBrowseReloadTrigger((prev) => prev + 1);
       }
@@ -875,9 +982,12 @@ export function OnlineMangaView() {
   }, [
     activeSource,
     cfVerifyUrl,
+    getSourceWebsite,
+    handleViewPluginChapters,
     hasVisibleSearched,
     scheduleSearch,
     searchQuery,
+    selectedPluginManga,
   ]);
 
   const handleRetryBrowse = useCallback(() => {
@@ -891,17 +1001,10 @@ export function OnlineMangaView() {
     }
   }, [hasVisibleSearched, scheduleSearch, searchQuery]);
 
-  const isCloudflareOrSourceBlocked = useMemo(() => {
-    if (!pluginError) return false;
-    const lower = pluginError.toLowerCase();
-    return (
-      lower.includes("cloudflare") ||
-      lower.includes("turnstile") ||
-      lower.includes("just a moment") ||
-      (activeSource?.id === "mangafire" &&
-        (lower.includes("timed out") || lower.includes("failed")))
-    );
-  }, [pluginError, activeSource?.id]);
+  const isCloudflareOrSourceBlocked = useMemo(
+    () => needsCfVerification(activeSource?.id, pluginError),
+    [pluginError, activeSource?.id],
+  );
 
   const handleViewChapters = useCallback(
     async (manga: MangaDexManga) => {
@@ -930,38 +1033,6 @@ export function OnlineMangaView() {
     },
     [getChapters],
   );
-
-  const handleViewPluginChapters = async (manga: PluginSearchResult) => {
-    // If the manga was opened from the library, use the stored sourceId; otherwise fall back to the active one
-    const effectiveSourceId =
-      (manga.extra as any)?.librarySourceId ?? activePluginSourceId;
-    if (!effectiveSourceId) return;
-
-    setSelectedManga(null);
-    setSelectedPluginManga(manga);
-    setPluginChapters([]);
-    setChaptersLoading(true);
-    setChapterDownloadStatus({});
-    setPluginError(null);
-    setCfVerifyUrl(null);
-    setCfVerifyMsg(null);
-
-    try {
-      const chapterList = await pluginApi.getChapters(
-        effectiveSourceId,
-        manga.id,
-      );
-      setPluginChapters(chapterList);
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Failed to load plugin chapters";
-      logger.error("Plugin chapters load failed:", err);
-      reportPluginError(effectiveSourceId, message);
-      setPluginChapters([]);
-    } finally {
-      setChaptersLoading(false);
-    }
-  };
 
   // Handle carousel item click - find manga in browse data and show chapters
   const handleCarouselItemClick = useCallback(
@@ -1677,6 +1748,8 @@ export function OnlineMangaView() {
             // clearSelection, not the individual setters: with the hardened
             // store actions, setSelectedManga(null) would leave a stale
             // plugin selection (and vice versa).
+            setPluginError(null);
+            setCfVerifyUrl(null);
             clearSelection();
           }}
           onReadChapter={handleReadUnifiedChapter}
@@ -1687,6 +1760,17 @@ export function OnlineMangaView() {
           onDownloadChapter={(ch) => void handleDownloadChapters([ch])}
           onDownloadChapters={(chs) => void handleDownloadChapters(chs)}
           onDownloadAll={() => setDownloadOptionsOpen(true)}
+          onRetryChapters={
+            isPlugin
+              ? () => void handleViewPluginChapters(selectedPluginManga!)
+              : () => void handleViewChapters(selectedManga!)
+          }
+          onVerifyCf={
+            isPlugin && needsCfVerification(sourceIdForLib, pluginError)
+              ? () => void handleManualCfVerify()
+              : undefined
+          }
+          cfVerifying={cfVerifying}
         />
 
         {/* Uniform download options on Android; on desktop, queue lives in the top bar Downloads panel */}
@@ -1971,7 +2055,8 @@ export function OnlineMangaView() {
                 </div>
 
                 <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-                  {pluginError.toLowerCase().includes("timed out")
+                  {pluginError.toLowerCase().includes("timed out") ||
+                  pluginError.toLowerCase().includes("timeout")
                     ? `The connection timed out while waiting for Cloudflare verification. Complete a quick verification in your browser to clear access.`
                     : pluginError}
                 </p>
@@ -2177,6 +2262,7 @@ export function OnlineMangaView() {
                             }}
                           >
                             <ModernBookCard
+                              sourceId={activeSource?.id}
                               id={manga.id}
                               title={manga.title}
                               coverUrl={manga.coverUrl || ""}
@@ -2225,6 +2311,7 @@ export function OnlineMangaView() {
                     <MangaContentRow
                       title={isMangaDexEnabled ? "Trending This Week" : "Popular"}
                       icon={<Flame className="w-5 h-5 text-primary" />}
+                      sourceId={activeSource?.id}
                       items={toCarouselItems(browseData.popular)}
                       loading={browseLoading.popular}
                       onItemClick={handleCarouselItemClick}
@@ -2235,6 +2322,7 @@ export function OnlineMangaView() {
                     <MangaContentRow
                       title="Latest Chapter Updates"
                       icon={<Clock className="w-5 h-5 text-primary" />}
+                      sourceId={activeSource?.id}
                       items={toCarouselItems(browseData.latest)}
                       loading={browseLoading.latest}
                       onItemClick={handleCarouselItemClick}
@@ -2245,6 +2333,7 @@ export function OnlineMangaView() {
                     <MangaContentRow
                       title="Top Rated & Community Favorites"
                       icon={<Trophy className="w-5 h-5 text-primary" />}
+                      sourceId={activeSource?.id}
                       items={toCarouselItems(browseData["top-rated"])}
                       loading={browseLoading["top-rated"]}
                       onItemClick={handleCarouselItemClick}
@@ -2255,6 +2344,7 @@ export function OnlineMangaView() {
                     <MangaContentRow
                       title={isMangaDexEnabled ? "Staff Picks & Hidden Gems" : "Recently Added"}
                       icon={<Compass className="w-5 h-5 text-primary" />}
+                      sourceId={activeSource?.id}
                       items={toCarouselItems(browseData.recent)}
                       loading={browseLoading.recent}
                       onItemClick={handleCarouselItemClick}
@@ -2307,6 +2397,7 @@ export function OnlineMangaView() {
                   {visibleResults.map((manga) => (
                     <ModernBookCard
                       key={manga.id}
+                      sourceId="mangadex"
                       id={manga.id}
                       title={manga.title}
                       coverUrl={manga.coverUrl}
@@ -2369,6 +2460,7 @@ export function OnlineMangaView() {
                   {pluginResultWithTorboxSource.map(({ item: manga }) => (
                     <ModernBookCard
                       key={manga.id}
+                      sourceId={activeSource?.id}
                       id={manga.id}
                       title={manga.title}
                       coverUrl={manga.coverUrl || manga.cover_url}

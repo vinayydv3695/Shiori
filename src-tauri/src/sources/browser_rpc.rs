@@ -32,6 +32,109 @@ use std::time::{Duration, Instant};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::error::{Result, ShioriError};
+use crate::sources::{challenge, SourceError};
+
+pub(crate) fn is_cloudflare_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    lower.contains("just a moment")
+        || lower.contains("cloudflare")
+        || lower.contains("attention required")
+}
+
+/// Shared desktop init script for server-rendered Cloudflare-protected sources:
+/// bootstraps RPC, waits boundedly for non-interactive CF clearance, and fails
+/// with a structured Turnstile message well inside `WARM_TIMEOUT` if user verification is needed.
+pub(crate) fn cf_wait_init_js(max_wait_secs: u32) -> String {
+    format!(
+        "{}{}{}{}",
+        RPC_BOOTSTRAP,
+        r#"(async () => {
+            try {
+                if (window.top !== window.self) return;
+                const isCfActive = () => {
+                    const t = (document.title || '').toLowerCase();
+                    if (t.includes('just a moment') || t.includes('cloudflare') || t.includes('attention required')) return true;
+                    if (window._cf_chl_opt) return true;
+                    return Boolean(document.querySelector('#challenge-form, #cf-please-wait, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]'));
+                };
+                if (document.readyState === 'loading') {
+                    await new Promise(resolve => {
+                        let settled = false;
+                        const finish = () => {
+                            if (settled) return;
+                            settled = true;
+                            clearInterval(poll);
+                            clearTimeout(cap);
+                            resolve();
+                        };
+                        document.addEventListener('DOMContentLoaded', finish, { once: true });
+                        const poll = setInterval(() => { if (isCfActive()) finish(); }, 200);
+                        const cap = setTimeout(finish, 6000);
+                    });
+                }
+                let cfAttempts = 0;
+                while (true) {
+                    if (isCfActive()) {
+                        cfAttempts++;
+                        if (cfAttempts > "#,
+        max_wait_secs,
+        r#") {
+                            throw new Error("Cloudflare Turnstile challenge pending - please solve via Settings or retry");
+                        }
+                        await new Promise(resolve => setTimeout(resolve, 1000));
+                        continue;
+                    }
+                    break;
+                }
+                window.__shioriReady();
+            } catch (e) {
+                document.title = 'SHIORI_INIT_ERROR|' + encodeURIComponent(String((e && e.message) || e));
+            }
+        })();"#
+    )
+}
+
+pub(crate) fn relative_path_and_query(parsed: &url::Url) -> String {
+    match parsed.query() {
+        Some(q) => format!("{}?{}", parsed.path(), q),
+        None => parsed.path().to_string(),
+    }
+}
+
+pub(crate) fn map_cf_rpc_error(e: ShioriError) -> ShioriError {
+    let lower = e.to_string().to_ascii_lowercase();
+    if lower.contains("turnstile")
+        || lower.contains("cloudflare")
+        || lower.contains("challenge pending")
+    {
+        return SourceError::CloudflareChallenge.into();
+    }
+    e
+}
+
+pub(crate) fn parse_rpc_html_envelope(source_name: &str, response: &str) -> Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Response {
+        status: u16,
+        html: String,
+    }
+    let response: Response = serde_json::from_str(response)
+        .map_err(|e| ShioriError::Other(format!("Invalid {source_name} browser response: {e}")))?;
+    let status = reqwest::StatusCode::from_u16(response.status)
+        .map_err(|e| ShioriError::Other(e.to_string()))?;
+    if let Some(err) = challenge::detect_challenge(status, &response.html) {
+        return Err(err.into());
+    }
+    if !status.is_success() {
+        return Err(ShioriError::Other(format!(
+            "{source_name} returned HTTP {status}"
+        )));
+    }
+    if response.html.trim().is_empty() {
+        return Err(SourceError::CloudflareChallenge.into());
+    }
+    Ok(response.html)
+}
 
 /// Max concurrent JS executions on one webview (each is an async task in the
 /// page; the webview is single-threaded but network fetches interleave).
@@ -39,7 +142,7 @@ const MAX_IN_FLIGHT: usize = 8;
 /// Per-call timeout, matching the legacy RPC timeout.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long `warm()` / `call()` waits for the page to become ready.
-const WARM_TIMEOUT: Duration = Duration::from_secs(20);
+const WARM_TIMEOUT: Duration = Duration::from_secs(25);
 /// Consecutive failures before the webview is recreated.
 const RESPAWN_THRESHOLD: u32 = 2;
 /// Minimum time between respawns (bounds churn).
@@ -126,6 +229,62 @@ fn respawn_allowed(last: Option<Instant>, now: Instant) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpcNavDecision {
+    /// Verified source host (or its `www.` alias) — resets document readiness until `init_js` completes.
+    AllowDocument,
+    /// Auxiliary / Cloudflare Turnstile challenge frames (`challenges.cloudflare.com`, `about:`, `blob:`, `data:`) — keep parent readiness intact.
+    AllowAuxiliary,
+    /// Untrusted external origin or scheme.
+    Block,
+}
+
+fn host_without_www(host: &str) -> &str {
+    host.strip_prefix("www.")
+        .or_else(|| host.strip_prefix("WWW."))
+        .unwrap_or(host)
+}
+
+fn is_cloudflare_challenge_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "challenges.cloudflare.com" || lower.ends_with(".challenges.cloudflare.com")
+}
+
+fn classify_rpc_navigation(base: &url::Url, target: &url::Url) -> RpcNavDecision {
+    match target.scheme() {
+        "about" | "blob" | "data" => return RpcNavDecision::AllowAuxiliary,
+        "https" => {
+            if let Some(host) = target.host_str() {
+                if is_cloudflare_challenge_host(host) {
+                    return RpcNavDecision::AllowAuxiliary;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if base.origin() == target.origin() {
+        return RpcNavDecision::AllowDocument;
+    }
+
+    if base.scheme() == target.scheme()
+        && base.port_or_known_default() == target.port_or_known_default()
+    {
+        if let (Some(base_host), Some(target_host)) = (base.host_str(), target.host_str()) {
+            if host_without_www(base_host).eq_ignore_ascii_case(host_without_www(target_host)) {
+                return RpcNavDecision::AllowDocument;
+            }
+        }
+    }
+
+    RpcNavDecision::Block
+}
+
+#[cfg(test)]
+fn same_rpc_origin(base: &url::Url, target: &url::Url) -> bool {
+    classify_rpc_navigation(base, target) == RpcNavDecision::AllowDocument
+}
+
 pub struct BrowserRpc {
     label: String,
     base_url: url::Url,
@@ -140,6 +299,9 @@ pub struct BrowserRpc {
     consecutive_failures: Mutex<u32>,
     last_respawn: Mutex<Option<Instant>>,
     init_error: Mutex<Option<String>>,
+    last_title: Mutex<Option<String>>,
+    manual_verify: AtomicBool,
+    ensure_lock: tokio::sync::Mutex<()>,
 }
 
 impl BrowserRpc {
@@ -162,6 +324,9 @@ impl BrowserRpc {
             consecutive_failures: Mutex::new(0),
             last_respawn: Mutex::new(None),
             init_error: Mutex::new(None),
+            last_title: Mutex::new(None),
+            manual_verify: AtomicBool::new(false),
+            ensure_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -182,6 +347,110 @@ impl BrowserRpc {
             .get()
             .ok_or_else(|| ShioriError::Other("BrowserRpc not attached".into()))?;
         self.ensure_webview(app).await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    async fn collect_verified_session(
+        self: &Arc<Self>,
+        window: tauri::WebviewWindow,
+        host: &str,
+    ) -> Result<crate::cloudflare::session::CfSession> {
+        use crate::cloudflare::session::{CfSession, StoredCookie};
+        let user_agent = self.call("return navigator.userAgent;").await?;
+        let cookie_url = self.base_url.clone();
+        // Tauri's synchronous cookie API must not block the UI thread.
+        let cookies = tauri::async_runtime::spawn_blocking(move || window.cookies_for_url(cookie_url))
+            .await.map_err(|e| ShioriError::Other(e.to_string()))?
+            .map_err(|e| ShioriError::Other(e.to_string()))?;
+        let cookies = cookies.into_iter().filter(|c| cookie_matches_host(c.domain().unwrap_or(host), host))
+            .map(|c| StoredCookie {
+                name: c.name().to_owned(), value: c.value().to_owned(),
+                domain: c.domain().unwrap_or(host).to_owned(),
+                path: c.path().unwrap_or("/").to_owned(),
+                expires: c.expires_datetime().map(|t| t.unix_timestamp()).unwrap_or(0),
+                http_only: c.http_only().unwrap_or(false), secure: c.secure().unwrap_or(false),
+                same_site: c.same_site().map(|s| s.to_string()),
+            }).collect();
+        Ok(CfSession::new(host, cookies, user_agent))
+    }
+
+    fn clear_load_state(&self) {
+        self.is_ready.store(false, Ordering::SeqCst);
+        if let Ok(mut err) = self.init_error.lock() {
+            *err = None;
+        }
+        if let Ok(mut last) = self.last_title.lock() {
+            *last = None;
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    fn reset_and_reload_for_verify(&self, window: &tauri::WebviewWindow) {
+        self.clear_load_state();
+        if let Ok(target_json) = serde_json::to_string(self.base_url.as_str()) {
+            let _ = window.eval(format!("window.location.href = {};", target_json));
+        }
+    }
+
+    /// Verify in the API's own window; never replace its profile or User-Agent.
+    #[cfg(not(target_os = "android"))]
+    pub async fn verify_browser_session(
+        self: &Arc<Self>,
+        host: &str,
+        probe: &str,
+        validate: fn(&str) -> bool,
+    ) -> Result<crate::cloudflare::session::CfSession> {
+        if self.manual_verify.swap(true, Ordering::SeqCst) {
+            return Err(ShioriError::Other("Browser verification already in progress".into()));
+        }
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) { self.0.store(false, Ordering::SeqCst); }
+        }
+        let _reset = Reset(&self.manual_verify);
+        let app = self.app.get().ok_or_else(|| ShioriError::Other("BrowserRpc not attached".into()))?;
+        if let Some(existing) = app.get_webview_window(&self.label) {
+            // If an existing session already passes `probe`, return without forcing a reload;
+            // otherwise navigate back to `base_url` so Cloudflare presents a fresh challenge.
+            if self.is_warm() {
+                if let Ok(raw) = self.call(probe).await {
+                    if validate(&raw) {
+                        return self.collect_verified_session(existing, host).await;
+                    }
+                }
+            }
+            self.reset_and_reload_for_verify(&existing);
+        } else {
+            self.clear_load_state();
+            self.spawn_webview(app)?;
+        }
+        let window = app.get_webview_window(&self.label)
+            .ok_or_else(|| ShioriError::Other("Verification window closed".into()))?;
+        window.show().map_err(|e| ShioriError::Other(e.to_string()))?;
+        let result = tokio::time::timeout(Duration::from_secs(180), async {
+            window.set_focus().map_err(|e| ShioriError::Other(e.to_string()))?;
+            loop {
+                if app.get_webview_window(&self.label).is_none() {
+                    return Err(ShioriError::Other("Verification window closed".into()));
+                }
+                if self.is_warm() {
+                    if let Ok(raw) = self.call(probe).await {
+                        if validate(&raw) { break; }
+                    }
+                } else {
+                    let retry = self.init_error.lock().unwrap_or_else(|p| p.into_inner()).take().is_some();
+                    if retry {
+                        // The page can clear its challenge without navigating after init timed out.
+                        window.eval(&self.init_js)
+                            .map_err(|e| ShioriError::Other(e.to_string()))?;
+                    }
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            self.collect_verified_session(window.clone(), host).await
+        }).await.unwrap_or_else(|_| Err(ShioriError::Other("Browser verification timed out".into())));
+        let _ = window.hide();
+        result
     }
 
     /// Run `script` (an async JS function body returning a JSON-able value)
@@ -292,6 +561,10 @@ impl BrowserRpc {
                 }
             }
             TitleEvent::Error { id, message } => {
+                self.chunk_buffers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(&id);
                 if let Some(tx) = self
                     .pending
                     .lock()
@@ -302,21 +575,71 @@ impl BrowserRpc {
                 }
             }
             TitleEvent::InitError { message } => {
+                self.is_ready.store(false, Ordering::SeqCst);
+                let log_msg = message.clone();
                 if let Ok(mut e) = self.init_error.lock() {
                     *e = Some(message);
                 }
-                log::warn!("[browser_rpc:{}] init script failed", self.label);
+                self.ready_notify.notify_waiters();
+                log::warn!("[browser_rpc:{}] init script failed: {}", self.label, log_msg);
             }
-            TitleEvent::Other(_) => {}
+            TitleEvent::Other(title) => {
+                if let Ok(mut last) = self.last_title.lock() {
+                    *last = Some(title);
+                }
+            }
         }
     }
 
     async fn ensure_webview(self: &Arc<Self>, app: &tauri::AppHandle) -> Result<()> {
-        if app.get_webview_window(&self.label).is_none() {
-            self.is_ready.store(false, Ordering::SeqCst);
-            self.spawn_webview(app)?;
+        if self.is_ready.load(Ordering::SeqCst) && app.get_webview_window(&self.label).is_some() {
+            return Ok(());
         }
-        self.wait_ready().await
+
+        let _guard = self.ensure_lock.lock().await;
+        if self.is_ready.load(Ordering::SeqCst) && app.get_webview_window(&self.label).is_some() {
+            return Ok(());
+        }
+
+        if app.get_webview_window(&self.label).is_none() {
+            if self.manual_verify.load(Ordering::SeqCst) {
+                return Err(ShioriError::Other("Verification window closed".into()));
+            }
+            self.clear_load_state();
+            self.spawn_webview(app)?;
+        } else if !self.manual_verify.load(Ordering::SeqCst) {
+            // If an unready hidden webview remained after an earlier init error,
+            // close and respawn it so retries start cleanly instead of wedging.
+            let had_error = self
+                .init_error
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+                .is_some();
+            if had_error {
+                if let Some(w) = app.get_webview_window(&self.label) {
+                    let _ = w.close();
+                }
+                self.is_ready.store(false, Ordering::SeqCst);
+                self.spawn_webview(app)?;
+            }
+        }
+
+        match self.wait_ready().await {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                if !self.manual_verify.load(Ordering::SeqCst) && !self.is_ready.load(Ordering::SeqCst) {
+                    // Tear down the stalled/failed hidden webview so the next attempt can respawn.
+                    if let Some(w) = app.get_webview_window(&self.label) {
+                        let _ = w.close();
+                    }
+                    if let Ok(mut err) = self.init_error.lock() {
+                        *err = None;
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 
     fn spawn_webview(self: &Arc<Self>, app: &tauri::AppHandle) -> Result<()> {
@@ -327,6 +650,7 @@ impl BrowserRpc {
         let label = self.label.clone();
         let init_js = self.init_js.clone();
         let base_url = self.base_url.clone();
+        let navigation_rpc = Arc::clone(self);
         let _window = WebviewWindowBuilder::new(
             app,
             &label,
@@ -334,6 +658,16 @@ impl BrowserRpc {
         )
         .visible(false)
         .initialization_script(&init_js)
+        .on_navigation(move |url| {
+            match classify_rpc_navigation(&navigation_rpc.base_url, url) {
+                RpcNavDecision::AllowDocument => {
+                    navigation_rpc.clear_load_state();
+                    true
+                }
+                RpcNavDecision::AllowAuxiliary => true,
+                RpcNavDecision::Block => false,
+            }
+        })
         .on_document_title_changed(move |window, title| {
             this.handle_title(&window, &title);
         })
@@ -361,6 +695,22 @@ impl BrowserRpc {
                 )));
             }
             if Instant::now() >= deadline {
+                let last_title = self
+                    .last_title
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                log::warn!(
+                    "[browser_rpc:{}] wait_ready timed out (last_title={:?})",
+                    self.label,
+                    last_title
+                );
+                if last_title.as_deref().is_some_and(is_cloudflare_title) {
+                    return Err(ShioriError::Other(
+                        "Cloudflare Turnstile challenge pending - please solve via Settings or retry"
+                            .into(),
+                    ));
+                }
                 return Err(ShioriError::Other(
                     "BrowserRPC webview not ready (timeout)".into(),
                 ));
@@ -384,6 +734,7 @@ impl BrowserRpc {
     }
 
     fn record_failure(self: &Arc<Self>, app: &tauri::AppHandle) {
+        if self.manual_verify.load(Ordering::SeqCst) { return; }
         let respawn = {
             let mut f = self
                 .consecutive_failures
@@ -407,6 +758,9 @@ impl BrowserRpc {
     }
 
     async fn respawn(self: &Arc<Self>, app: &tauri::AppHandle) -> Result<()> {
+        if self.manual_verify.load(Ordering::SeqCst) {
+            return Err(ShioriError::Other("Manual verification in progress".into()));
+        }
         {
             let mut last = self
                 .last_respawn
@@ -444,6 +798,12 @@ impl BrowserRpc {
     }
 }
 
+fn cookie_matches_host(domain: &str, host: &str) -> bool {
+    let domain = domain.trim_start_matches('.');
+    host.eq_ignore_ascii_case(domain)
+        || host.to_ascii_lowercase().ends_with(&format!(".{}", domain.to_ascii_lowercase()))
+}
+
 impl std::fmt::Debug for BrowserRpc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BrowserRpc")
@@ -461,6 +821,63 @@ mod tests {
     #[test]
     fn parse_title_ready() {
         assert_eq!(parse_title("SHIORI_READY|"), TitleEvent::Ready);
+    }
+
+    #[test]
+    fn cookie_host_policy() {
+        assert!(cookie_matches_host(".mangafire.to", "www.mangafire.to"));
+        assert!(cookie_matches_host("mangafire.to", "mangafire.to"));
+        assert!(!cookie_matches_host("evil.to", "mangafire.to"));
+        assert!(!cookie_matches_host("mangafire.to", "notmangafire.to"));
+    }
+
+    #[test]
+    fn rpc_origin_requires_scheme_host_and_port() {
+        let base = url::Url::parse("https://mangafire.to/filter").unwrap();
+        assert!(same_rpc_origin(&base, &url::Url::parse("https://mangafire.to/other").unwrap()));
+        assert!(same_rpc_origin(&base, &url::Url::parse("https://www.mangafire.to/other").unwrap()));
+        for target in [
+            "http://mangafire.to",
+            "https://mangafire.to:444",
+            "https://mangafire.to.evil",
+            "https://sub.mangafire.to",
+        ] {
+            assert!(!same_rpc_origin(&base, &url::Url::parse(target).unwrap()));
+        }
+    }
+
+    #[test]
+    fn rpc_navigation_allows_turnstile_frames_without_blocking() {
+        let base = url::Url::parse("https://www.manhwaread.com/home/").unwrap();
+        assert_eq!(
+            classify_rpc_navigation(&base, &url::Url::parse("https://manhwaread.com/home/").unwrap()),
+            RpcNavDecision::AllowDocument
+        );
+        for aux in [
+            "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/b/turnstile/if/ov2/av0/rch/12345",
+            "https://sub.challenges.cloudflare.com/foo",
+            "about:blank",
+            "about:srcdoc",
+            "blob:https://www.manhwaread.com/1234",
+            "data:text/html,<html></html>",
+        ] {
+            assert_eq!(
+                classify_rpc_navigation(&base, &url::Url::parse(aux).unwrap()),
+                RpcNavDecision::AllowAuxiliary,
+                "expected AllowAuxiliary for {aux}"
+            );
+        }
+        for blocked in [
+            "http://challenges.cloudflare.com/",
+            "https://evil.challenges.cloudflare.com.attacker.test/",
+            "https://evil.example.com/",
+        ] {
+            assert_eq!(
+                classify_rpc_navigation(&base, &url::Url::parse(blocked).unwrap()),
+                RpcNavDecision::Block,
+                "expected Block for {blocked}"
+            );
+        }
     }
 
     #[test]
@@ -536,5 +953,16 @@ mod tests {
         assert!(a >= 1);
         let b = rpc.next_id.fetch_add(1, Ordering::Relaxed);
         assert!(b > a);
+    }
+
+    #[test]
+    fn cloudflare_title_and_bounded_init_script() {
+        assert!(is_cloudflare_title("Just a moment..."));
+        assert!(is_cloudflare_title("Attention Required! | Cloudflare"));
+        assert!(!is_cloudflare_title("ToonGod - Read Free Webtoons"));
+        let js = cf_wait_init_js(5);
+        assert!(js.contains("_cf_chl_opt"));
+        assert!(js.contains("cfAttempts > 5"));
+        assert!(js.contains("setTimeout(finish, 6000)"));
     }
 }

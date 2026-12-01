@@ -1,0 +1,15 @@
+{
+  "evidence": "mf24 main-mx2t8w5qCnWjQgSq.js: Tt/Zt/Qt/$t/ln/fn/en, Rp/Pc, L/H; polyfill a/c/r/i/o/s exports. Synthetic values, not captured API responses.",
+  "routes": {
+    "browse": "/api/v2/titles/top?type=popular&days=7&limit=50",
+    "search": "/api/v2/titles?keyword=fixture&page=1&limit=50&with_total=1",
+    "details": "/api/v2/titles/42",
+    "chapters": "/api/v2/titles/42/chapters?language=en&order=desc&page=1&limit=200&with_total=1",
+    "pages": "/api/v2/chapters/102"
+  },
+  "browse": {"data": [{"id": 42, "slug": "fixture-title", "title": "Fixture Title", "poster": {"large": "https://s.mfcdn.nl/fixture.jpg"}}]},
+  "search": {"data": [{"id": 42, "slug": "fixture-title", "title": "Fixture Title", "poster": {"large": "https://s.mfcdn.nl/fixture.jpg"}}], "meta": {"last_page": 1}},
+  "details": {"data": {"id": 42, "slug": "fixture-title", "title": "Fixture Title", "poster": {"large": "https://s.mfcdn.nl/fixture.jpg"}, "synopsis": "Fixture synopsis", "alt_titles": [], "creators": [{"name": "Fixture Author", "type": "author"}], "tags": [{"name": "Action"}]}},
+  "chapters": {"data": [{"id": 102, "number": 2, "name": null, "language": "en"}, {"id": 101, "number": 1, "name": "Beginning", "language": "en"}], "meta": {"last_page": 1}},
+  "pages": {"data": {"id": 102, "number": 2, "name": null, "pages": {"items": [{"url": "https://s.mfcdn.nl/first.jpg", "width": 800, "height": 1200}, {"url": "https://s.mfcdn.nl/second.jpg", "width": 800, "height": 1200}]}}}
+}

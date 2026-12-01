@@ -14,7 +14,11 @@ pub mod mangadex;
 pub mod mangafire;
 pub mod manhwahub;
 pub mod nyaa;
+mod novel_http;
 pub mod registry;
+pub mod royalroad;
+pub mod scribblehub;
+pub mod serial;
 pub mod source_error;
 pub mod toongod;
 pub mod toonily;
@@ -151,6 +155,14 @@ pub trait Source: Send + Sync {
     }
     async fn get_chapters(&self, content_id: &str) -> Result<Vec<Chapter>>;
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>>;
+
+    async fn get_serial_manifest(&self, _content_id: &str) -> Result<serial::SerialManifest> {
+        Err(ShioriError::UnsupportedFeature("Serial chapters are not supported by this source".into()))
+    }
+
+    async fn get_chapter_html(&self, _chapter: &serial::SerialChapterRef) -> Result<serial::SerialChapterHtml> {
+        Err(ShioriError::UnsupportedFeature("Chapter text is not supported by this source".into()))
+    }
 
     /// Probe whether the source is reachable. Default: assume available.
     /// Sources with a real probe override this; failures should be mapped to

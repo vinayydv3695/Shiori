@@ -1,11 +1,20 @@
-import { useState, useEffect, memo } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { getProxyUrl } from '@/lib/tauri';
 import { FallbackBookCover } from '@/components/library/FallbackBookCover';
+import {
+  ensureCoverHostReady,
+  inferCoverSourceId,
+  isCoverHostCoolingDown,
+  recordCoverHostFailure,
+  recordCoverHostSuccess,
+  requiresColdHostProbe,
+} from '@/online-books/coverHostHealth';
 
 interface ModernBookCardProps {
+  sourceId?: string;
   id: string; // The URL or unique ID for the book
   title: string;
   coverUrl?: string;
@@ -39,17 +48,21 @@ function formatAuthorName(raw?: string): string | undefined {
 
 export const ModernBookCard = memo(function ModernBookCard({
   id,
+  sourceId: providerSourceId,
   title,
   coverUrl,
   author,
   format,
   year,
   onClick,
+  scrollRoot,
 }: ModernBookCardProps) {
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [isVisible, setIsVisible] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [proxyUrl, setProxyUrl] = useState<string | null>(coverUrl || null);
-  const [fallbackAttempted, setFallbackAttempted] = useState(false);
+  const fallbackAttempted = useRef('');
   
   const downloadState = useOnlineDownloadStore((state) => state.downloads[id]);
 
@@ -57,52 +70,92 @@ export const ModernBookCard = memo(function ModernBookCard({
   const cleanedAuthor = formatAuthorName(author);
 
   useEffect(() => {
-    if (!coverUrl) return;
-    
-    const needsProxy = coverUrl.includes('libgen') || 
-                       coverUrl.includes('gutenberg') ||
-                       coverUrl.includes('annas-archive') || 
-                       coverUrl.includes('toontop') || 
-                       coverUrl.includes('toonily') || 
-                       coverUrl.includes('manhwaread') || 
-                       coverUrl.includes('toongod') || 
-                       coverUrl.includes('weebrook') || 
-                       coverUrl.includes('manhwahub') || 
-                       coverUrl.includes('mangafire');
-
-    if (needsProxy) {
-      let sourceId = 'generic';
-      if (coverUrl.includes('libgen')) sourceId = 'libgen';
-      else if (coverUrl.includes('gutenberg')) sourceId = 'gutenberg';
-      else if (coverUrl.includes('annas-archive')) sourceId = 'annas-archive';
-      else if (coverUrl.includes('toontop')) sourceId = 'toontop';
-      else if (coverUrl.includes('toonily')) sourceId = 'toonily';
-      else if (coverUrl.includes('manhwaread')) sourceId = 'manhwaread';
-      else if (coverUrl.includes('toongod')) sourceId = 'toongod';
-      else if (coverUrl.includes('weebrook')) sourceId = 'weebrook';
-      else if (coverUrl.includes('manhwahub')) sourceId = 'manhwahub';
-      else if (coverUrl.includes('mangafire')) sourceId = 'mangafire';
-
-      setProxyUrl(getProxyUrl(sourceId, coverUrl));
-    } else {
-      setProxyUrl(coverUrl);
+    const el = cardRef.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
     }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setIsVisible(true);
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      { root: scrollRoot ?? null, rootMargin: '250px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollRoot]);
+
+  useEffect(() => {
+    if (!coverUrl) {
+      setProxyUrl(null);
+      return;
+    }
+
+    const inferredSourceId = inferCoverSourceId(coverUrl);
+    const effectiveSourceId = providerSourceId || inferredSourceId;
+    const resolvedUrl = effectiveSourceId
+      ? getProxyUrl(effectiveSourceId, coverUrl)
+      : coverUrl;
+
+    if (isCoverHostCoolingDown(resolvedUrl)) {
+      setProxyUrl(null);
+      setImgError(true);
+      setImgLoaded(false);
+      return;
+    }
+
+    if (!isVisible) {
+      setProxyUrl(resolvedUrl);
+      setImgError(false);
+      setImgLoaded(false);
+      return;
+    }
+
+    if (requiresColdHostProbe(resolvedUrl)) {
+      let active = true;
+      setProxyUrl(null);
+      setImgError(false);
+      setImgLoaded(false);
+      void ensureCoverHostReady(resolvedUrl).then((ready) => {
+        if (!active) return;
+        if (ready) {
+          setProxyUrl(resolvedUrl);
+          setImgError(false);
+          setImgLoaded(false);
+        } else {
+          setProxyUrl(null);
+          setImgError(true);
+          setImgLoaded(false);
+        }
+      });
+      return () => { active = false; };
+    }
+
+    setProxyUrl(resolvedUrl);
     setImgError(false);
     setImgLoaded(false);
-  }, [coverUrl]);
+  }, [coverUrl, providerSourceId, isVisible]);
 
   // When image fails or coverUrl is missing, attempt fallback cover resolution via OpenLibrary/Google Books
   useEffect(() => {
-    if (fallbackAttempted) return;
-    if (!imgError && coverUrl) return;
+    if (!isVisible || (!imgError && coverUrl)) return;
+    const key = `${id}:${coverUrl ?? ''}:${title}:${author ?? ''}`;
+    if (fallbackAttempted.current === key) return;
+    fallbackAttempted.current = key;
     
-    setFallbackAttempted(true);
     let active = true;
 
     import('@/online-books/openlibrary/api').then(({ fetchCoverForBook }) => {
       fetchCoverForBook(title, author).then((fallbackUrl) => {
         if (!active) return;
-        if (fallbackUrl && fallbackUrl !== coverUrl) {
+        if (fallbackUrl && fallbackUrl !== coverUrl && !isCoverHostCoolingDown(fallbackUrl)) {
           setProxyUrl(fallbackUrl);
           setImgError(false);
           setImgLoaded(false);
@@ -111,7 +164,7 @@ export const ModernBookCard = memo(function ModernBookCard({
     });
 
     return () => { active = false; };
-  }, [coverUrl, imgError, title, author, fallbackAttempted]);
+  }, [id, coverUrl, imgError, title, author, isVisible]);
 
   const progressPercent = downloadState?.total_bytes && downloadState.total_bytes > 0 
     ? Math.min(100, Math.round((downloadState.downloaded_bytes / downloadState.total_bytes) * 100))
@@ -119,6 +172,7 @@ export const ModernBookCard = memo(function ModernBookCard({
 
   return (
     <div 
+      ref={cardRef}
       onClick={onClick}
       className={cn(
         "group relative flex flex-col h-full rounded-xl sm:rounded-2xl overflow-hidden cursor-pointer select-none",
@@ -135,7 +189,7 @@ export const ModernBookCard = memo(function ModernBookCard({
         {proxyUrl && !imgError ? (
           <>
             <img
-              src={proxyUrl}
+              src={isVisible ? proxyUrl : undefined}
               alt={cleanedTitle}
               className={cn(
                 "w-full h-full object-cover transition-all duration-500",
@@ -144,8 +198,14 @@ export const ModernBookCard = memo(function ModernBookCard({
               )}
               loading="lazy"
               decoding="async"
-              onLoad={() => setImgLoaded(true)}
-              onError={() => setImgError(true)}
+              onLoad={() => {
+                recordCoverHostSuccess(proxyUrl);
+                setImgLoaded(true);
+              }}
+              onError={() => {
+                recordCoverHostFailure(proxyUrl);
+                setImgError(true);
+              }}
             />
             {/* Subtle sheen highlight on hover */}
             <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-transparent to-white/15 pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-300" />

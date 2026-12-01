@@ -4,10 +4,8 @@
 ///
 /// 1. Spawn a real Chromium browser using `playwright` (already installed).
 /// 2. Navigate to the target URL (fully VISIBLE — no headless mode).
-/// 3. Poll for either:
-///    - Disappearance of the "Just a moment" / "Checking your browser" text, OR
-///    - Presence of expected page content (customisable selector).
-/// 4. Extract all cookies + the actual User-Agent string.
+/// 3. Require successful source-host navigation and recognizable, non-challenge content.
+/// 4. Extract only valid source-scoped cookies + the actual User-Agent string.
 /// 5. Shut the browser down and return the captured data.
 ///
 /// ## Security posture
@@ -43,8 +41,8 @@ pub struct BrowserConfig {
     /// runtime: `SHIORI_PLAYWRIGHT_ROOT`, the repo checkout, upward walks
     /// from the executable and the cwd, then `~/.cache/shiori/playwright-solver`.
     pub playwright_root: PathBuf,
-    /// Directory to write the ephemeral browser profile to.
-    /// Defaults to `<tmp>/shiori_cf_profile_<host>`.
+    /// Dedicated profile root; the script appends the source hostname.
+    /// Defaults to `<LOCALAPPDATA or tmp>/shiori-cf-profiles/<host>`.
     pub user_data_dir: Option<PathBuf>,
     /// How long (total) to wait for the CF challenge to resolve.
     #[allow(dead_code)]
@@ -67,7 +65,7 @@ impl Default for BrowserConfig {
             playwright_root: find_playwright_root(),
             user_data_dir: None,
             // Visible-only solve: no headless mode exists anymore.
-            challenge_timeout: Duration::from_secs(90),
+            challenge_timeout: Duration::from_secs(150),
             nav_timeout: Duration::from_secs(30),
             debug,
         }
@@ -170,7 +168,7 @@ fn find_node() -> Option<PathBuf> {
     // 1. PATH lookup.
     if let Ok(path) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path) {
-            for name in ["node", "nodejs"] {
+            for name in ["node", "nodejs", "node.exe"] {
                 let candidate = dir.join(name);
                 if is_executable_file(&candidate) {
                     return Some(candidate);
@@ -268,7 +266,7 @@ pub struct SolverOutput {
 /// (do not reject localhost here without a separate toggle).
 pub(crate) fn validate_solver_url(url: &str) -> Result<()> {
     let parsed = url::Url::parse(url).map_err(|_| {
-        ShioriError::Validation(format!("CF solve URL is not a valid URL: {}", url))
+        ShioriError::Validation("CF solve URL is not a valid URL".to_string())
     })?;
 
     if !matches!(parsed.scheme(), "http" | "https")
@@ -276,9 +274,8 @@ pub(crate) fn validate_solver_url(url: &str) -> Result<()> {
     {
         return Err(ShioriError::Validation(format!(
             "CF solve URL must be an http:// or https:// URL with a non-empty host \
-             (got scheme '{}'): {}",
-            parsed.scheme(),
-            url
+             (got scheme '{}')",
+            parsed.scheme()
         )));
     }
     Ok(())
@@ -297,7 +294,7 @@ pub async fn solve(url: &str, host: &str, cfg: &BrowserConfig, #[allow(unused_va
     // Gate the URL before any work — no non-http(s) or empty-host navigations.
     validate_solver_url(url)?;
 
-    log::info!("[CF Browser] Attempting visible solve for {url}");
+    log::info!("[CF Browser] Attempting visible source verification");
 
     #[cfg(target_os = "android")]
     if let Some(app) = app_handle {
@@ -349,7 +346,7 @@ pub async fn solve(url: &str, host: &str, cfg: &BrowserConfig, #[allow(unused_va
         Err(e) => {
             log::warn!("[CF Browser] Visible solve failed: {e}");
             Err(ShioriError::Other(format!(
-                "Cloudflare solver failed for {url}: {e}"
+                "Cloudflare solver failed: {e}"
             )))
         }
     }
@@ -377,6 +374,8 @@ async fn run_browser_script(
         .arg(url)
         .arg("visible")
         .arg(timeout_secs.to_string())
+        .arg(cfg.user_data_dir.as_deref().unwrap_or_else(|| Path::new("")))
+        .arg(cfg.nav_timeout.as_secs().to_string())
         .current_dir(&cfg.playwright_root)
         .env("NODE_PATH", cfg.playwright_root.join("node_modules"))
         .stdout(std::process::Stdio::piped())
@@ -471,7 +470,7 @@ async fn run_browser_script(
 
     serde_json::from_str::<SolverOutput>(json_line).map_err(|e| {
         ShioriError::Other(format!(
-            "Failed to parse solver JSON: {e}\nRaw: {json_line}"
+            "Failed to parse solver JSON: {e}"
         ))
     })
 }
@@ -496,16 +495,7 @@ fn build_session(host: &str, output: SolverOutput) -> Result<CfSession> {
             "Browser script returned an empty User-Agent".to_string(),
         ));
     }
-    // Note: we don't hard-require cf_clearance here because the solver script
-    // already validates it and exits 0 only on success.  If cookies is empty
-    // AND user_agent is set, the script succeeded (rare CF config that omits cookie).
-    if output.cookies.is_empty() {
-        return Err(ShioriError::Other(
-            "Browser script returned no cookies. CF Turnstile was not solved. \
-             Try again — if a CAPTCHA checkbox appeared, click it."
-                .to_string(),
-        ));
-    }
+    // Exit 0 requires a successful source document, including public pages without cookies.
 
     Ok(CfSession::new(host, output.cookies, output.user_agent))
 }

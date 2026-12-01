@@ -40,15 +40,28 @@ pub fn detect_challenge(status: StatusCode, body: &str) -> Option<SourceError> {
     }
 
     // 200-with-challenge fallback: CF sometimes serves the interstitial as 200.
-    if has_marker
-        && (lower.contains("just a moment")
-            || lower.contains("challenge-platform")
-            || lower.contains("cf-browser-verification"))
-    {
+    if has_marker && is_challenge_page(body) {
         return Some(SourceError::CloudflareChallenge);
     }
 
     None
+}
+
+fn is_challenge_page(body: &str) -> bool {
+    let doc = scraper::Html::parse_document(body);
+    let markers = scraper::Selector::parse(
+        "#challenge-form, #cf-browser-verification, #cf-challenge-running, [id^='cf-chl-']",
+    ).expect("static challenge selector");
+    if doc.select(&markers).next().is_some() {
+        return true;
+    }
+    let titles = scraper::Selector::parse("title").expect("static title selector");
+    doc.select(&titles).any(|title| {
+        let title = title.text().collect::<String>().trim().to_ascii_lowercase();
+        matches!(title.trim_end_matches(['.', '!', ' ']),
+            "just a moment" | "verify you are human" | "verify your browser")
+            || (title.starts_with("attention required") && title.contains("cloudflare"))
+    })
 }
 
 /// Map a `reqwest::Error` to a structured error.
@@ -177,6 +190,10 @@ mod tests {
             detect_challenge(StatusCode::OK, "this site uses cloudflare cdn"),
             None
         );
+        assert_eq!(detect_challenge(StatusCode::OK,
+            "<p>Just a moment, she said. The captcha could wait.</p>"), None);
+        assert_eq!(detect_challenge(StatusCode::OK,
+            "<title>Search results</title><p>Normal chapter</p><script src='/cdn-cgi/challenge-platform/analytics.js'></script>"), None);
     }
 
     #[test]

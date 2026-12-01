@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceError, SourceHealth,
+    SourceMeta,
 };
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -23,6 +24,47 @@ use crate::sources::{
 const BASE_URL: &str = "https://weebrook.com";
 /// The Madara post-type slug used in URLs and search queries.
 const TOON_PATH: &str = "toon";
+
+fn response_error(status: u16, body: &str) -> Option<SourceError> {
+    match status {
+        525 | 526 => Some(SourceError::Network),
+        429 => Some(SourceError::RateLimited),
+        404 => Some(SourceError::NotFound),
+        _ if body.contains("cf-browser-verification")
+            || body.contains("Just a moment...")
+            || body.contains("Checking your browser") =>
+        {
+            Some(SourceError::CloudflareChallenge)
+        }
+        403 => Some(SourceError::AccessDenied),
+        200..=299 => None,
+        _ => Some(SourceError::Network),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_http_fixtures_without_masking_origin_failures() {
+        for (status, body, expected) in [
+            (525, "", Some(SourceError::Network)),
+            (526, "Just a moment...", Some(SourceError::Network)),
+            (
+                403,
+                "Just a moment...",
+                Some(SourceError::CloudflareChallenge),
+            ),
+            (403, "Forbidden", Some(SourceError::AccessDenied)),
+            (429, "Just a moment...", Some(SourceError::RateLimited)),
+            (404, "Not found", Some(SourceError::NotFound)),
+            (200, "<html>toon</html>", None),
+        ] {
+            assert_eq!(response_error(status, body), expected, "HTTP {status}");
+        }
+    }
+}
 
 /// Rotate browser-like User-Agents to avoid simple fingerprint blocks.
 const USER_AGENTS: &[&str] = &[
@@ -111,19 +153,30 @@ impl WeebrookEngine {
             .headers(headers)
             .send()
             .await
-            .map_err(|e| ShioriError::Other(format!("Weebrook fetch failed for {}: {}", url, e)))?;
+            .map_err(|e| {
+                eprintln!("Weebrook request failed for {url}: {e}");
+                ShioriError::Source(SourceError::Network)
+            })?;
 
-        if !resp.status().is_success() {
-            return Err(ShioriError::Other(format!(
-                "Weebrook returned HTTP {} for {}",
-                resp.status(),
-                url
-            )));
+        Self::read_response(resp).await
+    }
+
+    async fn read_response(resp: reqwest::Response) -> Result<String> {
+        let status = resp.status().as_u16();
+        let url = resp.url().clone();
+        if matches!(status, 525 | 526) {
+            eprintln!("Weebrook HTTP {status} from {url}: origin TLS failure");
+            return Err(ShioriError::Source(SourceError::Network));
         }
-
-        resp.text()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Weebrook read body failed: {}", e)))
+        let text = resp.text().await.map_err(|e| {
+            eprintln!("Weebrook HTTP {status} from {url}: {e}");
+            ShioriError::Source(SourceError::Network)
+        })?;
+        if let Some(error) = response_error(status, &text) {
+            eprintln!("Weebrook HTTP {status} from {url}: {error}");
+            return Err(ShioriError::Source(error));
+        }
+        Ok(text)
     }
 
     // ── URL helpers ───────────────────────────────────────────────────────────
@@ -327,18 +380,7 @@ impl WeebrookEngine {
             BASE_URL, TOON_PATH, page_segment, order_param, genre_params
         );
 
-        // Fall back to unfiltered if genre filtering fails
-        let html = self.fetch(&url).await.or_else(|_| {
-            let fallback = format!(
-                "{}/{}/{}?{}",
-                BASE_URL, TOON_PATH, page_segment, order_param
-            );
-            // Can't do await here, but that's fine — we log and return empty
-            Err(ShioriError::Other(format!(
-                "Weebrook browse failed; try: {}",
-                fallback
-            )))
-        })?;
+        let html = self.fetch(&url).await?;
 
         Ok(self.parse_cards(&html, source_id))
     }
@@ -445,14 +487,14 @@ impl WeebrookEngine {
             .send()
             .await;
 
-        if let Ok(r) = ajax_resp {
-            if r.status().is_success() {
-                if let Ok(html) = r.text().await {
-                    if html.contains("wp-manga-chapter") {
-                        return Ok(Some(html));
-                    }
-                }
-            }
+        let response = ajax_resp.map_err(|e| {
+            eprintln!("Weebrook request failed for {ajax_url}: {e}");
+            ShioriError::Source(SourceError::Network)
+        })?;
+        match Self::read_response(response).await {
+            Ok(html) if html.contains("wp-manga-chapter") => return Ok(Some(html)),
+            Ok(_) | Err(ShioriError::Source(SourceError::NotFound)) => {}
+            Err(error) => return Err(error),
         }
 
         // 2. Try the global admin-ajax.php endpoint (older Madara)
@@ -469,14 +511,14 @@ impl WeebrookEngine {
                 .send()
                 .await;
 
-            if let Ok(resp) = r {
-                if resp.status().is_success() {
-                    if let Ok(html) = resp.text().await {
-                        if html.contains("wp-manga-chapter") {
-                            return Ok(Some(html));
-                        }
-                    }
-                }
+            let response = r.map_err(|e| {
+                eprintln!("Weebrook request failed for {admin_ajax}: {e}");
+                ShioriError::Source(SourceError::Network)
+            })?;
+            match Self::read_response(response).await {
+                Ok(html) if html.contains("wp-manga-chapter") => return Ok(Some(html)),
+                Ok(_) | Err(ShioriError::Source(SourceError::NotFound)) => {}
+                Err(error) => return Err(error),
             }
         }
 
@@ -562,6 +604,15 @@ impl WeebrookManhwaSource {
 
 #[async_trait::async_trait]
 impl Source for WeebrookManhwaSource {
+    async fn health_check(&self) -> Result<SourceHealth> {
+        Ok(match self.engine.fetch(BASE_URL).await {
+            Ok(_) => SourceHealth::Available,
+            Err(ShioriError::Source(SourceError::CloudflareChallenge)) => SourceHealth::Blocked,
+            Err(ShioriError::Source(SourceError::RateLimited)) => SourceHealth::RateLimited,
+            Err(_) => SourceHealth::Unavailable,
+        })
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

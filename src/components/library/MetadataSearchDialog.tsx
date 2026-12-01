@@ -10,7 +10,7 @@ import { AppTooltip } from '@/components/ui/tooltip';
 import { useToast } from '@/store/toastStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
-import { Book } from '@/lib/tauri';
+import { api, Book } from '@/lib/tauri';
 
 // [Keep existing interfaces]
 interface MangaMetadata {
@@ -46,6 +46,8 @@ interface BookMetadata {
   isbn_13: string[];
   number_of_pages: number | null;
   languages: string[];
+  source?: 'openlibrary' | 'anilist' | 'wikipedia' | string;
+  source_url?: string;
 }
 
 interface MetadataSearchDialogProps {
@@ -62,7 +64,8 @@ interface MetadataSearchDialogProps {
 export interface MetadataMatch {
   metadata: MangaMetadata | BookMetadata;
   confidence: number;
-  provider: 'anilist' | 'openlibrary';
+  provider: 'anilist' | 'openlibrary' | 'wikipedia';
+  source_url?: string;
   mappedMetadata: Record<string, any>;
 }
 
@@ -177,8 +180,15 @@ export const MetadataSearchDialog = ({
   const booksStore = useLibraryStore(state => state.books);
   const [batchResults, setBatchResults] = useState<Map<number, BatchResult>>(new Map());
   const [batchProgress, setBatchProgress] = useState({ current: 0, total: 0, isRunning: false, summary: '' });
-  const [providers, setProviders] = useState({ anilist: true, openlibrary: true, googlebooks: false });
-  const cancelRef = useRef(false);
+ const [providers, setProviders] = useState({ anilist: true, openlibrary: true, wikipedia: true });
+ const cancelRef = useRef(false);
+ const searchSequence = useRef(0);
+ useEffect(() => {
+ searchSequence.current++;
+ setResults([]);
+ if (batchProgress.isRunning) cancelRef.current = true;
+ setBatchResults(new Map());
+ }, [searchQuery, providers.anilist, providers.openlibrary, providers.wikipedia]);
   
   const toast = useToast();
 
@@ -219,27 +229,31 @@ export const MetadataSearchDialog = ({
     isbn: null,
     isbn13: null,
     anilistId: String(m.anilist_id),
-    openLibraryId: null,
+  openLibraryId: null,
+  source: 'anilist',
     status: m.status,
   });
 
-  const mapBookMetadata = (b: BookMetadata) => ({
-    title: b.title,
-    description: b.description,
-    authors: b.authors.map(a => a.name),
-    genres: b.subjects.slice(0, 10),
-    coverUrl: b.cover_url_large || b.cover_url_medium,
-    publisher: b.publishers[0] || null,
-    publishDate: b.publish_date,
-    pageCount: b.number_of_pages,
-    isbn: b.isbn_10[0] || null,
-    isbn13: b.isbn_13[0] || null,
-    anilistId: null,
-    openLibraryId: b.open_library_id,
-  });
+ const mapBookMetadata = (b: BookMetadata) => ({
+ title: b.title,
+ ...(b.description ? { description: b.description } : {}),
+ ...(b.authors?.length ? { authors: b.authors.map(a => a.name) } : {}),
+ ...(b.subjects?.length ? { genres: b.subjects.slice(0, 10) } : {}),
+ ...((b.cover_url_large||b.cover_url_medium) ? { coverUrl: b.cover_url_large||b.cover_url_medium } : {}),
+ ...(b.publishers?.[0] ? { publisher: b.publishers[0] } : {}),
+ ...(b.publish_date ? { publishDate: b.publish_date } : {}),
+ ...(b.number_of_pages ? { pageCount: b.number_of_pages } : {}),
+ ...(b.isbn_10?.[0] ? { isbn: b.isbn_10[0] } : {}),
+ ...(b.isbn_13?.[0] ? { isbn13: b.isbn_13[0] } : {}),
+ ...(b.source === 'openlibrary' ? { openLibraryId: b.open_library_id } : {}),
+ ...(b.source === 'anilist' ? { anilistId: b.open_library_id.replace(/^anilist:/, '') } : {}),
+ source: b.source,
+ });
 
-  const performSingleSearch = async () => {
-    if (!isSeriesMode && bookIds.length === 0) return;
+ const performSingleSearch = async () => {
+ if (!isSeriesMode && bookIds.length === 0) return;
+ const sequence = ++searchSequence.current;
+  if ((isMangaSearch && !providers.anilist) || (!isMangaSearch && !providers.openlibrary && !providers.anilist && !providers.wikipedia)) { setResults([]); return; }
     setSearching(true);
     setResults([]);
     try {
@@ -248,31 +262,31 @@ export const MetadataSearchDialog = ({
         const parsedTitle = await invoke<string>('parse_manga_filename', { filename: titleToSearch }).catch(() => titleToSearch);
         const query = searchQuery || parsedTitle;
         const mangaResults = await invoke<MangaMetadata[]>('search_manga_metadata', { title: query, includeNsfw: preferences?.includeNsfw ?? false });
-        setResults(mangaResults);
+ if (sequence === searchSequence.current) setResults(mangaResults);
       } else {
         if (isbn) {
           const bookResult = await invoke<BookMetadata | null>('search_book_by_isbn', { isbn }).catch(() => null);
           if (bookResult) {
-            setResults([bookResult]);
+ if (sequence === searchSequence.current) setResults([bookResult]);
           } else {
-            await searchSingleBookByTitle();
+            await searchSingleBookByTitle(sequence);
           }
         } else {
-          await searchSingleBookByTitle();
+          await searchSingleBookByTitle(sequence);
         }
       }
     } catch (error) {
       logger.error('Search failed:', error);
       toast.error('Search failed', 'Could not fetch metadata');
     } finally {
-      setSearching(false);
+ if (sequence === searchSequence.current) setSearching(false);
     }
   };
 
-  const searchSingleBookByTitle = async () => {
+ const searchSingleBookByTitle = async (sequence = searchSequence.current) => {
     const query = searchQuery || bookTitle || '';
-    const bookResults = await invoke<BookMetadata[]>('search_book_metadata', { title: query, author: null });
-    setResults(bookResults);
+  const bookResults = await api.searchBookMetadata(query, targetSingleBook?.authors?.[0]?.name, [providers.openlibrary && 'openlibrary', providers.anilist && 'anilist', providers.wikipedia && 'wikipedia'].filter(Boolean) as Array<'openlibrary' | 'anilist' | 'wikipedia'>) as BookMetadata[];
+ if (sequence === searchSequence.current) setResults(bookResults);
   };
 
   const invokeWithRetry = async <T,>(command: string, args: Record<string, unknown>, maxRetries = 3): Promise<T> => {
@@ -324,8 +338,8 @@ export const MetadataSearchDialog = ({
         });
       }
       
-      if (!isMangaFormat && providers.openlibrary) {
-        const results = await invokeWithRetry<BookMetadata[]>('search_book_metadata', { title: titleToSearch, author: null });
+ if (!isMangaFormat && (providers.openlibrary || providers.anilist || providers.wikipedia)) {
+  const results = await api.searchBookMetadata(titleToSearch, bookAuthor, [providers.openlibrary && 'openlibrary', providers.anilist && 'anilist', providers.wikipedia && 'wikipedia'].filter(Boolean) as Array<'openlibrary' | 'anilist' | 'wikipedia'>) as BookMetadata[];
         results.slice(0, 5).forEach(b => {
           matches.push({
             metadata: b,
@@ -339,7 +353,8 @@ export const MetadataSearchDialog = ({
               bookYear,
               b.publish_date,
             ),
-            provider: 'openlibrary',
+            provider: b.source === 'wikipedia' ? 'wikipedia' : b.source === 'anilist' ? 'anilist' : 'openlibrary',
+            source_url: b.source_url,
             mappedMetadata: mapBookMetadata(b)
           });
         });
@@ -352,12 +367,13 @@ export const MetadataSearchDialog = ({
   };
 
   const performBatchSearch = async () => {
-    if (!providers.anilist && !providers.openlibrary) {
+ if (!providers.anilist && !providers.openlibrary && !providers.wikipedia) {
       toast.error('No providers selected', 'Please select at least one metadata provider.');
       return;
     }
     
     setBatchProgress(prev => ({ ...prev, isRunning: true, current: 0, total: bookIds.length, summary: '' }));
+    cancelRef.current = false;
     let matchedCount = 0;
     let noMatchCount = 0;
     
@@ -377,6 +393,7 @@ export const MetadataSearchDialog = ({
       if (!book) continue;
       
       const matches = await fetchMetadataForBook(book);
+      if (cancelRef.current) break;
       const bestMatch = matches.length > 0 ? matches[0] : undefined;
       
       if (matches.length > 0) matchedCount++;
@@ -624,14 +641,7 @@ export const MetadataSearchDialog = ({
               <div className="p-3.5 sm:p-4 border-b border-border/50 flex flex-wrap gap-3 sm:gap-4 items-center justify-between bg-muted/20">
                 <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs sm:text-sm">
                   <span className="font-bold text-muted-foreground uppercase text-[10px] sm:text-xs tracking-wider">Providers:</span>
-                  <label className="flex items-center gap-1.5 cursor-pointer font-medium text-foreground">
-                    <input type="checkbox" checked={providers.anilist} onChange={e => setProviders(p => ({...p, anilist: e.target.checked}))} className="rounded border-border accent-primary" />
-                    AniList (Manga)
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer font-medium text-foreground">
-                    <input type="checkbox" checked={providers.openlibrary} onChange={e => setProviders(p => ({...p, openlibrary: e.target.checked}))} className="rounded border-border accent-primary" />
-                    OpenLibrary (Books)
-                  </label>
+                  {(isMangaSearch ? ['anilist'] as const : ['anilist', 'openlibrary', 'wikipedia'] as const).map(provider => <label key={provider} className="flex items-center gap-1.5 cursor-pointer font-medium text-foreground"><input type="checkbox" checked={providers[provider]} onChange={e => setProviders(p => ({...p, [provider]: e.target.checked}))} className="rounded border-border accent-primary" />{provider === 'anilist' ? 'AniList (Manga)' : provider === 'openlibrary' ? 'OpenLibrary (Books)' : 'Wikipedia'}</label>)}
                 </div>
                 
                 <div className="flex items-center gap-2">
@@ -686,8 +696,9 @@ export const MetadataSearchDialog = ({
                         </td>
                         <td className="px-4 sm:px-6 py-3.5">
                           {r.bestMatch ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
-                              {r.bestMatch.provider === 'anilist' ? 'AniList' : 'OpenLibrary'}
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-semibold bg-primary/10 text-primary border border-primary/20">
+                              {r.bestMatch.provider === 'anilist' ? 'AniList' : r.bestMatch.provider === 'wikipedia' ? 'Wikipedia' : 'Open Library'}
+                              {r.bestMatch.source_url?.startsWith('https://') && <a href={r.bestMatch.source_url} target="_blank" rel="noreferrer" aria-label={`View ${r.bestMatch.provider} source`} className="underline">↗</a>}
                             </span>
                           ) : '-'}
                         </td>
@@ -817,7 +828,7 @@ export const MetadataSearchDialog = ({
                 </div>
                 <Button 
                   onClick={performSingleSearch} 
-                  disabled={searching} 
+                  disabled={searching || !Object.values(providers).some(Boolean)}
                   className="rounded-full px-5 h-10 font-bold shadow-md shadow-primary/20 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center gap-1.5 text-xs sm:text-sm active:scale-95 transition-all cursor-pointer"
                 >
                   {searching ? (
@@ -832,6 +843,9 @@ export const MetadataSearchDialog = ({
                     </>
                   )}
                 </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[10px] font-medium text-muted-foreground">
+                {(isMangaSearch ? ['anilist'] as const : ['openlibrary', 'anilist', 'wikipedia'] as const).map(provider => <label key={provider} className="flex items-center gap-1 cursor-pointer"><input type="checkbox" checked={providers[provider]} onChange={e => setProviders(p => ({ ...p, [provider]: e.target.checked }))} />{provider === 'openlibrary' ? 'OpenLibrary (Books)' : provider === 'anilist' ? 'AniList (Manga)' : 'Wikipedia'}</label>)}
               </div>
               {bookTitle && (
                 <p className="text-[11px] text-muted-foreground flex items-center gap-1">
@@ -943,8 +957,10 @@ export const MetadataSearchDialog = ({
                             </div>
                             <div className="flex-1 min-w-0 space-y-1">
                               <h3 className="font-bold text-foreground text-sm sm:text-base leading-snug truncate">
-                                {bookResult.title}
-                              </h3>
+ {bookResult.title}
+ </h3>
+ <span className="inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold bg-primary/10 text-primary">{bookResult.source === 'wikipedia' ? 'Wikipedia' : bookResult.source === 'anilist' ? 'AniList' : 'Open Library'}</span>
+ {bookResult.source_url?.startsWith('https://') && <a href={bookResult.source_url} target="_blank" rel="noreferrer" className="text-xs text-primary underline">View source</a>}
                               {bookResult.subtitle && (
                                 <p className="text-xs text-muted-foreground truncate">{bookResult.subtitle}</p>
                               )}

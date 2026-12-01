@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import {
   DownloadQueuePanel,
   useDownloadQueueUI,
@@ -7,6 +7,20 @@ import {
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import type { DownloadProgress } from '@/store/onlineDownloadStore';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { solveCfChallenge } from '@/cloudflare';
+
+const { eventHandlers, pauseSourceDownload, resumeSourceDownload, cancelSourceDownload, listSourceDownloads } = vi.hoisted(() => ({
+  eventHandlers: new Map<string, (event: { payload: any }) => void>(),
+  pauseSourceDownload: vi.fn(), resumeSourceDownload: vi.fn(), cancelSourceDownload: vi.fn(), listSourceDownloads: vi.fn(),
+}));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn((name: string, handler: (event: { payload: any }) => void) => {
+    eventHandlers.set(name, handler);
+    return Promise.resolve(vi.fn());
+  }),
+}));
+vi.mock('@/lib/tauri', () => ({ api: { pauseSourceDownload, resumeSourceDownload, cancelSourceDownload, listSourceDownloads } }));
+vi.mock('@/cloudflare', () => ({ solveCfChallenge: vi.fn() }));
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -25,6 +39,9 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  vi.clearAllMocks();
+  eventHandlers.clear();
+  listSourceDownloads.mockResolvedValue([]);
   useOnlineDownloadStore.setState({ downloads: {} });
   useDownloadQueueUI.setState({ open: false, cancelTarget: null });
 });
@@ -208,5 +225,54 @@ describe('DownloadQueuePanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss item' }));
     expect(useOnlineDownloadStore.getState().downloads['chapter-2']).toBeUndefined();
+  });
+
+  it('routes novel pause, resume, and cancel controls through the backend job API', async () => {
+    const job = {
+      jobId: 'novel-1', sourceId: 'scribblehub', contentId: 'series-9', title: 'Novel',
+      completedUnits: 2, totalUnits: 10, unit: 'chapters' as const, reason: null,
+    };
+    useOnlineDownloadStore.getState().setSourceDownloadJob({ ...job, status: 'downloading' });
+    pauseSourceDownload.mockResolvedValue({ ...job, status: 'paused', reason: 'Paused by user' });
+    resumeSourceDownload.mockResolvedValue({ ...job, status: 'queued' });
+    cancelSourceDownload.mockResolvedValue({ ...job, status: 'cancelled', reason: 'Cancelled' });
+    useDownloadQueueUI.getState().setOpen(true);
+    renderPanel();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause download' }));
+    expect(pauseSourceDownload).toHaveBeenCalledWith('novel-1');
+    expect(await screen.findByText('Paused by user')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Resume download' }));
+    expect(resumeSourceDownload).toHaveBeenCalledWith('novel-1');
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel download' }));
+    expect(cancelSourceDownload).toHaveBeenCalledWith('novel-1');
+  });
+
+  it('subscribes before restoring jobs and keeps a newer progress event over a stale list result', async () => {
+    let resolveList!: (jobs: any[]) => void;
+    listSourceDownloads.mockImplementation(() => new Promise((resolve) => { resolveList = resolve; }));
+    useDownloadQueueUI.getState().setOpen(true);
+    renderPanel();
+    expect(eventHandlers.has('online-download-job-progress')).toBe(true);
+    const onProgress = eventHandlers.get('online-download-job-progress')!;
+    const base = { jobId: 'novel-race', sourceId: 'royalroad', contentId: 'id', title: 'Race', totalUnits: 5, unit: 'chapters', reason: null };
+    await waitFor(() => expect(resolveList).toBeTypeOf('function'));
+    act(() => onProgress({ payload: { ...base, status: 'downloading', completedUnits: 3 } }));
+    await act(async () => { resolveList([{ ...base, status: 'queued', completedUnits: 0 }]); await Promise.resolve(); });
+    await waitFor(() => expect(useOnlineDownloadStore.getState().downloads['novel-race']).toMatchObject({ status: 'downloading', downloaded_bytes: 3 }));
+  });
+
+  it('uses the existing visible verification flow for a paused challenge and leaves resume to the user', async () => {
+    vi.mocked(solveCfChallenge).mockResolvedValue({ success: true, host: 'royalroad.com', cookieCount: 1, userAgent: 'test', message: 'Verified' });
+    useOnlineDownloadStore.getState().setSourceDownloadJob({
+      jobId: 'verify-1', sourceId: 'royalroad', contentId: 'id', title: 'Needs verification', status: 'paused',
+      completedUnits: 1, totalUnits: 4, unit: 'chapters', reason: 'Cloudflare verification required',
+      verificationUrl: 'https://www.royalroad.com/fiction/1',
+    });
+    useDownloadQueueUI.getState().setOpen(true);
+    renderPanel();
+    fireEvent.click(await screen.findByRole('button', { name: 'Verify source' }));
+    expect(solveCfChallenge).toHaveBeenCalledWith('https://www.royalroad.com/fiction/1', 'visible');
+    expect(resumeSourceDownload).not.toHaveBeenCalled();
   });
 });

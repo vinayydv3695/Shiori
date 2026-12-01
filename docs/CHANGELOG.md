@@ -1,3 +1,12 @@
+# Release Notes (v1.0.39)
+
+## Online Sources, Serial Downloads & Cover Loading Resilience
+
+- **MangaFire & Cloudflare Browser RPC** — Updated MangaFire integration to its `v2` / `mf24` API contract, extended persistent `BrowserRpc` webview support to ToonGod and ManhwaRead, stabilized `BrowserRpc` initialization/recovery so stalled or timed-out webviews respawn cleanly, and tuned frontend row timeouts for BrowserRpc sources.
+- **Online Books & Serial Fiction Sources** — Added Royal Road and Scribble Hub sources with chapter-to-EPUB job queueing, improved LibGen resolution and download progress reporting, unified download queue state/cancellation, and surfaced Cloudflare source warnings cleanly.
+- **ManhwaHub & Source Timeouts** — Bounded ManhwaHub HTTP connect/request timeouts, skipped duplicate fallback waits on unreachable/blocked hosts, implemented health checks, and downgraded expected source challenge notifications from console error dumps to warnings.
+- **Cover Host Circuit Breaker & Rate-Limit Protection** — Added `IntersectionObserver` gating and per-host 503/network cooldowns (with backend host preflight probing for Gutenberg), serialized/deduplicated fallback cover lookups with Google Books 429 exponential backoff, and delegated desktop online cover resolution to Rust.
+
 # Release Notes (v1.0.38)
 
 ## External File Opening

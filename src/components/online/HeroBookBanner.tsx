@@ -5,6 +5,13 @@ import type { CarouselItem } from './ContentCarousel';
 import { cn } from '@/lib/utils';
 import { getProxyUrl } from '@/lib/tauri';
 import { FallbackBookCover } from '@/components/library/FallbackBookCover';
+import {
+  ensureCoverHostReady,
+  isCoverHostCoolingDown,
+  recordCoverHostFailure,
+  recordCoverHostSuccess,
+  requiresColdHostProbe,
+} from '@/online-books/coverHostHealth';
 
 interface HeroBookBannerProps {
   items: CarouselItem[];
@@ -44,6 +51,8 @@ export function HeroBookBanner({
 }: HeroBookBannerProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
   const [imgError, setImgError] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+  const [resolvedCover, setResolvedCover] = useState<string | null>(null);
 
   // Auto rotate every 8 seconds
   useEffect(() => {
@@ -54,9 +63,41 @@ export function HeroBookBanner({
     return () => clearInterval(interval);
   }, [items]);
 
+  const current = items?.[currentIndex] || items?.[0];
+  const rawCover = current?.coverUrl || null;
+
   useEffect(() => {
     setImgError(false);
-  }, [currentIndex]);
+    setImgLoaded(false);
+    if (!rawCover) {
+      setResolvedCover(null);
+      return;
+    }
+
+    const candidate = getProxyUrl(sourceId, rawCover);
+    if (isCoverHostCoolingDown(candidate)) {
+      setResolvedCover(null);
+      setImgError(true);
+      return;
+    }
+
+    if (requiresColdHostProbe(candidate)) {
+      let active = true;
+      setResolvedCover(null);
+      void ensureCoverHostReady(candidate).then((ready) => {
+        if (!active) return;
+        if (ready) {
+          setResolvedCover(candidate);
+        } else {
+          setResolvedCover(null);
+          setImgError(true);
+        }
+      });
+      return () => { active = false; };
+    }
+
+    setResolvedCover(candidate);
+  }, [currentIndex, rawCover, sourceId]);
 
   if (loading) {
     return (
@@ -64,19 +105,17 @@ export function HeroBookBanner({
     );
   }
 
-  if (!items || items.length === 0) return null;
+  if (!items || items.length === 0 || !current) return null;
 
-  const current = items[currentIndex] || items[0];
-  const rawCover = current?.coverUrl || null;
-  const cover = rawCover ? getProxyUrl(sourceId, rawCover) : null;
+  const cover = resolvedCover;
   const title = cleanBookTitle(current.title);
   const author = formatAuthorName(current.subtitle);
   const buttonLabel = actionLabel || 'Get Book';
 
   return (
     <div className="relative w-full h-[190px] sm:h-[225px] md:h-[260px] rounded-2xl sm:rounded-3xl overflow-hidden group border border-border/50 bg-card/75 dark:bg-card/45 backdrop-blur-xl shadow-sm mb-6 sm:mb-8 select-none transition-all duration-300">
-      {/* Ambient background glow */}
-      {cover && !imgError && (
+      {/* Ambient background glow (mounted only after main cover loads to avoid duplicate requests) */}
+      {cover && imgLoaded && !imgError && (
         <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
           <img
             key={current.id + '-ambient'}
@@ -137,7 +176,14 @@ export function HeroBookBanner({
               <img
                 src={cover}
                 alt={title}
-                onError={() => setImgError(true)}
+                onLoad={() => {
+                  recordCoverHostSuccess(cover);
+                  setImgLoaded(true);
+                }}
+                onError={() => {
+                  recordCoverHostFailure(cover);
+                  setImgError(true);
+                }}
                 className="w-full h-full object-cover transition-transform duration-500 group-hover/card:scale-105"
               />
               <div className="absolute inset-0 bg-gradient-to-tr from-black/20 via-transparent to-white/15 pointer-events-none" />

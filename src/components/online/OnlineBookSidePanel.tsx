@@ -1,7 +1,7 @@
 import { motion, AnimatePresence, useDragControls } from 'framer-motion';
 import { X, Download } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { cn } from '@/lib/utils';
 import { getProxyUrl, api } from '@/lib/tauri';
@@ -15,14 +15,18 @@ export interface PreviewBook {
   language?: string;
   size?: string;
   mirrors?: string[];
-  source: 'libgen' | 'gutenberg' | 'annas-archive';
+  source: 'libgen' | 'gutenberg' | 'annas-archive' | 'royalroad' | 'scribblehub';
   downloadUrl: string; // The URL to download
+  contentId?: string;
+  downloadMode?: 'serialEpub';
 }
 
 const SOURCE_DISPLAY_NAMES: Record<PreviewBook['source'], string> = {
   libgen: 'LibGen',
   gutenberg: 'Project Gutenberg',
   'annas-archive': "Anna's Archive",
+  royalroad: 'Royal Road',
+  scribblehub: 'Scribble Hub',
 };
 
 interface OnlineBookSidePanelProps {
@@ -41,19 +45,19 @@ export function OnlineBookSidePanel({
 
   const [proxyUrl, setProxyUrl] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
-  const [fallbackAttempted, setFallbackAttempted] = useState(false);
+  const fallbackAttempted = useRef('');
   const [aaSources, setAaSources] = useState<{ hasDirect: boolean; hasMagnet: boolean; hasLibgenShard: boolean; hasZlibShard: boolean } | null>(null);
 
   useEffect(() => {
     // Reset state when book changes
     setImgError(false);
-    setFallbackAttempted(false);
     setAaSources(null);
-  }, [book.downloadUrl]); // Assuming downloadUrl or id changes per book
+    fallbackAttempted.current = '';
+  }, [book.downloadUrl, book.coverUrl]);
 
   useEffect(() => {
-    if (!book.coverUrl || imgError) {
-      if (imgError) setProxyUrl(null);
+    if (!book.coverUrl) {
+      setProxyUrl(null);
       return;
     }
     
@@ -67,11 +71,11 @@ export function OnlineBookSidePanel({
       const proxyUri = getProxyUrl('annas-archive', book.coverUrl);
       setProxyUrl(proxyUri);
     } else if (book.coverUrl.startsWith('http://') || book.coverUrl.startsWith('https://')) {
-      setProxyUrl(getProxyUrl('generic', book.coverUrl));
+      setProxyUrl(getProxyUrl(book.source || 'generic', book.coverUrl));
     } else {
       setProxyUrl(book.coverUrl);
     }
-  }, [book.coverUrl, imgError]);
+  }, [book.coverUrl]);
 
   useEffect(() => {
     if (book.source !== 'annas-archive') return;
@@ -90,11 +94,11 @@ export function OnlineBookSidePanel({
   }, [book.source, book.downloadUrl]);
 
   useEffect(() => {
-    if (fallbackAttempted) return;
     if (book.coverUrl && !imgError) return;
+    const key = `${book.downloadUrl}:${book.coverUrl ?? ''}:${book.title}:${book.author ?? ''}`;
+    if (fallbackAttempted.current === key) return;
+    fallbackAttempted.current = key;
     let active = true;
-    
-    setFallbackAttempted(true);
 
     import('@/online-books/openlibrary/api').then(({ fetchCoverForBook }) => {
       fetchCoverForBook(book.title, book.author).then(fallbackUrl => {
@@ -107,7 +111,7 @@ export function OnlineBookSidePanel({
     });
 
     return () => { active = false; };
-  }, [book.coverUrl, imgError, book.title, book.author, fallbackAttempted]);
+  }, [book.downloadUrl, book.coverUrl, imgError, book.title, book.author]);
 
   return createPortal(
       <AnimatePresence>
@@ -186,7 +190,7 @@ export function OnlineBookSidePanel({
                   className="shrink-0 h-9 px-4 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground font-semibold flex items-center justify-center gap-1.5 shadow-md transition-all text-xs active:scale-95"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Download Now
+                  {book.downloadMode === 'serialEpub' ? 'All chapters → EPUB' : 'Download Now'}
                 </button>
               </div>
 
@@ -248,7 +252,7 @@ export function OnlineBookSidePanel({
                     className="w-full py-3 sm:py-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold flex items-center justify-center gap-2 shadow-lg transition-all duration-300 text-sm sm:text-base active:scale-[0.98]"
                   >
                     <Download className="w-4 h-4 sm:w-5 sm:h-5" />
-                    Download Now
+                    {book.downloadMode === 'serialEpub' ? 'All chapters → EPUB' : 'Download Now'}
                   </button>
                 </motion.div>
               )}

@@ -27,6 +27,7 @@ pub mod prowlarr;
 pub mod rss;
 pub mod share;
 pub mod sources;
+pub mod source_downloads;
 pub mod sync;
 pub mod torbox;
 pub mod translation;
@@ -187,6 +188,8 @@ macro_rules! generate_shiori_handlers {
             commands::cover::get_cover_path_by_id,
             commands::cover::get_cover_paths_batch,
             commands::cover::fetch_online_cover,
+            commands::cover::probe_cover_host,
+            commands::cover::lookup_book_cover_url,
             commands::cover::clear_cover_cache,
             commands::rss::add_rss_feed,
             commands::rss::add_rss_feeds_batch,
@@ -298,6 +301,13 @@ macro_rules! generate_shiori_handlers {
             commands::sources::toongod_get_config,
             commands::sources::toongod_set_config,
             commands::sources::annas_archive_download,
+            commands::sources::source_download_book,
+            commands::source_downloads::get_serial_manifest,
+            commands::source_downloads::start_source_download,
+            commands::source_downloads::list_source_downloads,
+            commands::source_downloads::pause_source_download,
+            commands::source_downloads::resume_source_download,
+            commands::source_downloads::cancel_source_download,
             commands::sources::annas_archive_get_torrent_links,
             commands::sources::annas_archive_book_sources,
             commands::sources::annas_archive_send_to_torbox,

@@ -32,7 +32,12 @@ export const LazyCover = memo(function LazyCover({
   const containerRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [errored, setErrored] = useState(false);
+ const [errored, setErrored] = useState(false);
+
+ useEffect(() => {
+ setLoaded(false);
+ setErrored(false);
+ }, [src]);
 
   useEffect(() => {
     const el = containerRef.current;

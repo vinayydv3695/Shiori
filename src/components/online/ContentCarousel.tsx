@@ -5,6 +5,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useInView } from 'react-intersection-observer';
 import { getProxyUrl } from '@/lib/tauri';
+import { inferCoverSourceId } from '@/online-books/coverHostHealth';
 
 export interface CarouselItem {
   id: string;
@@ -17,16 +18,19 @@ interface ContentCarouselProps {
   title: string;
   items: CarouselItem[];
   loading?: boolean;
+  sourceId?: string;
   onItemClick?: (item: CarouselItem) => void;
   className?: string;
 }
 
 const CarouselCard = memo(function CarouselCard({
   item,
+  sourceId,
   onClick,
   scrollRoot,
 }: {
   item: CarouselItem;
+  sourceId?: string;
   onClick?: (item: CarouselItem) => void;
   scrollRoot: RefObject<HTMLElement | null>;
 }) {
@@ -38,7 +42,8 @@ const CarouselCard = memo(function CarouselCard({
 
   // Lazy render the image only when card comes close to viewport
   const visible = inView;
-  const proxyCover = item.coverUrl ? getProxyUrl('gutenberg', item.coverUrl) : undefined;
+  const resolvedSource = sourceId || (item.coverUrl ? inferCoverSourceId(item.coverUrl) : null) || 'generic';
+  const proxyCover = item.coverUrl ? getProxyUrl(resolvedSource, item.coverUrl) : undefined;
 
   return (
     <button
@@ -86,6 +91,7 @@ export function ContentCarousel({
   title,
   items,
   loading = false,
+  sourceId,
   onItemClick,
   className,
 }: ContentCarouselProps) {
@@ -186,6 +192,7 @@ export function ContentCarousel({
             <CarouselCard
               key={item.id}
               item={item}
+              sourceId={sourceId}
               onClick={onItemClick}
               scrollRoot={scrollContainerRef}
             />

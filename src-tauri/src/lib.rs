@@ -322,20 +322,16 @@ pub fn run() {
                         }
                     }
 
-                    let user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
-                    let referer = match source_id.as_str() {
-                        "toongod" => Some("https://www.toongod.org/"),
-                        "toonily" => Some("https://toonily.com/"),
-                        "toontop" => Some("https://toontop.io/"),
-                        "manhwaread" => Some("https://manhwaread.com/"),
-                        "mangadex" => Some("https://mangadex.org/"),
-                        "weebrook" => Some("https://weebrook.com/"),
-                        "manhwahub" => Some("https://manhwahub.net/"),
-                        "mangafire" => Some("https://mangafire.to/"),
-                        "libgen" => Some("https://libgen.li/"),
-                        "annas-archive" => Some("https://annas-archive.gl/"),
-                        _ => None,
-                    };
+                    let session_headers = app_handle
+                        .try_state::<cloudflare::commands::CloudflareState>()
+                        .and_then(|cf_state| {
+                            cloudflare::commands::session_headers_for_image(
+                                &cf_state.store,
+                                &source_id,
+                                &image_url,
+                            )
+                        });
+                    let referer = commands::sources::source_referer_for(&source_id);
 
                     lazy_static::lazy_static! {
                         static ref CLIENT: reqwest::Client = reqwest::Client::builder()
@@ -345,18 +341,13 @@ pub fn run() {
                     }
 
                     let result = guarded_get_with(&CLIENT, &image_url, |req| {
-                        let req = req
-                            .header("User-Agent", user_agent)
-                            .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-                            .header("Accept-Language", "en-US,en;q=0.9")
-                            .header("Sec-Fetch-Dest", "image")
-                            .header("Sec-Fetch-Mode", "no-cors")
-                            .header("Sec-Fetch-Site", "cross-site");
-                        if let Some(ref_url) = referer {
-                            req.header("Referer", ref_url)
-                        } else {
-                            req
-                        }
+                        commands::sources::apply_manga_image_headers(
+                            req,
+                            &source_id,
+                            &image_url,
+                            session_headers.as_ref(),
+                            referer,
+                        )
                     })
                     .await;
 
@@ -693,23 +684,28 @@ pub fn run() {
             // Torbox books removed per requirement.
             let toongod_source = Arc::new(sources::toongod::ToonGodSource::new()?);
             registry.register(toongod_source.clone() as Arc<dyn sources::Source>);
+            app.manage(toongod_source.clone());
             // Weebrook (freeonlinek.top) — Madara-theme manhwa sources
             registry.register(Arc::new(sources::weebrook::WeebrookManhwaSource::new()?));
             // ManhwaHub
             registry.register(Arc::new(sources::manhwahub::ManhwahubSource::new()?));
             // Toonily
-            registry.register(Arc::new(sources::toonily::ToonilySource::new()?));
+            let toonily_source = Arc::new(sources::toonily::ToonilySource::new()?);
+            registry.register(toonily_source.clone() as Arc<dyn sources::Source>);
             // ToonTop
             registry.register(Arc::new(sources::toontop::ToonTopSource::new()?));
             let manhwaread_source = Arc::new(sources::manhwaread::ManhwaReadSource::new()?);
             registry.register(manhwaread_source.clone() as Arc<dyn sources::Source>);
+            app.manage(manhwaread_source.clone());
             // Anna's Archive for book search and download
             registry.register(Arc::new(sources::annas_archive::AnnasArchiveSource::new()?));
             // LibGen for book search and download
-            registry.register(Arc::new(sources::libgen::LibgenSource::new()?));
+            let libgen_source = Arc::new(sources::libgen::LibgenSource::new()?);
+            registry.register(libgen_source.clone() as Arc<dyn sources::Source>);
             registry.register(Arc::new(sources::torrent_csv::TorrentCsvSource::new()?));
             let mangafire_source = Arc::new(sources::mangafire::MangaFireSource::new());
             registry.register(mangafire_source.clone() as Arc<dyn sources::Source>);
+            app.manage(mangafire_source.clone());
 
             // Load source configs from the Tauri store in the background so the UI
             // appears immediately. Sources use defaults until async hydration completes.
@@ -853,19 +849,56 @@ pub fn run() {
                 store: cf_store.clone(),
             };
             app.manage(cf_state);
+            libgen_source.set_session_store(cf_store.clone());
 
-            // Wire the CfClient to ToonGod source for windowless HTML fetching
-            // (cf_clearance session, auto-refresh via Playwright solver on block).
+            match cloudflare::client::CfClient::new("https://toonily.com", cf_store.clone()) {
+                Ok(client) => toonily_source.set_cf_client(Arc::new(
+                    client.with_app_handle(app.handle().clone()),
+                )),
+                Err(error) => log::warn!("Could not initialize Toonily session client: {error}"),
+            }
+
+            if let Ok(mut registry) = plugin_registry.try_write() {
+                for (id, origin) in [
+                    ("royalroad", "https://www.royalroad.com"),
+                    ("scribblehub", "https://www.scribblehub.com"),
+                ] {
+                    let source = (|| -> Result<Arc<dyn sources::Source>, ShioriError> {
+                        let client = Arc::new(
+                            cloudflare::client::CfClient::new(origin, cf_store.clone())?
+                                .with_app_handle(app.handle().clone()),
+                        );
+                        match id {
+                            "royalroad" => Ok(Arc::new(sources::royalroad::RoyalRoad::new(client)?)),
+                            _ => Ok(Arc::new(sources::scribblehub::ScribbleHub::new(client)?)),
+                        }
+                    })();
+                    match source {
+                        Ok(source) => registry.register(source),
+                        Err(error) => log::warn!("Could not initialize {id}: {error}"),
+                    }
+                }
+            }
+
+            match services::source_downloads::SourceDownloads::new(
+                &app_dir,
+                Arc::new(tokio::sync::Semaphore::new(2)),
+            ) {
+                Ok(downloads) => {
+                    app.manage(Arc::new(downloads));
+                }
+                Err(error) => log::error!("Online downloads unavailable: {error}"),
+            }
+
+            // Wire the CfClient and desktop BrowserRpc fallback handle to ToonGod source.
             let toongod_for_cf = toongod_source.clone();
             let cf_store_for_toongod = cf_store.clone();
             let app_handle_for_toongod = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Slice F5/F7: warm the Cloudflare session only after the app
-                // has painted. This work (network + cookie jar + webview
-                // machinery) used to run during setup, on the cold-start
-                // critical path, for every user — including those who never
-                // open an online source.
-                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                toongod_for_cf
+                    .set_app_handle(app_handle_for_toongod.clone())
+                    .await;
+                // Client attachment is local; only browser warm-up needs deferring.
                 match cloudflare::client::CfClient::new(
                     "https://www.toongod.org",
                     cf_store_for_toongod,
@@ -900,19 +933,16 @@ pub fn run() {
                     // startup item on desktop; defer their creation until the
                     // app has painted (first source use stays warm in practice).
                     tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                    let rpc = match sources::browser_rpc::BrowserRpc::new(
-                        "shiori-rpc-manhwaread",
-                        "https://www.manhwaread.com",
-                        sources::manhwaread::manhwaread_rpc_init_js(),
-                    ) {
-                        Ok(rpc) => std::sync::Arc::new(rpc),
+                    let rpc = match manhwaread_for_rpc
+                        .get_or_create_browser_rpc(app_handle_for_manhwaread)
+                        .await
+                    {
+                        Ok(rpc) => rpc,
                         Err(e) => {
                             log::warn!("ManhwaRead: failed to create BrowserRpc: {e}");
                             return;
                         }
                     };
-                    rpc.attach(app_handle_for_manhwaread);
-                    manhwaread_for_rpc.set_browser_rpc(rpc.clone()).await;
                     match rpc.warm().await {
                         Ok(()) => log::info!("ManhwaRead: persistent RPC webview warmed"),
                         Err(e) => log::warn!(
@@ -927,9 +957,7 @@ pub fn run() {
             let cf_store_for_mangafire = cf_store.clone();
             let app_handle_for_mangafire = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                // Slice F5/F7: defer CF warm-up until after first paint (see
-                // the ToonGod note above).
-                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                // Make stored sessions available to the first source request.
                 match cloudflare::client::CfClient::new(
                     "https://mangafire.to",
                     cf_store_for_mangafire,
@@ -959,19 +987,13 @@ pub fn run() {
                     // Slice F5/F7: defer the hidden MangaFire RPC webview to
                     // post-paint (see the ManhwaRead note above).
                     tokio::time::sleep(std::time::Duration::from_secs(8)).await;
-                    let rpc = match sources::browser_rpc::BrowserRpc::new(
-                        "shiori-rpc-mangafire",
-                        "https://mangafire.to/filter",
-                        sources::mangafire::mangafire_rpc_init_js(),
-                    ) {
-                        Ok(rpc) => std::sync::Arc::new(rpc),
+                    let rpc = match mangafire_for_rpc.get_or_create_browser_rpc(app_handle_for_rpc).await {
+                        Ok(rpc) => rpc,
                         Err(e) => {
                             log::warn!("MangaFire: failed to create BrowserRpc: {e}");
                             return;
                         }
                     };
-                    rpc.attach(app_handle_for_rpc);
-                    mangafire_for_rpc.set_browser_rpc(rpc.clone()).await;
                     match rpc.warm().await {
                         Ok(()) => log::info!("MangaFire: persistent RPC webview warmed"),
                         Err(e) => log::warn!(
@@ -1480,6 +1502,19 @@ pub(crate) async fn guarded_get_with<F>(
 where
     F: FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
 {
+    guarded_request_with(reqwest::Method::GET, url, true, configure).await
+}
+
+/// Pinned request; callers handling redirects themselves must validate each next URL.
+pub(crate) async fn guarded_request_with<F>(
+    method: reqwest::Method,
+    url: &str,
+    follow_redirects: bool,
+    configure: F,
+) -> Result<reqwest::Response, ShioriError>
+where
+    F: FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+{
     validate_fetch_url(url)?;
 
     let parsed = url::Url::parse(url)
@@ -1495,7 +1530,12 @@ where
     // settings (cookies, proxies, TLS) are not carried over; use a fixed
     // default timeout. DNS pinning (below) is applied on the same builder.
     let mut guarded_builder = reqwest::Client::builder()
-        .redirect(safe_redirect_policy())
+        .redirect(if follow_redirects {
+            safe_redirect_policy()
+        } else {
+            reqwest::redirect::Policy::none()
+        })
+        .no_proxy()
         .timeout(std::time::Duration::from_secs(30));
 
     // DNS-rebinding mitigation: for hostnames, resolve ourselves and reject the
@@ -1526,7 +1566,7 @@ where
     let guarded_client = guarded_builder
         .build()
         .map_err(|e| ShioriError::Other(format!("Failed to build HTTP client: {e}")))?;
-    let req = configure(guarded_client.get(url));
+    let req = configure(guarded_client.request(method, url));
 
     req.send()
         .await

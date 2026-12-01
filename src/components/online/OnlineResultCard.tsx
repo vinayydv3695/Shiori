@@ -1,8 +1,16 @@
-import { useState, useEffect, memo } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import { BookOpen, User, Calendar, Download, Loader2, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { isAndroid, getProxyUrl } from '@/lib/tauri';
+import {
+  ensureCoverHostReady,
+  inferCoverSourceId,
+  isCoverHostCoolingDown,
+  recordCoverHostFailure,
+  recordCoverHostSuccess,
+  requiresColdHostProbe,
+} from '@/online-books/coverHostHealth';
 
 interface OnlineResultCardProps {
   id: string;
@@ -31,6 +39,7 @@ interface OnlineResultCardProps {
 }
 
 export const OnlineResultCard = memo(function OnlineResultCard({
+  id,
   title,
   coverUrl,
   author,
@@ -50,65 +59,71 @@ export const OnlineResultCard = memo(function OnlineResultCard({
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgError, setImgError] = useState(false);
   const [proxyUrl, setProxyUrl] = useState<string | null>(null);
+  const fallbackAttempted = useRef('');
 
   useEffect(() => {
-    if (!coverUrl || imgError) return;
-    
-    let active = true;
-    const needsProxy = coverUrl.includes('libgen') || 
-                       coverUrl.includes('gutenberg') ||
-                       coverUrl.includes('annas-archive') || 
-                       coverUrl.includes('toontop') || 
-                       coverUrl.includes('toonily') || 
-                       coverUrl.includes('manhwaread') || 
-                       coverUrl.includes('toongod') || 
-                       coverUrl.includes('weebrook') || 
-                       coverUrl.includes('manhwahub') || 
-                       coverUrl.includes('mangafire');
-
-    if (needsProxy) {
-      let sourceId = 'generic';
-      if (coverUrl.includes('libgen')) sourceId = 'libgen';
-      else if (coverUrl.includes('gutenberg')) sourceId = 'gutenberg';
-      else if (coverUrl.includes('annas-archive')) sourceId = 'annas-archive';
-      else if (coverUrl.includes('toontop')) sourceId = 'toontop';
-      else if (coverUrl.includes('toonily')) sourceId = 'toonily';
-      else if (coverUrl.includes('manhwaread')) sourceId = 'manhwaread';
-      else if (coverUrl.includes('toongod')) sourceId = 'toongod';
-      else if (coverUrl.includes('weebrook')) sourceId = 'weebrook';
-      else if (coverUrl.includes('manhwahub')) sourceId = 'manhwahub';
-      else if (coverUrl.includes('mangafire')) sourceId = 'mangafire';
-
-      const proxyUri = getProxyUrl(sourceId, coverUrl);
-      setProxyUrl(proxyUri);
-    } else {
-      setProxyUrl(coverUrl);
+    if (!coverUrl) {
+      setProxyUrl(null);
+      return;
     }
-    
-    return () => {
-      active = false;
-      if (proxyUrl && proxyUrl.startsWith('blob:')) {
-        URL.revokeObjectURL(proxyUrl);
-      }
-    };
-  }, [coverUrl, imgError]);
+
+    const inferredSourceId = inferCoverSourceId(coverUrl);
+    const resolvedUrl = inferredSourceId
+      ? getProxyUrl(inferredSourceId, coverUrl)
+      : coverUrl;
+
+    if (isCoverHostCoolingDown(resolvedUrl)) {
+      setProxyUrl(null);
+      setImgError(true);
+      setImgLoaded(false);
+      return;
+    }
+
+    if (requiresColdHostProbe(resolvedUrl)) {
+      let active = true;
+      setProxyUrl(null);
+      setImgError(false);
+      setImgLoaded(false);
+      void ensureCoverHostReady(resolvedUrl).then((ready) => {
+        if (!active) return;
+        if (ready) {
+          setProxyUrl(resolvedUrl);
+          setImgError(false);
+          setImgLoaded(false);
+        } else {
+          setProxyUrl(null);
+          setImgError(true);
+          setImgLoaded(false);
+        }
+      });
+      return () => { active = false; };
+    }
+
+    setProxyUrl(resolvedUrl);
+    setImgError(false);
+    setImgLoaded(false);
+  }, [coverUrl]);
 
   useEffect(() => {
     if (!coverUrl || !imgError) return;
+    const key = `${id}:${coverUrl}:${title}:${author ?? ''}`;
+    if (fallbackAttempted.current === key) return;
+    fallbackAttempted.current = key;
     let active = true;
     
     import('@/online-books/openlibrary/api').then(({ fetchCoverForBook }) => {
       fetchCoverForBook(title, author).then(fallbackUrl => {
         if (!active) return;
-        if (fallbackUrl) {
+        if (fallbackUrl && !isCoverHostCoolingDown(fallbackUrl)) {
           setProxyUrl(fallbackUrl);
           setImgError(false);
+          setImgLoaded(false);
         }
       });
     });
 
     return () => { active = false; };
-  }, [coverUrl, imgError, title, author]);
+  }, [id, coverUrl, imgError, title, author]);
 
   return (
     <div 
@@ -143,8 +158,14 @@ export const OnlineResultCard = memo(function OnlineResultCard({
               )}
               loading="lazy"
               decoding="async"
-              onLoad={() => setImgLoaded(true)}
-              onError={() => setImgError(true)}
+              onLoad={() => {
+                recordCoverHostSuccess(proxyUrl);
+                setImgLoaded(true);
+              }}
+              onError={() => {
+                recordCoverHostFailure(proxyUrl);
+                setImgError(true);
+              }}
             />
           </>
         )}

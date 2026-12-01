@@ -11,15 +11,21 @@ use crate::services::cover_service::CoverService;
 use crate::services::library_service;
 use reqwest::Client;
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 /// Upper bound for a full lookup (Google Books + Open Library + image download).
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// Per-request timeout.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
+/// Short timeout for online UI cover URL lookups & host probes.
+const UI_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
+const GOOGLE_BOOKS_COOLDOWN_SECS: u64 = 300;
+const OPENLIBRARY_COOLDOWN_SECS: u64 = 120;
+const HOST_PROBE_TTL: Duration = Duration::from_secs(300);
 
 const GOOGLE_BOOKS_URL: &str = "https://www.googleapis.com/books/v1/volumes";
 const OPENLIBRARY_SEARCH_URL: &str = "https://openlibrary.org/search.json";
@@ -27,6 +33,26 @@ const OPENLIBRARY_COVERS_URL: &str = "https://covers.openlibrary.org";
 
 /// Books already attempted this app run — prevents hammering the APIs.
 static ATTEMPTED_BOOK_IDS: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+static GOOGLE_BOOKS_COOLDOWN_UNTIL: AtomicU64 = AtomicU64::new(0);
+static OPENLIBRARY_COOLDOWN_UNTIL: AtomicU64 = AtomicU64::new(0);
+static OPENLIBRARY_CONSECUTIVE_FAILURES: AtomicU64 = AtomicU64::new(0);
+static HOST_PROBE_CACHE: OnceLock<Mutex<HashMap<String, (Instant, bool)>>> = OnceLock::new();
+static URL_COVER_CACHE: OnceLock<Mutex<HashMap<String, (Instant, Option<String>)>>> = OnceLock::new();
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn is_cooling_down(until: &AtomicU64) -> bool {
+    now_unix_secs() < until.load(Ordering::Relaxed)
+}
+
+fn set_cooldown(until: &AtomicU64, secs: u64) {
+    until.store(now_unix_secs().saturating_add(secs), Ordering::Relaxed);
+}
 
 /// Returns `true` (and marks the book) if this book id hasn't been attempted
 /// yet this run. Used to guarantee at most one online lookup per book per run.
@@ -54,8 +80,13 @@ struct GoogleBooksVolumeInfo {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct GoogleBooksImageLinks {
+    extra_large: Option<String>,
+    large: Option<String>,
+    medium: Option<String>,
     thumbnail: Option<String>,
+    small_thumbnail: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +139,10 @@ impl OnlineCoverClient {
         })
     }
 
+    fn enforce_provider_cooldowns(&self) -> bool {
+        self.google_books_url == GOOGLE_BOOKS_URL && self.openlibrary_search_url == OPENLIBRARY_SEARCH_URL
+    }
+
     /// Google Books first, Open Library second. Returns image bytes or None.
     pub async fn fetch_cover(
         &self,
@@ -115,8 +150,10 @@ impl OnlineCoverClient {
         author: Option<&str>,
         isbn: Option<&str>,
     ) -> Result<Option<Vec<u8>>> {
-        if let Some(bytes) = self.google_books_cover(title, author).await? {
-            return Ok(Some(bytes));
+        if let Some(url) = self.google_books_cover_url(title, author).await? {
+            if let Some(bytes) = self.download_image(&url).await? {
+                return Ok(Some(bytes));
+            }
         }
         if let Some(bytes) = self.open_library_cover(title, author, isbn).await? {
             return Ok(Some(bytes));
@@ -124,11 +161,29 @@ impl OnlineCoverClient {
         Ok(None)
     }
 
-    async fn google_books_cover(
+    /// Look up a public cover URL for online catalog cards (Open Library first
+    /// to avoid Google Books rate limits, then Google Books).
+    pub async fn lookup_cover_url(
         &self,
         title: &str,
         author: Option<&str>,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<String>> {
+        if let Some(url) = self.open_library_search_cover_url(title, author).await? {
+            return Ok(Some(url));
+        }
+        self.google_books_cover_url(title, author).await
+    }
+
+    async fn google_books_cover_url(
+        &self,
+        title: &str,
+        author: Option<&str>,
+    ) -> Result<Option<String>> {
+        let use_cooldown = self.enforce_provider_cooldowns();
+        if use_cooldown && is_cooling_down(&GOOGLE_BOOKS_COOLDOWN_UNTIL) {
+            return Ok(None);
+        }
+
         let mut query = format!("intitle:{}", title);
         if let Some(author) = author {
             query.push_str(&format!("+inauthor:{}", author));
@@ -139,7 +194,7 @@ impl OnlineCoverClient {
             urlencoding::encode(&query)
         );
 
-        let body = match self.get_json(&url).await? {
+        let body = match self.get_json_with_cooldown(&url, if use_cooldown { Some(&GOOGLE_BOOKS_COOLDOWN_UNTIL) } else { None }).await? {
             Some(b) => b,
             None => return Ok(None),
         };
@@ -154,18 +209,26 @@ impl OnlineCoverClient {
             .items
             .and_then(|items| items.into_iter().next())
             .and_then(|item| item.volume_info.image_links)
-            .and_then(|links| links.thumbnail);
+            .and_then(|links| {
+                links
+                    .extra_large
+                    .or(links.large)
+                    .or(links.medium)
+                    .or(links.thumbnail)
+                    .or(links.small_thumbnail)
+            });
         let Some(thumbnail) = thumbnail else {
             log::debug!("[online_cover] Google Books: no thumbnail in response");
             return Ok(None);
         };
 
         // Google serves thumbnails over http:// at zoom=1 (small); upgrade to
-        // https and request a larger zoom.
+        // https and request a larger zoom, and strip edge curl.
         let url = thumbnail
             .replace("http://", "https://")
+            .replace("&edge=curl", "")
             .replace("&zoom=1", "&zoom=3");
-        self.download_image(&url).await
+        Ok(Some(url))
     }
 
     async fn open_library_cover(
@@ -189,6 +252,22 @@ impl OnlineCoverClient {
             }
         }
 
+        if let Some(url) = self.open_library_search_cover_url(title, author).await? {
+            return self.download_image(&url).await;
+        }
+        Ok(None)
+    }
+
+    async fn open_library_search_cover_url(
+        &self,
+        title: &str,
+        author: Option<&str>,
+    ) -> Result<Option<String>> {
+        let use_cooldown = self.enforce_provider_cooldowns();
+        if use_cooldown && is_cooling_down(&OPENLIBRARY_COOLDOWN_UNTIL) {
+            return Ok(None);
+        }
+
         // Fall back to a title (+ author) search.
         let mut query = urlencoding::encode(title).into_owned();
         if let Some(author) = author {
@@ -199,7 +278,7 @@ impl OnlineCoverClient {
             "{}?q={}&limit=1&fields=cover_i",
             self.openlibrary_search_url, query
         );
-        let body = match self.get_json(&url).await? {
+        let body = match self.get_json_openlibrary(&url, use_cooldown).await? {
             Some(b) => b,
             None => return Ok(None),
         };
@@ -214,12 +293,17 @@ impl OnlineCoverClient {
             log::debug!("[online_cover] Open Library: no cover_i in response");
             return Ok(None);
         };
-        let url = format!("{}/b/id/{}-L.jpg", self.openlibrary_covers_url, cover_i);
-        self.download_image(&url).await
+        Ok(Some(format!(
+            "{}/b/id/{}-L.jpg",
+            self.openlibrary_covers_url, cover_i
+        )))
     }
 
-    /// GET a JSON endpoint; None on any transport/status failure.
-    async fn get_json(&self, url: &str) -> Result<Option<Vec<u8>>> {
+    async fn get_json_with_cooldown(
+        &self,
+        url: &str,
+        cooldown_on_429: Option<&AtomicU64>,
+    ) -> Result<Option<Vec<u8>>> {
         let resp = match self.client.get(url).send().await {
             Ok(resp) => resp,
             Err(e) => {
@@ -227,9 +311,55 @@ impl OnlineCoverClient {
                 return Ok(None);
             }
         };
+        if resp.status().as_u16() == 429 {
+            if let Some(cooldown) = cooldown_on_429 {
+                set_cooldown(cooldown, GOOGLE_BOOKS_COOLDOWN_SECS);
+                log::info!(
+                    "[online_cover] Google Books rate limited (429); backing off {}s",
+                    GOOGLE_BOOKS_COOLDOWN_SECS
+                );
+            }
+            return Ok(None);
+        }
         if !resp.status().is_success() {
             log::debug!("[online_cover] HTTP {} for {}", resp.status(), url);
             return Ok(None);
+        }
+        match resp.bytes().await {
+            Ok(b) => Ok(Some(b.to_vec())),
+            Err(e) => {
+                log::debug!("[online_cover] failed to read body ({}): {}", url, e);
+                Ok(None)
+            }
+        }
+    }
+
+    async fn get_json_openlibrary(&self, url: &str, use_cooldown: bool) -> Result<Option<Vec<u8>>> {
+        let resp = match self.client.get(url).send().await {
+            Ok(resp) => resp,
+            Err(e) => {
+                log::debug!("[online_cover] Open Library request failed ({}): {}", url, e);
+                if use_cooldown {
+                    let count = OPENLIBRARY_CONSECUTIVE_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+                    if count >= 2 {
+                        set_cooldown(&OPENLIBRARY_COOLDOWN_UNTIL, OPENLIBRARY_COOLDOWN_SECS);
+                    }
+                }
+                return Ok(None);
+            }
+        };
+        if !resp.status().is_success() {
+            log::debug!("[online_cover] HTTP {} for {}", resp.status(), url);
+            if use_cooldown && (resp.status().is_server_error() || resp.status().as_u16() == 429) {
+                let count = OPENLIBRARY_CONSECUTIVE_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+                if count >= 2 {
+                    set_cooldown(&OPENLIBRARY_COOLDOWN_UNTIL, OPENLIBRARY_COOLDOWN_SECS);
+                }
+            }
+            return Ok(None);
+        }
+        if use_cooldown {
+            OPENLIBRARY_CONSECUTIVE_FAILURES.store(0, Ordering::Relaxed);
         }
         match resp.bytes().await {
             Ok(b) => Ok(Some(b.to_vec())),
@@ -299,6 +429,120 @@ pub async fn fetch_online_cover(
             Ok(None)
         }
     }
+}
+
+/// Probe a cover host via SSRF-guarded HEAD request, cached for [`HOST_PROBE_TTL`].
+/// Returns `false` for 5xx/429 or transport failures so UI cards can avoid
+/// flooding the WebView console with failed `<img>` requests.
+pub async fn probe_cover_host_status(url: &str) -> Result<bool> {
+    let parsed = url::Url::parse(url)
+        .map_err(|e| ShioriError::Validation(format!("Invalid cover URL: {e}")))?;
+    if !crate::is_safe_url(url) {
+        return Err(ShioriError::Validation("Blocked unsafe cover URL".to_string()));
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return Ok(false);
+    };
+
+    {
+        let cache = HOST_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((checked_at, ok)) = guard.get(&host) {
+            if checked_at.elapsed() < HOST_PROBE_TTL {
+                return Ok(*ok);
+            }
+        }
+    }
+
+    let ok = match tokio::time::timeout(
+        UI_LOOKUP_TIMEOUT,
+        crate::guarded_request_with(reqwest::Method::HEAD, url, true, |req| {
+            req.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36")
+        }),
+    )
+    .await
+    {
+        Ok(Ok(resp)) => {
+            let status = resp.status();
+            !status.is_server_error() && status.as_u16() != 429
+        }
+        Ok(Err(e)) => {
+            log::debug!("[online_cover] host probe failed for {}: {}", host, e);
+            false
+        }
+        Err(_) => {
+            log::debug!("[online_cover] host probe timed out for {}", host);
+            false
+        }
+    };
+
+    let cache = HOST_PROBE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 128 {
+        guard.clear();
+    }
+    guard.insert(host, (Instant::now(), ok));
+    Ok(ok)
+}
+
+/// Resolve a fallback cover URL for online search/dashboard cards without
+/// emitting browser console 429/timeout noise.
+pub async fn lookup_online_cover_url(
+    title: &str,
+    author: Option<&str>,
+) -> Result<Option<String>> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Ok(None);
+    }
+    let clean_author = author
+        .map(str::trim)
+        .filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case("Unknown Author"));
+    let cache_key = format!(
+        "{}:{}",
+        clean_title.to_ascii_lowercase(),
+        clean_author.map(|a| a.to_ascii_lowercase()).unwrap_or_default()
+    );
+
+    {
+        let cache = URL_COVER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_at, url)) = guard.get(&cache_key) {
+            let ttl = if url.is_some() {
+                Duration::from_secs(1800)
+            } else {
+                Duration::from_secs(300)
+            };
+            if cached_at.elapsed() < ttl {
+                return Ok(url.clone());
+            }
+        }
+    }
+
+    let client = OnlineCoverClient::new_with_urls(
+        GOOGLE_BOOKS_URL.to_string(),
+        OPENLIBRARY_SEARCH_URL.to_string(),
+        OPENLIBRARY_COVERS_URL.to_string(),
+        UI_LOOKUP_TIMEOUT,
+    )?;
+
+    let resolved = match tokio::time::timeout(
+        Duration::from_secs(6),
+        client.lookup_cover_url(clean_title, clean_author),
+    )
+    .await
+    {
+        Ok(Ok(Some(url))) if crate::is_safe_url(&url) => Some(url),
+        _ => None,
+    };
+
+    let cache = URL_COVER_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 500 {
+        guard.clear();
+    }
+    guard.insert(cache_key, (Instant::now(), resolved.clone()));
+    Ok(resolved)
 }
 
 /// Fire-and-forget background lookup for a freshly imported book without an

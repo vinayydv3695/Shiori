@@ -52,10 +52,14 @@ pub async fn search_book_metadata(
     service: State<'_, Arc<BookMetadataService>>,
     title: String,
     author: Option<String>,
+    providers: Option<Vec<String>>,
 ) -> Result<Vec<crate::services::book_metadata_service::BookMetadata>> {
     validate::require_non_empty(&title, "title")?;
     validate::require_max_length(&title, 500, "title")?;
-    service.search_book(&title, author.as_deref()).await
+    if let Some(author) = &author {
+        validate::require_max_length(author, 500, "author")?;
+    }
+    service.search_selected(&title, author.as_deref(), providers).await
 }
 
 #[tauri::command]
@@ -189,9 +193,12 @@ pub async fn preview_cover_url(url: String) -> Result<Vec<u8>> {
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct SelectedMetadata {
+    pub source: Option<String>,
     pub title: Option<String>,
     pub description: Option<String>,
+    #[serde(default)]
     pub authors: Vec<String>,
+    #[serde(default)]
     pub genres: Vec<String>, // Applied as tags
     pub cover_url: Option<String>,
     pub publisher: Option<String>,
@@ -214,6 +221,7 @@ pub async fn apply_selected_metadata(
     use crate::services::library_service;
 
     validate::require_positive_id(book_id, "book_id")?;
+    let source = selected_metadata_source(&metadata)?;
 
     let db = &app_state.db;
     let mut book = library_service::get_book_by_id(db, book_id)?;
@@ -291,14 +299,7 @@ pub async fn apply_selected_metadata(
     }
 
     book.online_metadata_fetched = true;
-    book.metadata_source = Some(
-        if metadata.anilist_id.is_some() {
-            "anilist"
-        } else {
-            "openlibrary"
-        }
-        .to_string(),
-    );
+    book.metadata_source = Some(source.to_owned());
     book.metadata_last_sync = Some(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
 
     library_service::update_book(db, book)?;
@@ -311,11 +312,7 @@ pub async fn apply_selected_metadata(
             metadata_last_sync = ?2
          WHERE id = ?3",
         rusqlite::params![
-            if metadata.anilist_id.is_some() {
-                "anilist"
-            } else {
-                "openlibrary"
-            },
+            source,
             chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
             book_id,
         ],
@@ -417,6 +414,35 @@ pub async fn apply_selected_metadata(
         book_id
     );
     Ok(true)
+}
+
+fn selected_metadata_source(metadata: &SelectedMetadata) -> Result<&str> {
+    match metadata.source.as_deref().map(str::trim) {
+        Some(source @ ("openlibrary" | "anilist" | "wikipedia")) => Ok(source),
+        Some(_) => Err(ShioriError::Other("Unknown metadata provider".into())),
+        None if metadata.anilist_id.is_some() => Ok("anilist"),
+        None => Ok("openlibrary"),
+    }
+}
+
+#[cfg(test)]
+mod metadata_provider_tests {
+    use super::*;
+
+    #[test]
+    fn source_attribution_is_explicit_or_backwards_compatible() {
+        let mut metadata: SelectedMetadata = serde_json::from_value(serde_json::json!({
+            "source": "wikipedia", "title": "A Wikipedia result"
+        })).unwrap();
+        assert!(metadata.authors.is_empty() && metadata.genres.is_empty());
+        assert_eq!(selected_metadata_source(&metadata).unwrap(), "wikipedia");
+        metadata.source = None;
+        assert_eq!(selected_metadata_source(&metadata).unwrap(), "openlibrary");
+        metadata.anilist_id = Some("7".into());
+        assert_eq!(selected_metadata_source(&metadata).unwrap(), "anilist");
+        metadata.source = Some("unknown".into());
+        assert!(selected_metadata_source(&metadata).is_err());
+    }
 }
 
 fn normalize_series_status(status: &str) -> Option<&'static str> {

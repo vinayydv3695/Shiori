@@ -586,55 +586,143 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
     fun solveCloudflare(invoke: Invoke) {
         val url = invoke.getArgs().getString("url", null) ?: "https://mangafire.to"
         activity.runOnUiThread {
-            val webView = android.webkit.WebView(activity)
-            webView.settings.javaScriptEnabled = true
-            webView.settings.domStorageEnabled = true
-
-            val userAgent = webView.settings.userAgentString
-
-            var solved = false
-            var challengeWarned = false
-            webView.webViewClient = object : android.webkit.WebViewClient() {
-                override fun onPageFinished(view: android.webkit.WebView, url: String) {
-                    if (solved) return
-                    view.evaluateJavascript("document.title") { title ->
-                        if (title != null && !title.contains("Just a moment") && !title.contains("Attention Required")) {
-                            solved = true
-                            val cookies = android.webkit.CookieManager.getInstance().getCookie(url)
-                            val ret = JSObject()
-                            ret.put("cookies", cookies ?: "")
-                            ret.put("userAgent", userAgent)
-                            invoke.resolve(ret)
-                            view.destroy()
-                        } else if (!challengeWarned) {
-                            // The page is stuck on a Cloudflare challenge. Solvable
-                            // challenges redirect within a few seconds of first paint;
-                            // if we're still challenged after 15s it's a loop or an
-                            // interactive Turnstile — fail fast with a clear error
-                            // instead of a misleading 30s "timed out".
-                            challengeWarned = true
-                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                if (!solved) {
-                                    solved = true
-                                    invoke.reject("Cloudflare challenge did not clear on Android WebView")
-                                    view.destroy()
-                                }
-                            }, 15000)
-                        }
+            val source = Uri.parse(url)
+            if (source.scheme !in listOf("https", "http") || source.host.isNullOrBlank() || source.userInfo != null) {
+                invoke.reject("Invalid verification source URL")
+                return@runOnUiThread
+            }
+            fun matchesSource(value: String): Boolean {
+                val candidate = Uri.parse(value)
+                return candidate.scheme == source.scheme && candidate.port == source.port &&
+                    candidate.host?.removePrefix("www.")?.equals(source.host?.removePrefix("www."), true) == true &&
+                    candidate.userInfo == null
+            }
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            var webView: android.webkit.WebView? = null
+            var dialog: android.app.AlertDialog? = null
+            var done = false
+            fun finish(error: String? = null) {
+                if (done) return
+                done = true
+                handler.removeCallbacksAndMessages(null)
+                val result = JSObject()
+                var failure = error
+                try {
+                    if (error == null) {
+                        val cookies = android.webkit.CookieManager.getInstance()
+                        cookies.flush()
+                        result.put("cookies", cookies.getCookie(url) ?: "")
+                        result.put("userAgent", webView?.settings?.userAgentString ?: "")
+                    }
+                } catch (_: Exception) {
+                    failure = "Unable to save verification session"
+                } finally {
+                    runCatching { webView?.stopLoading() }
+                    runCatching { dialog?.dismiss() }
+                    runCatching { webView?.destroy() }
+                }
+                if (failure == null) invoke.resolve(result) else invoke.reject(failure)
+            }
+            try {
+                val view = android.webkit.WebView(activity)
+                webView = view
+                view.settings.javaScriptEnabled = true
+                view.settings.domStorageEnabled = true
+                val cookies = android.webkit.CookieManager.getInstance()
+                cookies.setAcceptCookie(true)
+                cookies.setAcceptThirdPartyCookies(view, true)
+                var pageFinished = false
+                var httpError = false
+                var generation = 0
+                view.webViewClient = object : android.webkit.WebViewClient() {
+                    override fun onPageStarted(view: android.webkit.WebView, url: String, favicon: android.graphics.Bitmap?) {
+                        generation++
+                        pageFinished = false
+                        httpError = false
+                    }
+                    override fun onPageFinished(view: android.webkit.WebView, url: String) {
+                        pageFinished = true
+                    }
+                    override fun onReceivedHttpError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, response: android.webkit.WebResourceResponse) {
+                        if (request.isForMainFrame) httpError = response.statusCode >= 400
+                    }
+                    override fun onReceivedError(view: android.webkit.WebView, request: android.webkit.WebResourceRequest, error: android.webkit.WebResourceError) {
+                        if (request.isForMainFrame) finish("Verification page failed to load")
+                    }
+                    override fun onRenderProcessGone(view: android.webkit.WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                        finish("Verification browser stopped")
+                        return true
                     }
                 }
-            }
-            webView.loadUrl(url)
-
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if (!solved) {
-                    solved = true
-                    invoke.reject("Cloudflare solver timed out on Android WebView")
-                    webView.destroy()
+                dialog = android.app.AlertDialog.Builder(activity)
+                    .setTitle("Verify ${source.host}")
+                    .setView(view)
+                    .setNegativeButton("Close") { _, _ -> finish("Verification cancelled") }
+                    .setOnCancelListener { finish("Verification cancelled") }
+                    .create()
+                dialog?.setOnDismissListener { finish("Verification cancelled") }
+                dialog?.setCanceledOnTouchOutside(false)
+                dialog?.show()
+                dialog?.window?.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
+                view.requestFocus()
+                val poll = object : Runnable {
+                    override fun run() {
+                        if (done) return
+                        if (activity.isFinishing || activity.isDestroyed) {
+                            finish("Verification closed")
+                            return
+                        }
+                        if (pageFinished && !httpError && matchesSource(view.url ?: "")) {
+                            val checkedGeneration = generation
+                            view.evaluateJavascript(cloudflareReadinessScript) { value ->
+                                if (!done && checkedGeneration == generation && !httpError && matchesSource(view.url ?: "")) {
+                                    try {
+                                        val state = org.json.JSONObject(value)
+                                        if (state.optBoolean("ready") && matchesSource(state.optString("url"))) finish()
+                                    } catch (_: org.json.JSONException) {
+                                        // Navigation can invalidate a pending JavaScript result; retry.
+                                    }
+                                }
+                            }
+                        }
+                        if (!done) handler.postDelayed(this, 1000)
+                    }
                 }
-            }, 30000)
+                handler.postDelayed({ finish("Verification timed out; please try again") }, 180000)
+                handler.postDelayed(poll, 1000)
+                view.loadUrl(url)
+            } catch (_: Exception) {
+                finish("Unable to open verification browser")
+            }
         }
     }
+
+    private val cloudflareReadinessScript = """
+        (() => {
+            const title = (document.title || '').trim();
+            const text = (document.body?.innerText || '').trim();
+            const visible = node => !!node && node.getClientRects().length > 0;
+            const challenge = /^(just a moment|attention required|verify (you are|that you)|checking your browser|security verification)/i.test(title) ||
+                !!document.querySelector('#challenge-form, #challenge-running, #cf-challenge-running, form[action*="/cdn-cgi/challenge-platform/"]') ||
+                Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], .cf-turnstile, [name="cf-turnstile-response"]')).some(visible);
+            const error = /^(about:blank|chrome-error:|data:)/i.test(location.href) ||
+                /^(access denied|error(?:\s|$)|page not found|service unavailable|bad gateway|forbidden)/i.test(title);
+            const status = performance.getEntriesByType('navigation')[0]?.responseStatus;
+            const links = Array.from(document.querySelectorAll('a[href]')).filter(a => {
+                try {
+                    const target = new URL(a.href, location.href);
+                    return target.origin === location.origin && /\/(manga|read|chapter|comic|webtoons?|series?|fictions?|genre|filter|search|latest|bookmark|type)(\/|\?|$)/i.test(target.pathname + target.search);
+                } catch (_) { return false; }
+            });
+            // Require publisher navigation/content, not merely the absence of a challenge title.
+            const publisher = links.length >= 2 && !!document.querySelector('main, #main-wrapper, #content, .site-content, .page-content, .reading-content, .manga_list-sbs, .manga-list, .page-item-detail, .c-tabs-item__content, .manga-item, .fic-header, .fiction-list, .fic_title');
+            const library = /library genesis|libgen/i.test(title) ?
+                !!document.querySelector('#tablelibgen, #searchform input[name="req"], form[action*="search.php"] input[name="req"], a[href*="ads.php?md5="], a[href*="get.php?md5="]') :
+                /anna.s archive/i.test(title) && !!document.querySelector('form[action*="/search"] input[name="q"], a[href*="/md5/"]');
+            return {url: location.href, ready: document.readyState === 'complete' && !!title && text.length >= 100 &&
+                !challenge && !error && (!status || (status >= 200 && status < 400)) && (publisher || library)};
+        })()
+    """.trimIndent()
 
     @Command
     fun evaluateJavascript(invoke: Invoke) {

@@ -3,6 +3,7 @@ import { persist, createJSONStorage } from 'zustand/middleware';
 import { listen } from '@tauri-apps/api/event';
 import { useDownloadQueueUI } from '@/components/online/DownloadQueuePanel';
 import { useToastStore } from './toastStore';
+import type { SourceDownloadJob } from '@/lib/tauri';
 
 /** Buckets of an import result that matter for post-import feedback. */
 interface ImportOutcome {
@@ -45,27 +46,53 @@ export function showImportOutcomeFeedback(result: ImportOutcome, title?: string)
 
 export interface DownloadProgress {
   target_id: string; // url or id
-  status: 'downloading' | 'completed' | 'error' | 'cancelled';
+  status: 'queued' | 'resolving' | 'downloading' | 'paused' | 'assembling' | 'importing' | 'completed' | 'error' | 'cancelled';
   downloaded_bytes: number;
   total_bytes: number | null;
   /** Optional human-readable title, registered by the frontend when a download starts. */
   title?: string;
   /** Measurement unit, e.g. 'bytes' (default) or 'pages' for manga */
-  unit?: 'bytes' | 'pages';
+  unit?: 'bytes' | 'pages' | 'chapters';
   /** Failure message set when the backend emits `download_failed`. */
   error?: string;
+  /** Download command returned a file path; completion waits for library import. */
+  managedImport?: boolean;
+  jobType?: 'serialEpub';
+  jobId?: string;
+  sourceId?: string;
+  contentId?: string;
+  reason?: string | null;
+  verificationUrl?: string | null;
 }
 
 interface OnlineDownloadStore {
   downloads: Record<string, DownloadProgress>;
   setDownload: (id: string, progress: DownloadProgress) => void;
   /** Remember the book title for a target id (merged, never clobbers progress). */
-  registerDownload: (id: string, title: string, unit?: 'bytes' | 'pages') => void;
+  registerDownload: (id: string, title: string, unit?: 'bytes' | 'pages' | 'chapters', managedImport?: boolean) => void;
   clearDownload: (id: string) => void;
   initializeListeners: () => void;
+  setSourceDownloadJob: (job: SourceDownloadJob) => void;
+  restoreSourceDownloadJobs: (jobs: SourceDownloadJob[]) => void;
 }
 
 let listenersInitialized = false;
+
+const downloadJobProgress = (job: SourceDownloadJob): DownloadProgress => ({
+  target_id: job.jobId,
+  status: job.status,
+  downloaded_bytes: job.completedUnits,
+  total_bytes: job.totalUnits,
+  title: job.title,
+  unit: 'chapters',
+  jobType: 'serialEpub',
+  jobId: job.jobId,
+  sourceId: job.sourceId,
+  contentId: job.contentId,
+  reason: job.reason,
+  error: job.status === 'error' ? job.reason || 'Download failed.' : undefined,
+  verificationUrl: job.verificationUrl,
+});
 
 export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
   persist(
@@ -78,7 +105,20 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
             [id]: progress,
           },
         })),
-      registerDownload: (id, title, unit = 'bytes') =>
+      setSourceDownloadJob: (job) => set((state) => ({
+        downloads: {
+          ...state.downloads,
+          [job.jobId]: downloadJobProgress(job),
+        },
+      })),
+      restoreSourceDownloadJobs: (jobs) => set((state) => {
+        const downloads = { ...state.downloads };
+        for (const job of jobs) {
+          downloads[job.jobId] = downloadJobProgress(job);
+        }
+        return { downloads };
+      }),
+      registerDownload: (id, title, unit = 'bytes', managedImport = false) =>
         set((state) => {
           const existing = state.downloads[id];
           if (!existing || existing.status !== 'downloading') {
@@ -99,7 +139,7 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
             downloads: {
               ...state.downloads,
               [id]: existing
-                ? { ...existing, title, unit }
+                ? { ...existing, title, unit, managedImport }
                 : {
                     target_id: id,
                     status: 'downloading',
@@ -107,6 +147,7 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
                     total_bytes: null,
                     title,
                     unit,
+                    managedImport,
                   },
             },
           };
@@ -126,7 +167,7 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
           let hasStale = false;
           const updated = { ...state.downloads };
           for (const [id, item] of Object.entries(updated)) {
-            if (item.status === 'downloading') {
+            if (['queued', 'resolving', 'downloading', 'assembling', 'importing'].includes(item.status)) {
               hasStale = true;
               updated[id] = { ...item, status: 'error' };
             }
@@ -134,15 +175,22 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
           return hasStale ? { downloads: updated } : state;
         });
 
-        listen<DownloadProgress>('online-book-download-progress', (event) => {
+        listen<Omit<DownloadProgress, 'status'> & { status: string }>('online-book-download-progress', (event) => {
           const payload = event.payload;
           set((state) => ({
             downloads: {
               ...state.downloads,
               [payload.target_id]: {
                 ...payload,
+                status: payload.status === 'failed'
+                  ? 'error'
+                  : payload.status === 'completed'
+                    ? state.downloads[payload.target_id]?.managedImport ? 'importing' : 'completed'
+                    : payload.status === 'resolving' ? 'resolving' : 'downloading',
                 title: state.downloads[payload.target_id]?.title || payload.title,
                 unit: 'bytes',
+                managedImport: state.downloads[payload.target_id]?.managedImport,
+                error: payload.status === 'failed' ? payload.error || 'Download failed.' : undefined,
               },
             },
           }));
@@ -159,7 +207,7 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
             const updated = { ...state.downloads };
             let changed = false;
             for (const [id, item] of Object.entries(updated)) {
-              if (item.status === 'downloading' && item.title === title) {
+              if (['resolving', 'downloading', 'importing'].includes(item.status) && item.title === title) {
                 updated[id] = { ...item, status: 'error', error };
                 changed = true;
               }

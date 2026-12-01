@@ -311,6 +311,21 @@ pub async fn fetch_online_cover(
     Ok(Some(path))
 }
 
+/// Probe whether an online cover host is healthy before loading many `<img>` elements against it.
+#[tauri::command]
+pub async fn probe_cover_host(url: String) -> crate::error::Result<bool> {
+    crate::services::online_cover::probe_cover_host_status(&url).await
+}
+
+/// Resolve a fallback online cover URL cleanly on the backend (Open Library first, Google Books fallback).
+#[tauri::command]
+pub async fn lookup_book_cover_url(
+    title: String,
+    author: Option<String>,
+) -> crate::error::Result<Option<String>> {
+    crate::services::online_cover::lookup_online_cover_url(&title, author.as_deref()).await
+}
+
 /// Clear cover cache
 #[tauri::command]
 pub async fn clear_cover_cache(service: State<'_, Arc<CoverService>>) -> crate::error::Result<()> {

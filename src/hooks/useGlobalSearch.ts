@@ -5,12 +5,13 @@ import { fetchGutenbergBooks } from '@/online-books/gutenberg/api';
 import { fetchAnnasArchiveBooks } from '@/online-books/annas-archive/api';
 import type { OnlineAdvancedFilters } from '@/store/onlineSearchStore';
 import { useSourceStore } from '@/store/sourceStore';
+import { pluginApi } from '@/lib/pluginSources';
 
-export type BookSourceFilter = 'all' | 'libgen' | 'gutenberg' | 'annas-archive';
+export type BookSourceFilter = 'all' | 'libgen' | 'gutenberg' | 'annas-archive' | 'royalroad' | 'scribblehub';
 
 export interface UnifiedSearchResult {
   id: string; // The URL to download
-  source: 'libgen' | 'gutenberg' | 'annas-archive';
+  source: 'libgen' | 'gutenberg' | 'annas-archive' | 'royalroad' | 'scribblehub';
   title: string;
   author: string;
   coverUrl?: string;
@@ -22,6 +23,14 @@ export interface UnifiedSearchResult {
   size?: string;
   publisher?: string;
   extra?: Record<string, any>;
+  sourceContentId?: string;
+  downloadMode?: 'serialEpub';
+}
+
+export interface SourceSearchWarning {
+  sourceId: 'royalroad' | 'scribblehub';
+  message: string;
+  verificationUrl: string;
 }
 
 export function useGlobalSearch() {
@@ -29,6 +38,7 @@ export function useGlobalSearch() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
+  const [sourceWarnings, setSourceWarnings] = useState<SourceSearchWarning[]>([]);
 
   // Slice 7 guards: a generation counter discards stale in-flight responses
   // when the query changes, and an AbortController cancels the wire-level
@@ -45,7 +55,9 @@ export function useGlobalSearch() {
     const controller = new AbortController();
     abortRef.current = controller;
 
-    const isStale = () => gen !== requestGenRef.current;
+      const isStale = () => gen !== requestGenRef.current;
+      const discoveryQuery = query || (source === 'royalroad' || source === 'scribblehub' ? 'fantasy' : source === 'libgen' || source === 'annas-archive' ? 'fiction' : '');
+      const cacheKey = `books:${discoveryQuery}:${source}:${JSON.stringify(filters ?? {})}`;
     // Overall search bound: no matter what any fetcher does (hung DNS,
     // blackholed endpoint, dead invoke), the spinner must not spin forever.
     // On timeout we cancel wire fetches, discard late results, and surface
@@ -62,15 +74,15 @@ export function useGlobalSearch() {
       if (isStale()) return;
       setResults(prev => {
         const combined = updater(prev).slice(0, RESULTS_CAP);
-        if (!isStale() && page === 1 && query) {
-          launchCacheSet(`books:${query}:${source}`, combined);
+        if (!isStale() && page === 1 && discoveryQuery) {
+          launchCacheSet(cacheKey, combined);
         }
         return combined;
       });
     };
 
     try {
-      let libgenQuery = query;
+      let libgenQuery = discoveryQuery;
       if (!libgenQuery && filters) {
         if (filters.title) libgenQuery = filters.title;
         else if (filters.author) libgenQuery = filters.author;
@@ -79,11 +91,12 @@ export function useGlobalSearch() {
 
     if (page === 1) {
       setResults([]);
+      setSourceWarnings([]);
       // Slice 10 (instant launch): paint last session's results instantly
       // when reopening the books section with the same query.
-      const cached = launchCacheGet<UnifiedSearchResult[]>(`books:${query}:${source}`);
-      if (cached && cached.length > 0) {
-        setResults(cached);
+        const cached = launchCacheGet<UnifiedSearchResult[]>(cacheKey);
+        if (cached && cached.length > 0) {
+          setResults(source === 'all' ? cached : cached.filter((book) => book.source === source));
         setHasMore(false);
       }
     }
@@ -114,7 +127,7 @@ export function useGlobalSearch() {
 
       const fetchGutenberg = async () => {
         try {
-          const gutenbergRes = await fetchGutenbergBooks(query, page, filters, controller.signal);
+          const gutenbergRes = await fetchGutenbergBooks(discoveryQuery, page, filters, controller.signal);
           if (isStale()) return;
           if (gutenbergRes.results) {
             const unified: UnifiedSearchResult[] = [];
@@ -152,6 +165,7 @@ export function useGlobalSearch() {
       const fetchLibgen = async () => {
         try {
           const libgenRes = await fetchLibgenBooks(libgenQuery, page, 50);
+          if (isStale()) return;
           if (libgenRes.items) {
             const unified: UnifiedSearchResult[] = [];
             libgenRes.items.forEach((book: any) => {
@@ -166,6 +180,7 @@ export function useGlobalSearch() {
                 language: book.extra?.language,
                 size: book.extra?.file_size,
                 downloadUrl: book.extra?.url || book.id,
+                sourceContentId: book.id,
                 mirrors: [
                   book.extra?.url,
                   book.extra?.mirror_1,
@@ -193,6 +208,7 @@ export function useGlobalSearch() {
       const fetchAnnasArchive = async () => {
         try {
           const annasRes = await fetchAnnasArchiveBooks(libgenQuery, page, 50);
+          if (isStale()) return;
           if (annasRes.items) {
             const unified: UnifiedSearchResult[] = [];
             annasRes.items.forEach((book: any) => {
@@ -226,6 +242,42 @@ export function useGlobalSearch() {
         }
       };
 
+      const fetchSerialSource = async (sourceId: 'royalroad' | 'scribblehub') => {
+        try {
+          const response = await pluginApi.searchWithMeta(sourceId, discoveryQuery, page, 50);
+          if (isStale()) return;
+          const unified: UnifiedSearchResult[] = response.items.map((item) => ({
+            id: item.id,
+            source: sourceId,
+            title: item.title,
+            author: item.author || 'Unknown',
+            coverUrl: item.coverUrl || item.cover_url,
+            downloadUrl: item.id,
+            sourceContentId: item.id,
+            downloadMode: item.extra?.downloadMode === 'serialEpub' ? 'serialEpub' : undefined,
+            extra: item.extra,
+          }));
+          if (unified.length) anyHasMore = true;
+          apply((previous) => {
+            const seen = new Set(previous.map((item) => `${item.source}:${item.id}`));
+            return [...previous, ...unified.filter((item) => !seen.has(`${item.source}:${item.id}`))];
+          });
+        } catch (error) {
+          console.error(`${sourceId} search error:`, error);
+          const message = error instanceof Error ? error.message : String(error);
+          // shortcut: recognize verification from common HTTP/provider text; switch to a typed backend error if wording varies.
+          if (!isStale() && /403|cloudflare|challenge|verification|forbidden/i.test(message)) {
+            const source = useSourceStore.getState().sources.find((item) => item.id === sourceId);
+            const verificationUrl = source?.website || (sourceId === 'royalroad' ? 'https://www.royalroad.com' : 'https://www.scribblehub.com');
+            setSourceWarnings((current) => [...current.filter((warning) => warning.sourceId !== sourceId), {
+              sourceId,
+              message: `Verification is required to search ${sourceId === 'royalroad' ? 'Royal Road' : 'Scribble Hub'}: ${message}`,
+              verificationUrl,
+            }]);
+          }
+        }
+      };
+
       const isEnabled = (sourceId: string) => {
         const s = useSourceStore.getState().sources.find((src) => src.id === sourceId);
         return s ? Boolean(s.enabled && s.implemented) : false;
@@ -241,12 +293,17 @@ export function useGlobalSearch() {
       if ((source === 'all' && isEnabled('annas-archive')) || (source === 'annas-archive' && isEnabled('annas-archive'))) {
         fetchers.push(fetchAnnasArchive());
       }
+      for (const sourceId of ['royalroad', 'scribblehub'] as const) {
+        if ((source === 'all' && isEnabled(sourceId)) || source === sourceId) {
+          if (isEnabled(sourceId)) fetchers.push(fetchSerialSource(sourceId));
+        }
+      }
       await Promise.allSettled(fetchers);
       if (!isStale()) {
         setHasMore(anyHasMore);
       }
-    } catch (err: unknown) {
-      if ((err as Error)?.name === 'AbortError') return;
+  } catch (err: unknown) {
+    if (isStale() || (err as Error)?.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       clearTimeout(overallTimer);
@@ -260,9 +317,11 @@ export function useGlobalSearch() {
     requestGenRef.current++;
     abortRef.current?.abort();
     setResults([]);
+    setLoading(false);
     setError(null);
-    setHasMore(true);
+    setSourceWarnings([]);
+    setHasMore(false);
   }, []);
 
-  return { results, loading, error, hasMore, search, clear };
+  return { results, loading, error, hasMore, sourceWarnings, search, clear };
 }

@@ -235,6 +235,20 @@ async fn online_cover_lookup_fails_gracefully_without_network() {
         .await;
     assert!(result.is_ok(), "network failure must not error out");
     assert!(result.unwrap().is_none(), "no cover available offline");
+
+    let url_result = client
+        .lookup_cover_url("Some Book Title", Some("Some Author"))
+        .await;
+    assert!(url_result.is_ok(), "offline URL lookup must not error out");
+    assert!(url_result.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn probe_cover_host_blocks_private_and_non_https_urls() {
+    use shiori::services::online_cover::probe_cover_host_status;
+
+    assert!(probe_cover_host_status("https://127.0.0.1/cover.jpg").await.is_err());
+    assert!(probe_cover_host_status("http://example.com/cover.jpg").await.is_err());
 }
 
 #[tokio::test]

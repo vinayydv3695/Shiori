@@ -26,26 +26,116 @@ const PAGES_CACHE_TTL: Duration = Duration::from_secs(30 * 60);
 /// (Slice 2) replaces this for the persistent-webview path.
 const PAGE_FETCH_CONCURRENCY: usize = 4;
 
+// Use the site's current session/VRF implementation, never a captured session key.
+const MF_CLIENT_BRIDGE_JS: &str = r#"
+window.__shioriResolveClient = async () => {
+    if (location.origin !== 'https://mangafire.to') throw new Error('Unexpected MangaFire origin');
+    const main = [...document.querySelectorAll('script[type="module"][src]')]
+        .map(node => new URL(node.src, location.href))
+        .find(url => url.origin === 'https://s.mfcdn.nl'
+            && /^\/build\/mf24\/assets\/main-[\w-]+\.js$/.test(url.pathname));
+    if (!main || !window.__config || !window.__build)
+        throw new Error('MangaFire API bootstrap unsupported: current mf24 page configuration missing');
+    if (window.myAxios?.__shioriMf24 === main.href) return;
+    const mainResponse = await fetch(main.href);
+    if (!mainResponse.ok) throw new Error('MangaFire API bootstrap unsupported: page module unavailable');
+    const source = await mainResponse.text();
+    const polyfill = source.match(/from\s*["'`]\.\/(polyfill-[\w-]+\.js)["'`]/);
+    if (!polyfill) throw new Error('MangaFire API bootstrap unsupported: signing module missing');
+    const module = await import(new URL(polyfill[1], main).href);
+    // shortcut: mf24's public a/c/r/i/o/s exports are build-specific, recheck on a module contract change.
+    if (typeof module.c?.create !== 'function' || ['a', 'r', 'i', 'o', 's'].some(key => typeof module[key] !== 'function'))
+        throw new Error('MangaFire API bootstrap unsupported: request/token module changed');
+    const client = module.c.create({baseURL: '/api/v2', withCredentials: true,
+        headers: {Accept: 'application/json', 'Content-Type': 'application/json'},
+        adapter: async request => {
+            const uri = new URL(client.getUri(request), location.origin);
+            if (uri.origin !== location.origin || !uri.pathname.startsWith('/api/v2/'))
+                throw new Error('Unexpected MangaFire signed API URL');
+            const response = await fetch(uri, {method: 'GET', credentials: 'include',
+                headers: typeof request.headers.toJSON === 'function' ? request.headers.toJSON() : request.headers});
+            const text = await response.text();
+            let data;
+            try { data = JSON.parse(text); } catch { data = text; }
+            const result = {data, status: response.status, statusText: response.statusText || '',
+                headers: Object.fromEntries(response.headers.entries()), config: request};
+            try {
+                await window.__shioriReadResponse({ok: response.ok, status: response.status, text: async () => text});
+            } catch (error) {
+                throw new module.s(error.message, undefined, request, undefined, result);
+            }
+            return result;
+        }});
+    client.interceptors.request.use(request => module.a(request, value => client.getUri(value)));
+    client.interceptors.response.use(async response => {
+        const next = await module.r(response);
+        return next ?? response;
+    }, error => {
+        module.i(error);
+        module.o(error);
+        return Promise.reject(error);
+    });
+    window.myAxios = {
+        __shioriMf24: main.href,
+        get: async (path, config = {}) => {
+            const url = new URL(path, location.origin);
+            if (url.origin !== location.origin || !url.pathname.startsWith('/api/v2/'))
+                throw new Error('Unexpected MangaFire API URL');
+            const request = () => client.get(url.pathname.slice('/api/v2'.length) + url.search, {params: config.params || {}});
+            try { return await request(); }
+            catch (error) {
+                if (error.response?.data?.code === 'token_expired') return request();
+                throw error;
+            }
+        }
+    };
+};
+window.__shioriReadResponse = async response => {
+    const text = await response.text();
+    if (response.status === 429) throw new Error('MangaFire HTTP 429: rate limited; retry later');
+    if (response.status === 401 || response.status === 419)
+        throw new Error('MangaFire session expired; verify the source in-app');
+    if (text.trimStart().startsWith('<') && /just a moment|challenge-platform|cf-chl-|turnstile/i.test(text))
+        throw new Error('Cloudflare verification required for MangaFire');
+    if (!response.ok) throw new Error('MangaFire HTTP ' + response.status);
+    if (!text.trim()) throw new Error('MangaFire returned an empty API response');
+    try { return JSON.parse(text); }
+    catch { throw new Error('MangaFire API contract changed: expected JSON'); }
+};
+"#;
+
 /// Init script for the persistent RPC webview (Slice 1): bootstraps the
-/// chunk protocol, waits out Cloudflare, wires mangafire's `extendClient` /
+/// chunk protocol, waits out Cloudflare, wires the current page-aware API /
 /// `myAxios` bridge, then signals ready. Runs once per webview load — the
 /// webview itself is reused for every subsequent call.
 pub fn mangafire_rpc_init_js() -> String {
     format!(
-        "{}{}",
+        "{}{}{}",
         crate::sources::browser_rpc::RPC_BOOTSTRAP,
+        MF_CLIENT_BRIDGE_JS,
         r#"(async () => {
         try {
             if (window.top !== window.self) return;
             if (document.readyState === 'loading') {
-                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve));
+                await new Promise(resolve => {
+                    const ready = () => Boolean(
+                        document.body && (
+                            (window.__config && window.__build)
+                            || /just a moment|cloudflare|attention required/i.test(document.title)
+                        )
+                    );
+                    if (ready()) { resolve(); return; }
+                    const done = () => { clearInterval(poll); resolve(); };
+                    document.addEventListener('DOMContentLoaded', done, { once: true });
+                    const poll = setInterval(() => { if (ready()) done(); }, 50);
+                });
             }
             let cfAttempts = 0;
             while (true) {
-                const title = document.title.toLowerCase();
-                if (title.includes('just a moment') || title.includes('cloudflare') || title.includes('attention required')) {
+                const title = (document.title || '').toLowerCase();
+                if (title.includes('just a moment') || title.includes('cloudflare') || title.includes('attention required') || Boolean(window._cf_chl_opt) || Boolean(document.querySelector('#challenge-form, #cf-please-wait, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]'))) {
                     cfAttempts++;
-                    if (cfAttempts > 15) {
+                    if (cfAttempts > 6) {
                         throw new Error("Cloudflare Turnstile challenge pending - please solve via Settings or retry");
                     }
                     await new Promise(resolve => setTimeout(resolve, 1000));
@@ -54,52 +144,14 @@ pub fn mangafire_rpc_init_js() -> String {
                 break;
             }
 
+            await window.__shioriResolveClient();
             let attempts = 0;
-            while (typeof window.extendClient === 'undefined' && attempts < 25) {
+            while (!window.myAxios && attempts < 25) {
                 await new Promise(r => setTimeout(r, 400));
                 attempts++;
             }
-            if (typeof window.extendClient === 'undefined') throw new Error("extendClient not found");
+            if (!window.myAxios) throw new Error("MangaFire API bootstrap unavailable");
 
-            if (!window.myAxios) {
-                let requestInterceptor = null;
-                window.myAxios = {
-                    defaults: { baseURL: '/', headers: {} },
-                    interceptors: {
-                        request: {
-                            use: (fn) => { requestInterceptor = fn; }
-                        }
-                    },
-                    get: async (url, config = {}) => {
-                        let reqConfig = {
-                            url,
-                            method: 'get',
-                            headers: {
-                                'Accept': 'application/json, text/javascript, */*; q=0.01',
-                                'X-Requested-With': 'XMLHttpRequest',
-                                ...(config.headers || {})
-                            },
-                            params: config.params || {}
-                        };
-                        if (requestInterceptor) {
-                            reqConfig = await requestInterceptor(reqConfig) || reqConfig;
-                        }
-                        let fullUrl = reqConfig.url;
-                        if (reqConfig.params && Object.keys(reqConfig.params).length > 0) {
-                            const query = new URLSearchParams(reqConfig.params).toString();
-                            fullUrl += (fullUrl.includes('?') ? '&' : '?') + query;
-                        }
-                        const resp = await fetch(fullUrl, {
-                            method: 'GET',
-                            headers: reqConfig.headers,
-                            credentials: 'include'
-                        });
-                        const data = await resp.json();
-                        return { data };
-                    }
-                };
-                window.extendClient(window.myAxios);
-            }
 
             window.__shioriReady();
         } catch (e) {
@@ -121,6 +173,69 @@ fn map_rpc_error(e: ShioriError) -> ShioriError {
         return SourceError::CloudflareChallenge.into();
     }
     e
+}
+
+fn parse_api_response<T: serde::de::DeserializeOwned>(json: &str) -> Result<T> {
+    let lower = json.to_ascii_lowercase();
+    if json.trim_start().starts_with('<') && (lower.contains("just a moment") || lower.contains("challenge-platform")
+        || lower.contains("cf-chl-") || lower.contains("turnstile"))
+    {
+        return Err(SourceError::CloudflareChallenge.into());
+    }
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|_| ShioriError::Other("Invalid or empty MangaFire API response".into()))?;
+    for envelope in value.as_array().map(Vec::as_slice).unwrap_or(std::slice::from_ref(&value)) {
+        if let Some(error) = envelope.get("error").and_then(|v| v.as_str()) {
+            return Err(map_rpc_error(ShioriError::Other(format!("MangaFire: {error}"))));
+        }
+        if envelope.get("success").and_then(|v| v.as_bool()) == Some(false)
+            || envelope.get("status").and_then(|v| v.as_u64()).is_some_and(|s| s >= 400)
+        {
+            return Err(ShioriError::Other("MangaFire rejected the request; verify the source in-app or retry later".into()));
+        }
+    }
+    serde_json::from_value(value)
+        .map_err(|e| ShioriError::Other(format!("MangaFire API response contract changed: {e}")))
+}
+
+fn normalize_image_url(raw: &str) -> Result<String> {
+    if raw.trim().is_empty() {
+        return Err(ShioriError::Other("Empty MangaFire image URL".into()));
+    }
+    let base = reqwest::Url::parse(BASE_URL).expect("constant source URL");
+    let url = base.join(raw.trim())
+        .map_err(|_| ShioriError::Other("Invalid MangaFire image URL".into()))?;
+    if !matches!(url.scheme(), "https" | "http") || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some()
+    {
+        return Err(ShioriError::Other("Invalid MangaFire image URL".into()));
+    }
+    // Host/IP trust checks remain in the shared image/download boundary.
+    Ok(url.to_string())
+}
+
+fn search_url(query: &str, page: u32) -> String {
+    format!("/api/v2/titles?keyword={}&page={}&limit=50&with_total=1&content_ratings[]=safe&content_ratings[]=suggestive&types[]=manga&types[]=manhwa&types[]=manhua&types[]=other", urlencoding::encode(query), page.max(1))
+}
+
+fn validate_api_id(id: &str) -> Result<()> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err(ShioriError::Other("Invalid MangaFire API identifier".into()));
+    }
+    Ok(())
+}
+
+fn parse_pages(json: &str) -> Result<Vec<Page>> {
+    let res: MfPageResponse = parse_api_response(json)?;
+    let items = match res.data.pages {
+        MfPageList::Current { items } | MfPageList::Legacy(items) => items,
+    };
+    if items.is_empty() {
+        return Err(ShioriError::Other("MangaFire returned no chapter images; verify the source in-app".into()));
+    }
+    items.into_iter().enumerate().map(|(index, page)| {
+        Ok(Page { index: index as u32, url: normalize_image_url(&page.url)? })
+    }).collect()
 }
 
 pub struct MangaFireSource {
@@ -154,7 +269,30 @@ impl MangaFireSource {
 
     /// Attach the persistent RPC webview (Slice 1).
     pub async fn set_browser_rpc(&self, rpc: Arc<BrowserRpc>) {
-        *self.browser_rpc.write().await = Some(rpc);
+        self.browser_rpc.write().await.get_or_insert(rpc);
+    }
+
+    pub async fn get_or_create_browser_rpc(&self, app: tauri::AppHandle) -> Result<Arc<BrowserRpc>> {
+        let mut slot = self.browser_rpc.write().await;
+        if let Some(rpc) = slot.as_ref() { return Ok(rpc.clone()); }
+        let rpc = Arc::new(BrowserRpc::new(
+            "shiori-rpc-mangafire", "https://mangafire.to/filter", mangafire_rpc_init_js(),
+        )?);
+        rpc.attach(app);
+        *slot = Some(rpc.clone());
+        Ok(rpc)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub async fn verify_browser_session(&self, app: tauri::AppHandle, host: &str) -> Result<crate::cloudflare::session::CfSession> {
+        if !matches!(host, "mangafire.to" | "www.mangafire.to") {
+            return Err(ShioriError::Other("Unexpected MangaFire verification host".into()));
+        }
+        self.get_or_create_browser_rpc(app).await?.verify_browser_session(
+            host,
+            "const res = await window.myAxios.get('/api/v2/titles', {params: {keyword: 'naruto', page: 1, limit: 1, with_total: 1}}); return res.data;",
+            verification_probe_valid,
+        ).await
     }
 
     async fn wait_for_init(&self) -> Result<()> {
@@ -174,39 +312,28 @@ impl MangaFireSource {
     }
 
     async fn evaluate_js_on_site(&self, js_script: &str) -> Result<String> {
-        // Persistent warm webview first (Slice 1): one hidden webview reused
-        // for every call — no per-call spin-up, no global serialization.
-        // Falls back to the legacy per-call webview when not attached or on
-        // failure. A Cloudflare/Turnstile error is terminal (the legacy path
-        // would burn its 15s challenge wait on the same wall).
+        // Once attached, keep API calls in the same context the user verified.
         if let Some(rpc) = self.browser_rpc.read().await.as_ref() {
-            match rpc.call(js_script).await {
-                Ok(res) => return Ok(res),
-                Err(e) => {
-                    let msg = e.to_string();
-                    if msg.contains("Cloudflare") || msg.contains("Turnstile") {
-                        return Err(map_rpc_error(e));
-                    }
-                    log::warn!(
-                        "[source:mangafire] BrowserRPC failed ({}), falling back to legacy per-call webview",
-                        e
-                    );
-                }
-            }
+            return rpc.call(js_script).await.map_err(map_rpc_error);
         }
 
-        // rpc_lock is held across the whole legacy call: the per-call RPC
-        // webviews are hidden and share the session, so only one may run at a
-        // time.
-        let _lock = self.rpc_lock.lock().await;
         self.wait_for_init().await?;
-        let guard = self.app_handle.read().await;
-        if let Some(app) = guard.as_ref() {
-            let app = app.clone();
+        let app = self.app_handle.read().await.as_ref().cloned();
+        if let Some(app) = app {
+            // If MangaFire is opened before startup warm-up attaches BrowserRpc,
+            // create/reuse the persistent webview immediately rather than spinning up
+            // a redundant per-call hidden webview.
+            if let Ok(rpc) = self.get_or_create_browser_rpc(app.clone()).await {
+                return rpc.call(js_script).await.map_err(map_rpc_error);
+            }
+
+            // rpc_lock is held across the whole legacy call: the per-call RPC
+            // webviews are hidden and share the session, so only one may run at a
+            // time.
+            let _lock = self.rpc_lock.lock().await;
             // Single attempt, no automated Turnstile retry. A challenge is
             // surfaced as `SourceError::CloudflareChallenge` — the user solves
-            // it manually via Settings → Verify (stored cookies then apply to
-            // the next RPC webview).
+            // it manually via Settings → Verify in the persistent RPC window.
             return match self.run_rpc_once(&app, js_script).await {
                 Ok(res) => Ok(res),
                 Err(e) => Err(map_rpc_error(e)),
@@ -225,18 +352,29 @@ impl MangaFireSource {
             let html_buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
 
             let js = format!(
-                r#"(async () => {{
+                r#"{}(async () => {{
                     try {{
                         if (window.top !== window.self) return;
                         if (document.readyState === 'loading') {{
-                            await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve));
+                            await new Promise(resolve => {{
+                                const ready = () => Boolean(
+                                    document.body && (
+                                        (window.__config && window.__build)
+                                        || /just a moment|cloudflare|attention required/i.test(document.title)
+                                    )
+                                );
+                                if (ready()) {{ resolve(); return; }}
+                                const done = () => {{ clearInterval(poll); resolve(); }};
+                                document.addEventListener('DOMContentLoaded', done, {{ once: true }});
+                                const poll = setInterval(() => {{ if (ready()) done(); }}, 50);
+                            }});
                         }}
                         let cfAttempts = 0;
                         while (true) {{
                             const title = document.title.toLowerCase();
                             if (title.includes('just a moment') || title.includes('cloudflare') || title.includes('attention required')) {{
                                 cfAttempts++;
-                                if (cfAttempts > 15) {{
+                                if (cfAttempts > 10) {{
                                     throw new Error("Cloudflare Turnstile challenge pending - please solve via Settings or retry");
                                 }}
                                 await new Promise(resolve => setTimeout(resolve, 1000));
@@ -245,52 +383,14 @@ impl MangaFireSource {
                             break;
                         }}
                         
+                        await window.__shioriResolveClient();
                         let attempts = 0;
-                        while (typeof window.extendClient === 'undefined' && attempts < 25) {{
+                        while (!window.myAxios && attempts < 25) {{
                             await new Promise(r => setTimeout(r, 400));
                             attempts++;
                         }}
-                        if (typeof window.extendClient === 'undefined') throw new Error("extendClient not found");
+                        if (!window.myAxios) throw new Error("MangaFire API bootstrap unavailable");
 
-                        if (!window.myAxios) {{
-                            let requestInterceptor = null;
-                            window.myAxios = {{
-                                defaults: {{ baseURL: '/', headers: {{}} }},
-                                interceptors: {{
-                                    request: {{
-                                        use: (fn) => {{ requestInterceptor = fn; }}
-                                    }}
-                                }},
-                                get: async (url, config = {{}}) => {{
-                                    let reqConfig = {{
-                                        url,
-                                        method: 'get',
-                                        headers: {{
-                                            'Accept': 'application/json, text/javascript, */*; q=0.01',
-                                            'X-Requested-With': 'XMLHttpRequest',
-                                            ...(config.headers || {{}})
-                                        }},
-                                        params: config.params || {{}}
-                                    }};
-                                    if (requestInterceptor) {{
-                                        reqConfig = await requestInterceptor(reqConfig) || reqConfig;
-                                    }}
-                                    let fullUrl = reqConfig.url;
-                                    if (reqConfig.params && Object.keys(reqConfig.params).length > 0) {{
-                                        const query = new URLSearchParams(reqConfig.params).toString();
-                                        fullUrl += (fullUrl.includes('?') ? '&' : '?') + query;
-                                    }}
-                                    const resp = await fetch(fullUrl, {{
-                                        method: 'GET',
-                                        headers: reqConfig.headers,
-                                        credentials: 'include'
-                                    }});
-                                    const data = await resp.json();
-                                    return {{ data }};
-                                }}
-                            }};
-                            window.extendClient(window.myAxios);
-                        }}
 
                         const raw_result = await (async () => {{ {} }})();
                         const result = (typeof raw_result === 'string') ? raw_result : JSON.stringify(raw_result);
@@ -312,7 +412,7 @@ impl MangaFireSource {
                         document.title = 'SHIORI_ERROR|' + e.message;
                     }}
                 }})();"#,
-                js_script
+                MF_CLIENT_BRIDGE_JS, js_script
             );
 
             let tx_clone = std::sync::Arc::clone(&tx);
@@ -394,6 +494,22 @@ impl MangaFireSource {
             Ok(result)
     }
 
+    async fn fetch_direct_api(&self, path: &str) -> Result<String> {
+        if !path.starts_with("/api/v2/") {
+            return Err(ShioriError::Other("Invalid MangaFire API path".into()));
+        }
+        let cf = self
+            .cf_client
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| ShioriError::Other("MangaFire HTTP client not initialized".into()))?;
+        let url = format!("{}{}", cf.base_url().trim_end_matches('/'), path);
+        let body = cf.get_xhr(&url, "application/json").await?;
+        let _: serde_json::Value = parse_api_response(&body)?;
+        Ok(body)
+    }
+
     async fn fetch_rpc(&self, url: &str) -> Result<String> {
         self.wait_for_init().await?;
 
@@ -402,71 +518,28 @@ impl MangaFireSource {
             let guard = self.app_handle.read().await;
             if let Some(app) = guard.as_ref() {
                 let js = format!(
-                    r#"(async () => {{
+                    r#"{}(async () => {{
                         try {{
+                            if (window.top !== window.self) return;
+                            if (document.readyState === 'loading') {{
+                                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve));
+                            }}
+                            await window.__shioriResolveClient();
                             let attempts = 0;
-                            while (typeof window.extendClient === 'undefined' && attempts < 25) {{
+                            while (!window.myAxios && attempts < 25) {{
                                 await new Promise(r => setTimeout(r, 400));
                                 attempts++;
                             }}
-                            if (typeof window.extendClient === 'undefined') throw new Error("extendClient not found");
+                            if (!window.myAxios) throw new Error("MangaFire API bootstrap unavailable");
 
-                            if (!window.myAxios) {{
-                                let requestInterceptor = null;
-                                window.myAxios = {{
-                                    defaults: {{ baseURL: '/', headers: {{}} }},
-                                    interceptors: {{
-                                        request: {{
-                                            use: (fn) => {{ requestInterceptor = fn; }}
-                                        }}
-                                    }},
-                                    get: async (url, config = {{}}) => {{
-                                        let reqConfig = {{
-                                            url,
-                                            method: 'get',
-                                            headers: {{
-                                                'Accept': 'application/json, text/javascript, */*; q=0.01',
-                                                'X-Requested-With': 'XMLHttpRequest',
-                                                ...(config.headers || {{}})
-                                            }},
-                                            params: config.params || {{}}
-                                        }};
-                                        if (requestInterceptor) {{
-                                            reqConfig = await requestInterceptor(reqConfig) || reqConfig;
-                                        }}
-                                        let fullUrl = reqConfig.url;
-                                        if (reqConfig.params && Object.keys(reqConfig.params).length > 0) {{
-                                            const query = new URLSearchParams(reqConfig.params).toString();
-                                            fullUrl += (fullUrl.includes('?') ? '&' : '?') + query;
-                                        }}
-                                        const resp = await fetch(fullUrl, {{
-                                            method: 'GET',
-                                            headers: reqConfig.headers,
-                                            credentials: 'include'
-                                        }});
-                                        const data = await resp.json();
-                                        return {{ data }};
-                                    }}
-                                }};
-                                window.extendClient(window.myAxios);
-                            }}
 
-                            const [path, queryString] = '{}'.split('?');
-                            const queryParams = {{}};
-                            if (queryString) {{
-                                const searchParams = new URLSearchParams(queryString);
-                                for (const [key, value] of searchParams.entries()) {{
-                                    queryParams[key] = value;
-                                }}
-                            }}
-
-                            let res = await window.myAxios.get(path, {{ params: queryParams }});
+                            let res = await window.myAxios.get('{}');
                             return JSON.stringify(res.data);
                         }} catch (e) {{
                             return JSON.stringify({{ error: e.message }});
                         }}
                     }})()"#,
-                    url
+                    MF_CLIENT_BRIDGE_JS, url
                 );
                 let user_agent = {
                     let guard = self.cf_client.read().await;
@@ -485,10 +558,10 @@ impl MangaFireSource {
                 // Check if the response is an error JSON from our catch block
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res) {
                     if let Some(err_msg) = v.get("error").and_then(|e| e.as_str()) {
-                        return Err(ShioriError::Other(format!(
+                        return Err(map_rpc_error(ShioriError::Other(format!(
                             "MangaFire JS error: {}",
                             err_msg
-                        )));
+                        ))));
                     }
                 }
                 return Ok(res);
@@ -497,52 +570,28 @@ impl MangaFireSource {
 
         #[cfg(not(target_os = "android"))]
         {
-            // Windowless fast path: CfClient::get_xhr sends the XHR headers
-            // (X-Requested-With + sec-fetch-mode) mangafire's API expects plus
-            // stored user-solved cf_clearance cookies, so a valid session
-            // often answers without any JS. Only succeeds when a session
-            // exists; otherwise falls through to the webview RPC below.
-            if let Some(cf) = self.cf_client.read().await.as_ref() {
-                match cf
-                    .get_xhr(url, "application/json, text/javascript, */*; q=0.01")
-                    .await
-                {
-                    Ok(s) => {
-                        // Never trust a challenge page as data.
-                        let t = s.trim_start();
-                        if !t.starts_with('<') && !s.contains("Just a moment") && !s.contains("challenge-platform") {
-                            return Ok(s);
-                        }
-                        log::warn!("[source:mangafire] get_xhr returned a challenge page, falling back to RPC");
-                    }
-                    Err(e) => {
-                        let msg = e.to_string();
-                        // A Cloudflare block here means the webview RPC would
-                        // hit the same wall (challenge can't complete) — fail
-                        // fast with the friendly error instead of burning the
-                        // RPC's 15s challenge wait.
-                        if msg.contains("Cloudflare") || msg.contains("blocking") {
-                            return Err(SourceError::CloudflareChallenge.into());
-                        }
-                        log::warn!("[source:mangafire] get_xhr failed ({}), falling back to RPC", e);
-                    }
+            // Fast path: `/api/v2/` endpoints can answer direct HTTPS requests
+            // immediately without waiting on hidden WebView startup; fall back to
+            // signed `BrowserRpc` whenever Cloudflare or session/VRF signing rejects it.
+            match self.fetch_direct_api(url).await {
+                Ok(body) => return Ok(body),
+                Err(e) => {
+                    log::debug!(
+                        "[source:mangafire] direct /api/v2/ HTTP failed ({}), falling back to BrowserRpc: {}",
+                        url,
+                        e
+                    );
                 }
             }
 
+            let url_json = serde_json::to_string(url)
+                .map_err(|e| ShioriError::Other(format!("Invalid MangaFire URL: {e}")))?;
             let js = format!(
                 r#"
-                const [path, queryString] = '{}'.split('?');
-                const queryParams = {{}};
-                if (queryString) {{
-                    const searchParams = new URLSearchParams(queryString);
-                    for (const [key, value] of searchParams.entries()) {{
-                        queryParams[key] = value;
-                    }}
-                }}
-                let res = await window.myAxios.get(path, {{ params: queryParams }});
+                let res = await window.myAxios.get({});
                 return res.data;
             "#,
-                url
+                url_json
             );
             return self.evaluate_js_on_site(&js).await;
         }
@@ -559,12 +608,15 @@ impl MangaFireSource {
     /// Falls back to the legacy per-page loop when the persistent webview is
     /// not attached or the batch fails.
     async fn fetch_chapter_items(&self, hid: &str) -> Result<Vec<MfChapterItem>> {
-        if self.browser_rpc.read().await.is_some() {
+        validate_api_id(hid)?;
+        if self.browser_rpc.read().await.as_ref().is_some_and(|r| r.is_warm()) {
             match self.fetch_all_chapter_items_batched(hid).await {
                 Ok(items) if !items.is_empty() => return Ok(items),
                 Ok(_) => log::warn!(
                     "[source:mangafire] batched chapter fetch returned no items, falling back to per-page"
                 ),
+                Err(e) if e.to_string() == SourceError::CloudflareChallenge.user_message() => return Err(e),
+                Err(e) if e.to_string().contains("HTTP 429") || e.to_string().contains("session expired") => return Err(e),
                 Err(e) => log::warn!(
                     "[source:mangafire] batched chapter fetch failed ({}), falling back to per-page",
                     e
@@ -573,7 +625,7 @@ impl MangaFireSource {
         }
         fetch_all_chapter_items(|page| {
             let url = format!(
-                "/api/titles/{}/chapters?language=en&sort=number&order=desc&page={}&limit=200",
+                "/api/v2/titles/{}/chapters?language=en&order=desc&page={}&limit=200&with_total=1",
                 hid, page
             );
             Box::pin(async move { self.fetch_rpc(&url).await })
@@ -594,12 +646,12 @@ impl MangaFireSource {
             let lastPage = 1;
             do {{
                 const res = await window.myAxios.get(
-                    '/api/titles/{hid}/chapters?language=en&sort=number&order=desc&page=' + page + '&limit=200',
+                    '/api/v2/titles/{hid}/chapters?language=en&order=desc&page=' + page + '&limit=200&with_total=1',
                     {{}}
                 );
                 const data = res && res.data ? res.data : res;
                 pages.push(data);
-                if (data && data.meta && data.meta.lastPage) lastPage = data.meta.lastPage;
+                if (data && data.meta) {{ const lp = Number(data.meta.lastPage ?? data.meta.last_page ?? 1); if (lp > 0) lastPage = lp; }}
                 page += 1;
             }} while (page <= lastPage && page <= {max_pages});
             return pages;
@@ -620,25 +672,84 @@ impl Default for MangaFireSource {
 
 #[derive(Debug, Deserialize)]
 struct MfSearchResponse {
+    #[serde(alias = "data")]
     items: Vec<MfSearchItem>,
+}
+
+#[test]
+fn current_v2_contract_preserves_ids_covers_chapters_and_page_order() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("fixtures/mangafire/current-api.json")).unwrap();
+    for kind in ["browse", "search"] {
+        let raw = fixture[kind].to_string();
+        assert!(verification_probe_valid(&raw));
+        let response: MfSearchResponse = parse_api_response(&raw).unwrap();
+        assert_eq!(response.items[0].hid, "42");
+        assert_eq!(response.items[0].slug, "fixture-title");
+        assert_eq!(response.items[0].poster.as_ref().unwrap().large.as_deref(), Some("https://s.mfcdn.nl/fixture.jpg"));
+    }
+    assert!(!verification_probe_valid(r#"{"items":[{"hid":"42","slug":"old","title":"Old"}]}"#));
+    let response: MfChaptersResponse = parse_api_response(&fixture["chapters"].to_string()).unwrap();
+    assert_eq!(response.meta.unwrap().last_page, 1);
+    let chapters = build_chapters("42", response.items);
+    assert_eq!(chapters.iter().map(|chapter| chapter.id.as_str()).collect::<Vec<_>>(), ["102", "101"]);
+    let pages = parse_pages(&fixture["pages"].to_string()).unwrap();
+    assert_eq!(pages[0].url, "https://s.mfcdn.nl/first.jpg");
+    assert_eq!(pages[1].index, 1);
+    assert_eq!(pages[1].url, "https://s.mfcdn.nl/second.jpg");
+    assert!(parse_pages(r#"{"data":{"pages":[["https://s.mfcdn.nl/not-the-current-contract.jpg",800,1200,1]]}}"#).is_err());
+}
+
+fn verification_probe_valid(raw: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(raw)
+        .and_then(|value| serde_json::from_value::<MfSearchResponse>(value.clone()).map(|response| (value, response)))
+        .map(|(value, response)| value.get("data").is_some() && !response.items.is_empty())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+#[test]
+fn verification_requires_catalog_schema() {
+    assert!(verification_probe_valid(r#"{"data":[{"id":1,"slug":"test","title":"Test","poster":{"large":"https://static.mangafire.to/test.jpg"}}]}"#));
+    for raw in ["<html>challenge</html>", r#"{"status":401}"#, r#"{"items":[]}"#, r#"{"items":[{}]}"#] {
+        assert!(!verification_probe_valid(raw));
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct MfSearchItem {
+    #[serde(alias = "id", deserialize_with = "deserialize_api_id")]
     hid: String,
     slug: String,
     title: String,
     poster: Option<MfPoster>,
 }
 
+fn deserialize_api_id<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(value) if !value.trim().is_empty() => Ok(value),
+        serde_json::Value::Number(value) if value.is_u64() => Ok(value.to_string()),
+        _ => Err(serde::de::Error::custom("invalid MangaFire API ID")),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct MfPoster {
     large: Option<String>,
+    medium: Option<String>,
+    small: Option<String>,
+}
+
+fn best_poster_url(poster: Option<MfPoster>) -> Result<Option<String>> {
+    poster
+        .and_then(|p| p.large.or(p.medium).or(p.small))
+        .map(|url| normalize_image_url(&url))
+        .transpose()
 }
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
 struct MfChaptersResponse {
+    #[serde(alias = "data")]
     items: Vec<MfChapterItem>,
     meta: Option<MfMeta>,
 }
@@ -647,15 +758,22 @@ struct MfChaptersResponse {
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 struct MfMeta {
+    #[serde(alias = "last_page")]
     last_page: u32,
 }
 
 #[derive(Debug, Deserialize)]
 struct MfChapterItem {
-    id: u64,
+    #[serde(deserialize_with = "deserialize_api_id")]
+    id: String,
     number: f32,
+    #[serde(default, deserialize_with = "deserialize_chapter_name")]
     name: String,
     language: String,
+}
+
+fn deserialize_chapter_name<'de, D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -665,7 +783,14 @@ struct MfPageResponse {
 
 #[derive(Debug, Deserialize)]
 struct MfPageData {
-    pages: Vec<MfPageItem>,
+    pages: MfPageList,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum MfPageList {
+    Current { items: Vec<MfPageItem> },
+    Legacy(Vec<MfPageItem>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -680,9 +805,14 @@ const BATCHED_MAX_PAGES: u32 = 20;
 /// Parse the batched response (JSON array of chapter-list pages) into flat
 /// chapter items. Pure fn — unit-testable without a webview.
 fn parse_batched_chapter_items(json: &str) -> Result<Vec<MfChapterItem>> {
-    let responses: Vec<MfChaptersResponse> = serde_json::from_str(json).map_err(|e| {
-        ShioriError::Other(format!("Failed to parse MangaFire batched chapters JSON: {}", e))
-    })?;
+    let responses: Vec<MfChaptersResponse> = parse_api_response(json)?;
+    if responses.is_empty() {
+        return Err(ShioriError::Other("Empty MangaFire chapter batch".into()));
+    }
+    let expected = responses[0].meta.as_ref().map(|m| m.last_page).unwrap_or(1).max(1);
+    if responses.len() != expected as usize {
+        return Err(ShioriError::Other("Incomplete MangaFire chapter batch".into()));
+    }
     let mut items = Vec::new();
     for res in responses {
         items.extend(res.items);
@@ -694,17 +824,14 @@ fn parse_batched_chapter_items(json: &str) -> Result<Vec<MfChapterItem>> {
 ///
 /// Page 1 is fetched first because its `meta.lastPage` reveals the page count;
 /// the remaining pages are then fetched concurrently in chunks of
-/// [`PAGE_FETCH_CONCURRENCY`], preserving page order. Error behavior mirrors the
-/// original sequential loop: a page-1 fetch error is fatal, while a later-page
-/// fetch error stops pagination and returns whatever was collected so far.
+/// [`PAGE_FETCH_CONCURRENCY`], preserving page order. A failed page must not
+/// become a successfully cached, incomplete chapter list.
 async fn fetch_all_chapter_items<'a, F>(fetch_one: F) -> Result<Vec<MfChapterItem>>
 where
     F: Fn(u32) -> BoxFuture<'a, Result<String>> + 'a,
 {
     let first_json = fetch_one(1).await?;
-    let first: MfChaptersResponse = serde_json::from_str(&first_json).map_err(|e| {
-        ShioriError::Other(format!("Failed to parse MangaFire chapters JSON: {}", e))
-    })?;
+    let first: MfChaptersResponse = parse_api_response(&first_json)?;
 
     let mut all_items = first.items;
     let last_page = first.meta.as_ref().map(|m| m.last_page).unwrap_or(1).max(1);
@@ -718,14 +845,8 @@ where
             chunk.iter().map(|&p| fetch_one(p)).collect();
         let results = futures::future::join_all(futs).await;
         for result in results {
-            let json = match result {
-                Ok(j) => j,
-                // Later-page fetch error: keep what we already have (original behavior).
-                Err(_) => return Ok(all_items),
-            };
-            let res: MfChaptersResponse = serde_json::from_str(&json).map_err(|e| {
-                ShioriError::Other(format!("Failed to parse MangaFire chapters JSON: {}", e))
-            })?;
+            let json = result?;
+            let res: MfChaptersResponse = parse_api_response(&json)?;
             all_items.extend(res.items);
         }
     }
@@ -741,7 +862,7 @@ fn build_chapters(content_id: &str, items: Vec<MfChapterItem>) -> Vec<Chapter> {
             continue;
         }
 
-        let chap_id = item.id.to_string();
+        let chap_id = item.id;
         let title = if item.name.trim().is_empty() {
             format!("Chapter {}", item.number)
         } else {
@@ -798,16 +919,27 @@ impl Source for MangaFireSource {
     /// against the API root; the 15s command timeout in `source_health`
     /// already wraps this call, so no extra timeout machinery here.
     async fn health_check(&self) -> Result<SourceHealth> {
+        if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
+            if rpc.is_warm() {
+                if let Ok(raw) = rpc.call(
+                    "const res = await window.myAxios.get('/api/v2/titles', {params: {keyword: 'health-check', page: 1, limit: 1, with_total: 1}}); return res.data;"
+                ).await {
+                    if parse_api_response::<MfSearchResponse>(&raw).is_ok() {
+                        return Ok(SourceHealth::Available);
+                    }
+                }
+            }
+        }
         let cf = match self.cf_client.read().await.as_ref() {
             Some(c) => c.clone(),
             None => return Ok(SourceHealth::Unknown),
         };
-        if !cf.has_session() {
-            return Ok(SourceHealth::Unknown);
-        }
-        let url = format!("{}/api/titles?keyword=health-check&page=1&limit=1", cf.base_url());
+        let url = format!("{}/api/v2/titles?keyword=health-check&page=1&limit=1&with_total=1", cf.base_url());
         match cf.get_xhr(&url, "application/json").await {
-            Ok(_) => Ok(SourceHealth::Available),
+            Ok(body) => match parse_api_response::<MfSearchResponse>(&body) {
+                Ok(_) => Ok(SourceHealth::Available),
+                Err(_) => Ok(SourceHealth::Unknown),
+            },
             Err(e) => {
                 let msg = e.to_string();
                 if msg.contains("Cloudflare") || msg.contains("blocking") {
@@ -819,11 +951,10 @@ impl Source for MangaFireSource {
         }
     }
 
-    async fn search(&self, query: &str, _page: u32) -> Result<Vec<SearchResult>> {
+    async fn search(&self, query: &str, page: u32) -> Result<Vec<SearchResult>> {
         log::info!("[source:mangafire] search started (query={})", query);
         // URL encode the query
-        let encoded_query = urlencoding::encode(query);
-        let url = format!("/api/titles?keyword={}&page=1&limit=50", encoded_query);
+        let url = search_url(query, page);
 
         let json_str = match self.fetch_rpc(&url).await {
             Ok(s) => s,
@@ -832,16 +963,11 @@ impl Source for MangaFireSource {
                 return Err(e);
             }
         };
-        let res: MfSearchResponse = serde_json::from_str(&json_str).map_err(|e| {
-            ShioriError::Other(format!(
-                "Failed to parse MangaFire search JSON: {} - raw: {}",
-                e, json_str
-            ))
-        })?;
+        let res: MfSearchResponse = parse_api_response(&json_str)?;
 
         let mut results = Vec::new();
         for item in res.items {
-            let cover_url = item.poster.and_then(|p| p.large);
+            let cover_url = best_poster_url(item.poster)?;
             // We encode hid and slug in the ID so we can use it in get_chapters
             let id = format!("{}|{}", item.hid, item.slug);
 
@@ -867,28 +993,13 @@ impl Source for MangaFireSource {
         _genres: Option<Vec<String>>,
         _types: Option<Vec<String>>,
     ) -> Result<Vec<SearchResult>> {
-        let mut base_url = match mode {
-            "popular" => format!(
-                "/api/titles?order[chapter_updated_at]=desc&hot=1&page={}&limit=30",
-                page
-            ),
-            "latest" | "recent" => format!(
-                "/api/titles?order[chapter_updated_at]=desc&page={}&limit=30",
-                page
-            ),
-            _ => format!(
-                "/api/titles?order[chapter_updated_at]=desc&page={}&limit=30",
-                page
-            ),
-        };
+        let kind = if mode == "popular" { "popular" } else { "latest" };
+        // shortcut: top exposes a fixed 50-title list, upgrade if a paginated top contract is published.
+        let mut base_url = format!("/api/v2/titles/top?type={kind}&days=7&limit=50&content_ratings[]=safe&content_ratings[]=suggestive");
 
         if let Some(genres) = _genres {
             if !genres.is_empty() {
-                let slugs: Vec<String> = genres
-                    .into_iter()
-                    .map(|g| g.to_lowercase().replace(" ", "-"))
-                    .collect();
-                base_url.push_str(&format!("&genre={}", slugs.join(",")));
+                return Err(ShioriError::Other("MangaFire browse genre inclusion is not supported by the verified current API contract".into()));
             }
         }
 
@@ -898,7 +1009,9 @@ impl Source for MangaFireSource {
                     .into_iter()
                     .map(|t| t.to_lowercase().replace(" ", "-"))
                     .collect();
-                base_url.push_str(&format!("&type={}", slugs.join(",")));
+                for kind in slugs {
+                    base_url.push_str(&format!("&types[]={}", urlencoding::encode(&kind)));
+                }
             }
         }
 
@@ -911,16 +1024,11 @@ impl Source for MangaFireSource {
                 return Err(e);
             }
         };
-        let res: MfSearchResponse = serde_json::from_str(&json_str).map_err(|e| {
-            ShioriError::Other(format!(
-                "Failed to parse MangaFire browse JSON: {} - raw: {}",
-                e, json_str
-            ))
-        })?;
+        let res: MfSearchResponse = parse_api_response(&json_str)?;
 
         let mut results = Vec::new();
-        for item in res.items {
-            let cover_url = item.poster.and_then(|p| p.large);
+        for item in res.items.into_iter().skip(page.saturating_sub(1) as usize * 30).take(30) {
+            let cover_url = best_poster_url(item.poster)?;
             let id = format!("{}|{}", item.hid, item.slug);
 
             results.push(SearchResult {
@@ -962,10 +1070,11 @@ impl Source for MangaFireSource {
     }
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
+        validate_api_id(chapter_id)?;
         log::info!("[source:mangafire] get_pages started (chapter={})", chapter_id);
         cache_get_or_fetch(&self.pages_cache, chapter_id, PAGES_CACHE_TTL, async {
             // chapter_id is just the id (e.g., 7285952)
-            let url = format!("/api/chapters/{}", chapter_id);
+            let url = format!("/api/v2/chapters/{}", chapter_id);
 
             let json_str = match self.fetch_rpc(&url).await {
                 Ok(s) => s,
@@ -974,22 +1083,7 @@ impl Source for MangaFireSource {
                     return Err(e);
                 }
             };
-            let res: MfPageResponse = serde_json::from_str(&json_str).map_err(|e| {
-                ShioriError::Other(format!(
-                    "Failed to parse MangaFire pages JSON: {} - raw: {}",
-                    e, json_str
-                ))
-            })?;
-
-            let mut pages = Vec::new();
-            for (i, p) in res.data.pages.into_iter().enumerate() {
-                pages.push(Page {
-                    index: i as u32,
-                    url: p.url,
-                });
-            }
-
-            Ok(pages)
+            parse_pages(&json_str)
         })
         .await
         .map(|pages| {
@@ -1004,6 +1098,57 @@ mod tests {
     use super::*;
     use crate::sources::cache::{evict_oldest_if_over_cap, CACHE_MAX_ENTRIES};
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn search_route_preserves_page_and_encodes_query() {
+        let url = search_url("one piece & 'title'", 3);
+        let url = reqwest::Url::parse(&format!("{BASE_URL}{url}")).unwrap();
+        let pairs: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(url.path(), "/api/v2/titles");
+        assert_eq!(pairs["keyword"], "one piece & 'title'");
+        assert_eq!(pairs["page"], "3");
+    }
+
+    #[test]
+    fn api_rejects_shell_challenge_errors_and_expired_session() {
+        let shell = include_str!("fixtures/mangafire/filter-shell.html");
+        assert!(parse_api_response::<MfSearchResponse>(shell).is_err());
+        for response in ["", "null", "<html>Just a moment</html>",
+            r#"{"items":[],"success":false}"#,
+            r#"{"items":[],"status":429}"#,
+            r#"{"items":[],"error":"session expired; verify in-app"}"#]
+        {
+            assert!(parse_api_response::<MfSearchResponse>(response).is_err());
+        }
+        assert!(parse_api_response::<MfSearchResponse>(r#"{"items":[]}"#).is_ok());
+    }
+
+    #[test]
+    fn page_contract_normalizes_urls_and_rejects_decode_failures() {
+        let pages = parse_pages(r#"{"data":{"pages":[{"url":"//cdn.example/1.jpg?token=a%2Fb"},{"url":"/2.jpg"}]}}"#).unwrap();
+        assert_eq!(pages[0].url, "https://cdn.example/1.jpg?token=a%2Fb");
+        assert_eq!(pages[1].url, "https://mangafire.to/2.jpg");
+        assert_eq!(pages[1].index, 1);
+        for response in [r#"{"data":{"pages":[]}}"#, r#"{"data":{"pages":[{"url":""}]}}"#,
+            r#"{"data":{"pages":[{"url":"javascript:alert(1)"}]}}"#,
+            r#"{"data":{"pages":[{"url":"https://user:pass@cdn.example/a"}]}}"#,
+            r#"{"data":{"pages":"encrypted-or-changed"}}"#]
+        {
+            assert!(parse_pages(response).is_err());
+        }
+    }
+
+    #[test]
+    fn chapter_batches_must_be_complete_and_ids_cannot_inject_script() {
+        assert!(parse_batched_chapter_items("[]").is_err());
+        assert!(parse_batched_chapter_items(r#"[{"items":[],"error":"session expired"}]"#).is_err());
+        assert!(parse_batched_chapter_items(r#"[{"items":[],"status":429}]"#).is_err());
+        assert!(parse_batched_chapter_items(&format!("[{}]", page_json(&[("1", 1.0)], Some(2)))).is_err());
+        for id in ["", "../account", "x';fetch('/account');//", "https://elsewhere"] {
+            assert!(validate_api_id(id).is_err());
+        }
+        assert!(validate_api_id("title-123_abc").is_ok());
+    }
 
     /// A JSON chapter-list page in the shape the batched RPC returns.
     fn page_json(items: &[(&str, f32)], last_page: Option<u32>) -> String {
@@ -1031,8 +1176,39 @@ mod tests {
             page_json(&[("3", 3.0)], Some(2))
         );
         let items = parse_batched_chapter_items(&json).unwrap();
-        let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![1, 2, 3]);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "3"]);
+    }
+
+    #[test]
+    fn chapter_items_accept_string_and_numeric_ids() {
+        let raw = r#"{
+            "data": [
+                {"id": "4n0zqp7", "number": 42, "name": "Live String", "language": "en"},
+                {"id": 101, "number": 41, "name": null, "language": "en"}
+            ],
+            "meta": {"lastPage": 1}
+        }"#;
+        let parsed: MfChaptersResponse = parse_api_response(raw).unwrap();
+        let chapters = build_chapters("ro8ro|one-piece", parsed.items);
+        assert_eq!(chapters.len(), 2);
+        assert_eq!(chapters[0].id, "4n0zqp7");
+        assert_eq!(chapters[0].title, "Live String");
+        assert_eq!(chapters[1].id, "101");
+        assert_eq!(chapters[1].title, "Chapter 41");
+    }
+
+    #[test]
+    fn poster_falls_back_from_large_to_medium_to_small() {
+        let poster = MfPoster {
+            large: None,
+            medium: None,
+            small: Some("/thumb/small.jpg".into()),
+        };
+        assert_eq!(
+            best_poster_url(Some(poster)).unwrap().as_deref(),
+            Some("https://mangafire.to/thumb/small.jpg")
+        );
     }
 
     #[test]
@@ -1046,7 +1222,7 @@ mod tests {
         // The JS template is a plain string built from hid + BATCHED_MAX_PAGES;
         // assert both show up (guards against template regressions).
         let src = std::fs::read_to_string("src/sources/mangafire.rs").unwrap();
-        assert!(src.contains("/api/titles/{hid}/chapters"));
+        assert!(src.contains("/api/v2/titles/{hid}/chapters"));
         assert!(src.contains("page <= lastPage && page <= {max_pages}"));
         assert!(src.contains("BATCHED_MAX_PAGES"));
     }
@@ -1119,8 +1295,8 @@ mod tests {
         .await
         .unwrap();
 
-        let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![1, 2, 3]);
+        let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, vec!["1", "2", "3"]);
     }
 
     #[tokio::test]
@@ -1167,8 +1343,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_all_chapter_items_later_page_error_keeps_earlier_pages() {
-        let items = fetch_all_chapter_items(|page| {
+    async fn fetch_all_chapter_items_later_page_error_is_not_cached_as_success() {
+        let result = fetch_all_chapter_items(|page| {
             Box::pin(async move {
                 match page {
                     1 => Ok(page_body(1, Some(3))),
@@ -1177,11 +1353,8 @@ mod tests {
                 }
             })
         })
-        .await
-        .unwrap();
-
-        let ids: Vec<u64> = items.iter().map(|i| i.id).collect();
-        assert_eq!(ids, vec![1, 2]);
+        .await;
+        assert!(result.is_err());
     }
 
     #[tokio::test]

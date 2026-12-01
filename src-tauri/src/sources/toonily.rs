@@ -11,8 +11,10 @@
 
 use scraper::{Html, Selector};
 use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::cloudflare::client::CfClient;
 use crate::error::{Result, ShioriError};
 use crate::sources::{
     Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
@@ -22,7 +24,7 @@ use crate::sources::{
 
 const BASE_URL: &str = "https://toonily.com";
 /// The Madara post-type slug used in URLs and search queries.
-const TOON_PATH: &str = "webtoon";
+const TOON_PATH: &str = "serie";
 
 /// Rotate browser-like User-Agents to avoid simple fingerprint blocks.
 const USER_AGENTS: &[&str] = &[
@@ -48,13 +50,14 @@ const SEL_MANGA_DATA_ID: &str =
     "div#manga-chapters-holder[data-id], div.manga-chapters-holder[data-id]";
 
 /// Reader page images
-const SEL_PAGE_IMG: &str = "div.page-break img, .reading-content img, .text-left img";
+const SEL_PAGE_IMG: &str = "div.page-break img, .reading-content img, img.wp-manga-chapter-img";
 
 // ─── Shared Engine ─────────────────────────────────────────────────────────────
 
 /// Core scraping engine shared between the SFW and NSFW source instances.
 struct ToonilyEngine {
     client: reqwest::Client,
+    cf_client: OnceLock<Arc<CfClient>>,
     /// Category slug used to filter browse/search results.
     /// - `"manhwa"` for the SFW source
     /// - `"manhwa18"` for the NSFW source
@@ -67,12 +70,24 @@ impl ToonilyEngine {
             .user_agent(USER_AGENTS[0])
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::limited(8))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 8 {
+                    return attempt.error("Too many Toonily redirects");
+                }
+                if let Err(error) = Self::validate_origin(attempt.url().as_str()) {
+                    return attempt.error(error.to_string());
+                }
+                attempt.follow()
+            }))
             .cookie_store(true)
             .build()
             .map_err(|e| ShioriError::Other(format!("Failed to build Toonily client: {}", e)))?;
 
-        Ok(Self { client, category })
+        Ok(Self {
+            client,
+            category,
+            cf_client: OnceLock::new(),
+        })
     }
 
     // ── HTTP helpers ──────────────────────────────────────────────────────────
@@ -102,26 +117,89 @@ impl ToonilyEngine {
     }
 
     async fn fetch(&self, url: &str) -> Result<String> {
-        let headers = Self::browser_headers(Some(BASE_URL));
-        let resp = self
-            .client
-            .get(url)
-            .headers(headers)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Toonily fetch failed for {}: {}", url, e)))?;
-
-        if !resp.status().is_success() {
+        let (status, html) = self.request(reqwest::Method::GET, url, None).await?;
+        if let Some(err) = crate::sources::challenge::detect_challenge(status, &html) {
+            return Err(err.into());
+        }
+        if !status.is_success() {
             return Err(ShioriError::Other(format!(
-                "Toonily returned HTTP {} for {}",
-                resp.status(),
-                url
+                "Toonily returned HTTP {status}"
             )));
         }
+        Ok(html)
+    }
 
-        resp.text()
+    fn validate_origin(url: &str) -> Result<()> {
+        crate::validate_fetch_url(url)?;
+        let parsed = url::Url::parse(url)
+            .map_err(|e| ShioriError::Other(format!("Invalid Toonily URL: {e}")))?;
+        if parsed.origin().ascii_serialization() != BASE_URL
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(ShioriError::Other("Blocked non-Toonily source URL".into()));
+        }
+        Ok(())
+    }
+
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<String>,
+    ) -> Result<(reqwest::StatusCode, String)> {
+        const MAX_HTML_BYTES: usize = 8 * 1024 * 1024;
+        Self::validate_origin(url)?;
+        let accept = if method == reqwest::Method::POST {
+            "text/html, application/json, */*;q=0.8"
+        } else {
+            "text/html,application/xhtml+xml"
+        };
+        if let Some(cf) = self.cf_client.get() {
+            Self::validate_origin(cf.base_url())?;
+            let response = cf
+                .request_bounded(method, url, Some(accept), body, MAX_HTML_BYTES)
+                .await?;
+            Self::validate_origin(&response.final_url)?;
+            return Ok((
+                response.status,
+                String::from_utf8_lossy(&response.body).into_owned(),
+            ));
+        }
+        let mut request = self
+            .client
+            .request(method.clone(), url)
+            .headers(Self::browser_headers(Some(BASE_URL)))
+            .header(reqwest::header::ACCEPT, accept);
+        if method == reqwest::Method::POST {
+            request = request.header("X-Requested-With", "XMLHttpRequest").header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded; charset=UTF-8",
+            );
+        }
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        let mut response = request
+            .send()
             .await
-            .map_err(|e| ShioriError::Other(format!("Toonily read body failed: {}", e)))
+            .map_err(|e| ShioriError::Other(format!("Toonily fetch failed: {e}")))?;
+        Self::validate_origin(response.url().as_str())?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ShioriError::Other(e.to_string()))?
+        {
+            if chunk.len() > MAX_HTML_BYTES - bytes.len() {
+                return Err(ShioriError::Other(
+                    "Toonily HTML exceeds 8 MiB limit".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     // ── URL helpers ───────────────────────────────────────────────────────────
@@ -139,7 +217,10 @@ impl ToonilyEngine {
     }
 
     fn slug_from_url(url: &str) -> String {
-        url.trim_end_matches('/')
+        url.split(['?', '#'])
+            .next()
+            .unwrap_or(url)
+            .trim_end_matches('/')
             .split('/')
             .filter(|s| !s.is_empty())
             .last()
@@ -250,13 +331,7 @@ impl ToonilyEngine {
     async fn search(&self, query: &str, page: u32, source_id: &str) -> Result<Vec<SearchResult>> {
         // Intercept direct URLs
         if query.starts_with("http") && query.contains("toonily.com") {
-            let html = match self.fetch(query).await {
-                Ok(h) => h,
-                Err(e) => {
-                    eprintln!("Toonily direct URL fetch error: {}", e);
-                    return Ok(vec![]);
-                }
-            };
+            let html = self.fetch(query).await?;
 
             let doc = Html::parse_document(&html);
             let title_sel = Selector::parse(".post-title h1, .post-title h3").unwrap();
@@ -298,7 +373,7 @@ impl ToonilyEngine {
         };
 
         let url = format!(
-            "{}/search/{}?s={}",
+            "{}/{}?s={}&post_type=wp-manga",
             BASE_URL,
             page_segment,
             urlencoding::encode(query)
@@ -307,12 +382,15 @@ impl ToonilyEngine {
         let html = match self.fetch(&url).await {
             Ok(h) => h,
             Err(e) => {
+                if matches!(e, ShioriError::Source(_)) {
+                    return Err(e);
+                }
                 // If search API is broken (500), fallback to guessing the webtoon URL
                 let slug = query
                     .to_lowercase()
                     .replace(' ', "-")
                     .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "");
-                let fallback_url = format!("{}/webtoon/{}", BASE_URL, slug);
+                let fallback_url = format!("{}/{}/{}", BASE_URL, TOON_PATH, slug);
                 match self.fetch(&fallback_url).await {
                     Ok(fallback_html) => {
                         // The user found an exact match via slug! Return it immediately
@@ -347,8 +425,7 @@ impl ToonilyEngine {
                         }]);
                     }
                     Err(_) => {
-                        eprintln!("Toonily search error: {}", e);
-                        return Ok(vec![]);
+                        return Err(e);
                     }
                 }
             }
@@ -389,7 +466,7 @@ impl ToonilyEngine {
             String::new()
         };
 
-        let mut url = format!("{}/{}?{}", BASE_URL, page_segment, order_param);
+        let mut url = format!("{}/webtoons/{}?{}", BASE_URL, page_segment, order_param);
 
         let mut filter_index = 0;
 
@@ -428,7 +505,10 @@ impl ToonilyEngine {
         let html = match self.fetch(&url).await {
             Ok(h) => h,
             Err(e) => {
-                let fallback = format!("{}/{}?{}", BASE_URL, page_segment, order_param);
+                if matches!(e, ShioriError::Source(_)) {
+                    return Err(e);
+                }
+                let fallback = format!("{}/webtoons/{}?{}", BASE_URL, page_segment, order_param);
                 match self.fetch(&fallback).await {
                     Ok(fb) => fb,
                     Err(fb_err) => {
@@ -455,12 +535,28 @@ impl ToonilyEngine {
         let html = self.fetch(&manga_url).await?;
 
         // Try the modern AJAX endpoint that Madara uses to lazy-load chapters
-        let chapter_html = self
-            .try_ajax_chapters(&html, &manga_url)
-            .await?
-            .unwrap_or(html.clone());
+        let has_chapters = Html::parse_document(&html)
+            .select(&Selector::parse("li.wp-manga-chapter a[href]").unwrap())
+            .next()
+            .is_some();
+        let chapter_html = if has_chapters {
+            html.clone()
+        } else {
+            self.try_ajax_chapters(&html, &manga_url)
+                .await?
+                .unwrap_or(html.clone())
+        };
 
-        let doc = Html::parse_document(&chapter_html);
+        Self::parse_chapters(&chapter_html, &manga_url, content_id, source_id)
+    }
+
+    fn parse_chapters(
+        chapter_html: &str,
+        manga_url: &str,
+        content_id: &str,
+        source_id: &str,
+    ) -> Result<Vec<Chapter>> {
+        let doc = Html::parse_document(chapter_html);
         let ch_sel = Selector::parse(SEL_CHAPTER_LI)
             .map_err(|e| ShioriError::Other(format!("Selector error: {:?}", e)))?;
         let link_sel = Selector::parse(SEL_CHAPTER_LINK)
@@ -476,7 +572,10 @@ impl ToonilyEngine {
             };
 
             let href = match link.value().attr("href") {
-                Some(h) => Self::absolute_url(h),
+                Some(h) => url::Url::parse(&manga_url)
+                    .and_then(|base| base.join(h.trim()))
+                    .map(|url| url.to_string())
+                    .map_err(|e| ShioriError::Other(format!("Invalid chapter URL: {e}")))?,
                 None => continue,
             };
 
@@ -505,13 +604,14 @@ impl ToonilyEngine {
             });
         }
 
-        // Reverse to chronological order if newest-first
-        if chapters.len() > 1 {
-            let first = chapters.first().map(|c| c.number).unwrap_or(0.0);
-            let last = chapters.last().map(|c| c.number).unwrap_or(0.0);
-            if first > last {
-                chapters.reverse();
-            }
+        chapters.sort_by(|a, b| a.number.total_cmp(&b.number));
+        let mut seen = std::collections::HashSet::new();
+        chapters.retain(|chapter| seen.insert(chapter.id.clone()));
+        if chapters.is_empty() {
+            return Err(ShioriError::Other(
+                "Toonily returned no chapters (including AJAX); verify the session or retry later."
+                    .into(),
+            ));
         }
 
         Ok(chapters)
@@ -533,55 +633,58 @@ impl ToonilyEngine {
         }; // `doc` is dropped here
 
         // 1. Try the per-manga /ajax/chapters/ endpoint (newer Madara)
-        let ajax_url = format!("{}/ajax/chapters/", manga_url.trim_end_matches('/'));
-        let ajax_resp = self
-            .client
-            .post(&ajax_url)
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header(reqwest::header::REFERER, manga_url)
-            .header(
-                reqwest::header::ACCEPT,
-                "application/json, text/javascript, */*; q=0.01",
+        let mut ajax_url =
+            url::Url::parse(manga_url).map_err(|e| ShioriError::Other(e.to_string()))?;
+        ajax_url.set_query(None);
+        ajax_url.set_fragment(None);
+        ajax_url.set_path(&format!(
+            "{}/ajax/chapters/",
+            ajax_url.path().trim_end_matches('/')
+        ));
+        let (status, html) = self
+            .request(
+                reqwest::Method::POST,
+                ajax_url.as_str(),
+                Some(String::new()),
             )
-            .send()
-            .await;
-
-        if let Ok(r) = ajax_resp {
-            if r.status().is_success() {
-                if let Ok(html) = r.text().await {
-                    if html.contains("wp-manga-chapter") {
-                        return Ok(Some(html));
-                    }
-                }
-            }
+            .await?;
+        if let Some(html) = Self::ajax_html(status, html)? {
+            return Ok(Some(html));
         }
 
         // 2. Try the global admin-ajax.php endpoint (older Madara)
         if let Some(ref mid) = manga_id {
             let admin_ajax = format!("{}/wp-admin/admin-ajax.php", BASE_URL);
-            let form = [("action", "manga_get_chapters"), ("manga", mid.as_str())];
-
-            let r = self
-                .client
-                .post(&admin_ajax)
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header(reqwest::header::REFERER, manga_url)
-                .form(&form)
-                .send()
-                .await;
-
-            if let Ok(resp) = r {
-                if resp.status().is_success() {
-                    if let Ok(html) = resp.text().await {
-                        if html.contains("wp-manga-chapter") {
-                            return Ok(Some(html));
-                        }
-                    }
-                }
-            }
+            let form = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("action", "manga_get_chapters")
+                .append_pair("manga", mid)
+                .finish();
+            let (status, html) = self
+                .request(reqwest::Method::POST, &admin_ajax, Some(form))
+                .await?;
+            return Self::ajax_html(status, html);
         }
 
         Ok(None)
+    }
+
+    fn ajax_html(status: reqwest::StatusCode, html: String) -> Result<Option<String>> {
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if let Some(err) = crate::sources::challenge::detect_challenge(status, &html) {
+            return Err(err.into());
+        }
+        if !status.is_success() {
+            return Err(ShioriError::Other(format!(
+                "Toonily chapter AJAX HTTP {status}"
+            )));
+        }
+        let has_chapters = Html::parse_document(&html)
+            .select(&Selector::parse("li.wp-manga-chapter a[href]").unwrap())
+            .next()
+            .is_some();
+        Ok(has_chapters.then_some(html))
     }
 
     /// Fetch all reader images for a chapter.  `chapter_id` is a full URL.
@@ -599,7 +702,13 @@ impl ToonilyEngine {
 
         let html = self.fetch(&chapter_url).await?;
 
-        let doc = Html::parse_document(&html);
+        Self::parse_pages(&html, &chapter_url)
+    }
+}
+
+impl ToonilyEngine {
+    fn parse_pages(html: &str, chapter_url: &str) -> Result<Vec<Page>> {
+        let doc = Html::parse_document(html);
         let img_sel = Selector::parse(SEL_PAGE_IMG)
             .map_err(|e| ShioriError::Other(format!("Selector error: {:?}", e)))?;
 
@@ -607,22 +716,32 @@ impl ToonilyEngine {
         let mut seen = std::collections::HashSet::new();
 
         for img in doc.select(&img_sel) {
-            let url_str = img
+            if img
                 .value()
-                .attr("data-src")
-                .or_else(|| img.value().attr("src"))
-                .or_else(|| img.value().attr("data-lazy-src"))
-                .filter(|s| !s.contains("data:image") && !s.is_empty())
-                .map(|s| s.trim().to_string());
+                .classes()
+                .any(|class| matches!(class, "avatar" | "advertisement"))
+            {
+                continue;
+            }
+            let url_str = ["data-src", "data-lazy-src", "data-srcset", "srcset", "src"]
+                .iter()
+                .filter_map(|attr| img.value().attr(attr))
+                .map(|s| {
+                    s.split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .trim_end_matches(',')
+                })
+                .find(|s| !s.is_empty() && !s.starts_with("data:"));
 
-            if let Some(mut u) = url_str {
-                // Strip WordPress thumbnail dimensions like "-175x238" from the end of the filename
-                lazy_static::lazy_static! {
-                    static ref RE_WP_THUMB: regex::Regex = regex::Regex::new(r"-\d+x\d+(\.(?:jpg|jpeg|png|webp|gif)(?:\?|$))").unwrap();
+            if let Some(u) = url_str {
+                let abs = url::Url::parse(&chapter_url)
+                    .and_then(|base| base.join(&u))
+                    .map_err(|e| ShioriError::Other(format!("Invalid page URL: {e}")))?;
+                if !matches!(abs.scheme(), "http" | "https") {
+                    continue;
                 }
-                u = RE_WP_THUMB.replace(&u, "${1}").to_string();
-
-                let abs = Self::absolute_url(&u);
+                let abs = abs.to_string();
                 if seen.insert(abs.clone()) {
                     pages.push(abs);
                 }
@@ -654,6 +773,10 @@ pub struct ToonilySource {
 }
 
 impl ToonilySource {
+    pub fn set_cf_client(&self, cf: Arc<CfClient>) {
+        let _ = self.engine.cf_client.set(cf);
+    }
+
     pub fn new() -> Result<Self> {
         Ok(Self {
             engine: ToonilyEngine::new("manhwa")?,
@@ -715,5 +838,103 @@ impl Source for ToonilySource {
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
         self.engine.get_pages(chapter_id).await
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    #[test]
+    fn injected_session_client_is_retained_without_weakening_origin_guard() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = crate::cloudflare::session::SessionStore::new(directory.path()).unwrap();
+        let cf = Arc::new(CfClient::new(BASE_URL, store).unwrap());
+        let source = ToonilySource::new().unwrap();
+        assert!(source.engine.cf_client.get().is_none());
+        source.set_cf_client(Arc::clone(&cf));
+        assert!(Arc::ptr_eq(source.engine.cf_client.get().unwrap(), &cf));
+        assert!(ToonilyEngine::validate_origin("https://toonily.com/serie/example/").is_ok());
+        for url in [
+            "http://toonily.com/",
+            "https://toonily.com.evil.example/",
+            "https://127.0.0.1/",
+            "https://toonily.com:8443/",
+            "https://user@toonily.com/",
+        ] {
+            assert!(ToonilyEngine::validate_origin(url).is_err(), "{url}");
+        }
+    }
+
+    #[test]
+    fn recorded_listing_and_detail_keep_current_series_ids() {
+        let engine = ToonilyEngine::new("manhwa").unwrap();
+        let cards = engine.parse_cards(include_str!("toonily/fixtures/listing.html"), "toonily");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, "the-beginning-after-the-end-54f5cb7c");
+        assert!(cards[0].extra["url"].contains("/serie/"));
+        let base = &cards[0].extra["url"];
+        let detail = include_str!("toonily/fixtures/detail.html");
+        let chapters =
+            ToonilyEngine::parse_chapters(detail, base, &cards[0].id, "toonily").unwrap();
+        assert_eq!(
+            chapters.iter().map(|ch| ch.number).collect::<Vec<_>>(),
+            vec![258.0, 259.0]
+        );
+        assert_eq!(chapters[0].uploaded_at.as_deref(), Some("Oct 23, 26"));
+        let relative = detail.replace(&format!("{base}chapter-258/"), "chapter-258/");
+        assert_eq!(
+            ToonilyEngine::parse_chapters(&relative, base, "id", "toonily").unwrap()[0].id,
+            chapters[0].id
+        );
+        assert_eq!(
+            ToonilyEngine::slug_from_url(&format!("{base}?x=1#top")),
+            cards[0].id
+        );
+        assert!(ToonilyEngine::parse_chapters("", base, "id", "toonily").is_err());
+    }
+
+    #[test]
+    fn reader_relative_lazy_srcset_preserves_filenames_and_excludes_unrelated_images() {
+        let pages = ToonilyEngine::parse_pages(
+            include_str!("toonily/fixtures/reader-edge-cases.html"),
+            "https://toonily.com/serie/example/chapter-1/",
+        )
+        .unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            pages[0].url,
+            "https://toonily.com/serie/example/images/001-175x238.jpg"
+        );
+        assert_eq!(pages[1].url, "https://cdn.example.org/002.jpg");
+        assert_eq!(pages[1].index, 1);
+    }
+
+    #[test]
+    fn ajax_empty_and_recorded_block_are_not_chapter_lists() {
+        assert!(
+            ToonilyEngine::ajax_html(reqwest::StatusCode::OK, "0".into())
+                .unwrap()
+                .is_none()
+        );
+        let body = include_str!("toonily/fixtures/challenge.html");
+        assert!(ToonilyEngine::ajax_html(reqwest::StatusCode::FORBIDDEN, body.into()).is_err());
+        assert!(ToonilyEngine::ajax_html(reqwest::StatusCode::OK, body.into()).is_err());
+        assert!(
+            ToonilyEngine::ajax_html(reqwest::StatusCode::NOT_FOUND, "not found".into())
+                .unwrap()
+                .is_none()
+        );
+        assert!(ToonilyEngine::ajax_html(
+            reqwest::StatusCode::OK,
+            include_str!("toonily/fixtures/detail.html").into()
+        )
+        .unwrap()
+        .is_some());
+        let form = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("action", "manga_get_chapters")
+            .append_pair("manga", "12&34")
+            .finish();
+        assert_eq!(form, "action=manga_get_chapters&manga=12%2634");
     }
 }

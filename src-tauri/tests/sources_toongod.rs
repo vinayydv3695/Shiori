@@ -214,8 +214,8 @@ async fn get_pages_parses_page_images() {
     assert_eq!(pages.len(), 3);
     assert!(pages[0].url.ends_with("/uploads/page-1.jpg"), "got {}", pages[0].url);
     assert!(pages[1].url.ends_with("/uploads/page-2.jpg"), "got {}", pages[1].url);
-    // WP thumbnail suffix stripped: page-3-200x300.jpg → page-3.jpg
-    assert!(pages[2].url.ends_with("/uploads/page-3.jpg"), "got {}", pages[2].url);
+    // Preserve the published URL; guessing a different filename can produce 404s.
+    assert!(pages[2].url.ends_with("/uploads/page-3-200x300.jpg"), "got {}", pages[2].url);
     for (i, p) in pages.iter().enumerate() {
         assert_eq!(p.index as usize, i, "pages re-indexed sequentially");
     }

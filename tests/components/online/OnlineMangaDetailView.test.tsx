@@ -71,4 +71,25 @@ describe('OnlineMangaDetailView - Action Gating', () => {
     fireEvent.click(enabledButton);
     expect(defaultProps.onSaveToLibrary).toHaveBeenCalledTimes(1);
   });
+
+  it('surfaces Verify in Browser and Retry actions when chapters fail behind Cloudflare', () => {
+    const onRetry = vi.fn();
+    const onVerify = vi.fn();
+    render(
+      <TooltipProvider delayDuration={0}>
+        <OnlineMangaDetailView
+          {...defaultProps}
+          chaptersError="ManhwaRead browse requires verification."
+          onRetryChapters={onRetry}
+          onVerifyCf={onVerify}
+        />
+      </TooltipProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /verify in browser/i }));
+    expect(onVerify).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });

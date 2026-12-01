@@ -188,6 +188,14 @@ impl MangaMetadataService {
 
     /// Search for manga by title
     pub async fn search_manga(&self, title: &str, include_nsfw: bool) -> Result<Vec<MangaMetadata>> {
+        self.search_formats(title, include_nsfw, false).await
+    }
+
+    pub async fn search_books(&self, title: &str) -> Result<Vec<MangaMetadata>> {
+        self.search_formats(title, false, true).await
+    }
+
+    async fn search_formats(&self, title: &str, include_nsfw: bool, novels: bool) -> Result<Vec<MangaMetadata>> {
         log::info!("[MangaMetadataService] Searching for: '{}', nsfw: {}", title, include_nsfw);
 
         let query = r#"
@@ -237,7 +245,7 @@ impl MangaMetadataService {
         }
 
         let payload = GraphQLQuery {
-            query: query.to_string(),
+            query: if novels { query.replace("[MANGA, ONE_SHOT]", "[NOVEL]") } else { query.to_string() },
             variables,
         };
 

@@ -1,8 +1,9 @@
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
 
 use scraper::{Html, Selector};
 
+use crate::cloudflare::session::SessionStore;
 use crate::error::{Result, ShioriError};
 use crate::sources::{
     Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
@@ -37,19 +38,37 @@ const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 const MAX_LIMIT: u32 = 75;
 
 pub struct LibgenSource {
-    client: reqwest::Client,
+    session_store: OnceLock<Arc<SessionStore>>,
 }
 
 impl LibgenSource {
     pub fn new() -> Result<Self> {
-        let client = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(30))
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|e| ShioriError::Other(format!("Failed to create Libgen client: {}", e)))?;
+        Ok(Self {
+            session_store: OnceLock::new(),
+        })
+    }
 
-        Ok(Self { client })
+    pub fn set_session_store(&self, store: Arc<SessionStore>) {
+        let _ = self.session_store.set(store);
+    }
+
+    fn request_headers(
+        &self,
+        url: &reqwest::Url,
+        fallback_cookie: Option<&str>,
+    ) -> (String, Option<String>) {
+        if url.scheme() != "https" || url.host_str() != Some("libgen.li") {
+            return (USER_AGENT.to_owned(), None);
+        }
+        if let Some(session) = self
+            .session_store
+            .get()
+            .and_then(|store| store.get("libgen.li"))
+            .filter(|session| session.host == "libgen.li" && session.has_valid_clearance())
+        {
+            return (session.user_agent.clone(), Some(session.cookie_header()));
+        }
+        (USER_AGENT.to_owned(), fallback_cookie.map(str::to_owned))
     }
 
     fn parse_size_to_bytes(size: &str) -> Option<i64> {
@@ -75,13 +94,215 @@ impl LibgenSource {
     }
 
     fn normalize_href(href: &str) -> String {
-        if href.starts_with("http://") || href.starts_with("https://") {
-            href.to_string()
-        } else if href.starts_with("/") {
-            format!("{}{}", LIBGEN_BASE_URL, href)
-        } else {
-            format!("{}/{}", LIBGEN_BASE_URL, href)
+        reqwest::Url::parse(LIBGEN_BASE_URL)
+            .and_then(|base| base.join(href.trim()))
+            .map(|url| url.to_string())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn validate_md5(md5: &str) -> Result<()> {
+        if md5.len() != 32 || !md5.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(ShioriError::Validation("Invalid LibGen MD5".into()));
         }
+        Ok(())
+    }
+
+    fn trusted_download_url(url: &reqwest::Url) -> bool {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && matches!(url.port_or_known_default(), Some(80 | 443))
+            && url.host_str().is_some_and(|host| {
+                matches!(
+                    host,
+                    "libgen.li"
+                        | "libgen.is"
+                        | "libgen.rs"
+                        | "libgen.la"
+                        | "libgen.bz"
+                        | "libgen.gl"
+                        | "libgen.gs"
+                        | "libgen.vg"
+                        | "library.lol"
+                        | "download.library.lol"
+                        | "cdn1.booksdl.org"
+                        | "62.182.86.140"
+                        | "62.182.86.141"
+                )
+            })
+            && crate::is_safe_url(url.as_str())
+    }
+
+    fn download_links(base: &str, html: &str) -> Result<Vec<String>> {
+        let base = reqwest::Url::parse(base)
+            .map_err(|e| ShioriError::Other(format!("Invalid LibGen response URL: {e}")))?;
+        let doc = Html::parse_document(html);
+        let selector = Selector::parse("a[href]").unwrap();
+        let mut links = Vec::new();
+        for anchor in doc.select(&selector) {
+            let href = anchor.value().attr("href").unwrap_or_default();
+            let Ok(url) = base.join(href.trim()) else {
+                continue;
+            };
+            let path = url.path().to_ascii_lowercase();
+            let label = anchor
+                .text()
+                .collect::<String>()
+                .trim()
+                .to_ascii_lowercase();
+            if Self::trusted_download_url(&url)
+                && (path.ends_with("/get.php")
+                    || path.starts_with("/main/")
+                    || path.starts_with("/fiction/")
+                    || path.starts_with("/file/")
+                    || path.starts_with("/download/")
+                    || path.ends_with(".epub")
+                    || path.ends_with(".pdf")
+                    || label == "get"
+                    || label == "download")
+                && !links.contains(&url.to_string())
+            {
+                links.push(url.to_string());
+            }
+        }
+        if links.is_empty() {
+            return Err(ShioriError::Other(
+                "LibGen returned no trusted download candidates; verification may be required"
+                    .into(),
+            ));
+        }
+        Ok(links)
+    }
+
+    async fn fetch(
+        &self,
+        url: &str,
+        referer: &str,
+        cookie: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let mut parsed = reqwest::Url::parse(url)
+            .map_err(|e| ShioriError::Validation(format!("Invalid LibGen URL: {e}")))?;
+        let mut referer = referer.to_owned();
+        for _ in 0..10 {
+            if !Self::trusted_download_url(&parsed) {
+                return Err(ShioriError::Validation(
+                    "Untrusted LibGen download URL".into(),
+                ));
+            }
+            let (user_agent, cookie) = self.request_headers(&parsed, cookie);
+            // Rebuild headers on each pinned hop so the verified UA/cookie stay on their host.
+            let response = crate::guarded_request_with(
+                reqwest::Method::GET,
+                parsed.as_str(),
+                false,
+                |request| {
+                    let request = request
+                        .header(reqwest::header::USER_AGENT, user_agent)
+                        .header(reqwest::header::REFERER, &referer);
+                    if let Some(cookie) = cookie {
+                        request.header(reqwest::header::COOKIE, cookie)
+                    } else {
+                        request
+                    }
+                },
+            )
+            .await?;
+            if response.status().is_redirection() {
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        ShioriError::Other("LibGen redirect has no valid Location".into())
+                    })?;
+                let next = parsed
+                    .join(location)
+                    .map_err(|e| ShioriError::Other(format!("Invalid LibGen redirect: {e}")))?;
+                referer = parsed.to_string();
+                parsed = next;
+                continue;
+            }
+            return Self::check_status(response);
+        }
+        Err(ShioriError::Other("Too many LibGen redirects".into()))
+    }
+
+    fn check_status(response: reqwest::Response) -> Result<reqwest::Response> {
+        if !response.status().is_success() {
+            return Err(ShioriError::Other(format!(
+                "LibGen request failed (HTTP {}); verification may be required",
+                response.status()
+            )));
+        }
+        Ok(response)
+    }
+
+    async fn read_metadata(mut response: reqwest::Response) -> Result<String> {
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ShioriError::Other(format!("LibGen metadata read failed: {e}")))?
+        {
+            if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err(ShioriError::Other("LibGen metadata exceeds 2 MiB".into()));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    pub(crate) async fn resolve_download(
+        &self,
+        md5: &str,
+        cookie: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        Self::validate_md5(md5)?;
+        let detail = format!("{LIBGEN_BASE_URL}/ads.php?md5={md5}");
+        let mut pending = std::collections::VecDeque::from(vec![
+            (detail, LIBGEN_BASE_URL.to_string(), 0),
+            (
+                format!("https://library.lol/main/{md5}"),
+                LIBGEN_BASE_URL.to_string(),
+                0,
+            ),
+        ]);
+        let mut seen = std::collections::HashSet::new();
+        let mut last_error = "No usable LibGen download candidate".to_string();
+        while let Some((url, referer, depth)) = pending.pop_front() {
+            if !seen.insert(url.clone()) {
+                continue;
+            }
+            if seen.len() > 12 {
+                break;
+            }
+            let response = match self.fetch(&url, &referer, cookie).await {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = error.to_string();
+                    continue;
+                }
+            };
+            let is_html = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| {
+                    value.contains("text/html") || value.contains("application/xhtml")
+                });
+            if !is_html {
+                return Ok(response);
+            }
+            let base = response.url().to_string();
+            let html = Self::read_metadata(response).await?;
+            match Self::download_links(&base, &html) {
+                Ok(links) if depth < 3 => pending.extend(links.into_iter().map(|link| (link, base.clone(), depth + 1))),
+                _ => last_error = "LibGen returned HTML instead of a book; complete source verification and retry".into(),
+            }
+        }
+        Err(ShioriError::Other(format!(
+            "LibGen download resolution failed: {last_error}"
+        )))
     }
 
     fn extract_mirror_links(cell_html: &Html, link_selector: &Selector) -> Vec<String> {
@@ -263,17 +484,7 @@ impl LibgenSource {
             safe_page
         );
 
-        let html = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Libgen search request failed: {}", e)))?
-            .text()
-            .await
-            .map_err(|e| {
-                ShioriError::Other(format!("Libgen search response read failed: {}", e))
-            })?;
+        let html = Self::read_metadata(self.fetch(&url, LIBGEN_BASE_URL, None).await?).await?;
 
         let doc = Html::parse_document(&html);
         let row_selector = Selector::parse("#tablelibgen tbody tr").map_err(|e| {
@@ -347,18 +558,11 @@ impl Source for LibgenSource {
     }
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
+        Self::validate_md5(chapter_id)?;
         let detail_url = format!("{}/ads.php?md5={}", LIBGEN_BASE_URL, chapter_id);
-        let html = self
-            .client
-            .get(&detail_url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Libgen detail request failed: {}", e)))?
-            .text()
-            .await
-            .map_err(|e| {
-                ShioriError::Other(format!("Libgen detail response read failed: {}", e))
-            })?;
+        let response = self.fetch(&detail_url, LIBGEN_BASE_URL, None).await?;
+        let base = response.url().to_string();
+        let html = Self::read_metadata(response).await?;
 
         let doc = Html::parse_document(&html);
         let link_selector = Selector::parse("a[href]").map_err(|e| {
@@ -366,6 +570,9 @@ impl Source for LibgenSource {
         })?;
 
         let mut links: HashMap<String, String> = HashMap::new();
+        for url in Self::download_links(&base, &html)? {
+            links.insert(url, "direct".into());
+        }
         for a in doc.select(&link_selector) {
             if let Some(href) = a.value().attr("href") {
                 let normalized = Self::normalize_href(href);
@@ -379,12 +586,6 @@ impl Source for LibgenSource {
                 if lower.contains(".torrent") || lower.contains("/torrent") {
                     links.insert(normalized, "torrent".to_string());
                     continue;
-                }
-
-                if (lower.starts_with("http://") || lower.starts_with("https://"))
-                    && lower.contains("get.php")
-                {
-                    links.insert(normalized, "direct".to_string());
                 }
             }
         }
@@ -448,6 +649,10 @@ impl Source for LibgenSource {
         Ok(pages)
     }
 }
+
+#[cfg(test)]
+#[path = "libgen_download_tests.rs"]
+mod download_tests;
 
 #[cfg(test)]
 mod tests {

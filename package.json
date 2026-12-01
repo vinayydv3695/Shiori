@@ -1,7 +1,7 @@
 {
   "name": "shiori",
   "private": true,
-  "version": "1.0.38",
+  "version": "1.0.39",
   "type": "module",
   "license": "GPL-3.0",
   "scripts": {
@@ -11,6 +11,8 @@
     "build": "tsc -b && vite build && tauri build",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:source-bridges": "node src-tauri/src/sources/fixtures/mangafire/bridge.check.mjs",
+    "test:cf-verification": "node src-tauri/scripts/cf_verification.check.mjs && node src-tauri/plugins/tauri-plugin-android-saf/android/src/test/cloudflare-readiness.check.cjs",
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "preview": "vite preview",

@@ -136,13 +136,52 @@ pub(crate) fn parse_rpc_html_envelope(source_name: &str, response: &str) -> Resu
     Ok(response.html)
 }
 
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn fetch_html(
+    rpc: &Arc<BrowserRpc>,
+    source_name: &str,
+    allowed_hosts: &[&str],
+    method: &str,
+    url: &str,
+    body: Option<&str>,
+) -> Result<String> {
+    let parsed = url::Url::parse(url)
+        .map_err(|e| ShioriError::Other(format!("Invalid {source_name} URL: {e}")))?;
+    let host_ok = parsed
+        .host_str()
+        .is_some_and(|host| allowed_hosts.iter().any(|allowed| host.eq_ignore_ascii_case(allowed)));
+    if !host_ok {
+        return Err(ShioriError::Other(format!("Blocked non-{source_name} RPC URL")));
+    }
+    let target = relative_path_and_query(&parsed);
+    let target_json =
+        serde_json::to_string(&target).map_err(|e| ShioriError::Other(e.to_string()))?;
+    let method_json =
+        serde_json::to_string(method).map_err(|e| ShioriError::Other(e.to_string()))?;
+    let body_js = match body {
+        Some(raw) => {
+            let body_json =
+                serde_json::to_string(raw).map_err(|e| ShioriError::Other(e.to_string()))?;
+            format!(
+                ", headers: {{ 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }}, body: {body_json}"
+            )
+        }
+        None => String::new(),
+    };
+    let js = format!(
+        "const r = await fetch({target_json}, {{ method: {method_json}, credentials: 'include'{body_js} }}); const text = await r.text(); return JSON.stringify({{ status: r.status, html: text }});"
+    );
+    let raw = rpc.call(&js).await.map_err(map_cf_rpc_error)?;
+    parse_rpc_html_envelope(source_name, &raw)
+}
+
 /// Max concurrent JS executions on one webview (each is an async task in the
 /// page; the webview is single-threaded but network fetches interleave).
 const MAX_IN_FLIGHT: usize = 8;
-/// Per-call timeout, matching the legacy RPC timeout.
-const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Per-call timeout on an already-warmed RPC page.
+const CALL_TIMEOUT: Duration = Duration::from_secs(35);
 /// How long `warm()` / `call()` waits for the page to become ready.
-const WARM_TIMEOUT: Duration = Duration::from_secs(25);
+const WARM_TIMEOUT: Duration = Duration::from_secs(20);
 /// Consecutive failures before the webview is recreated.
 const RESPAWN_THRESHOLD: u32 = 2;
 /// Minimum time between respawns (bounds churn).
@@ -151,21 +190,33 @@ const RESPAWN_COOLDOWN: Duration = Duration::from_secs(20);
 /// executor + ready signal; source init scripts call `__shioriReady()` once
 /// their own bridge (extendClient/myAxios) is up.
 pub const RPC_BOOTSTRAP: &str = r#"
-window.__SHIORI_ACK = null;
+window.__shioriAck = window.__shioriAck || {};
+window.__shioriTx = window.__shioriTx || Promise.resolve();
 window.__shioriReady = () => { document.title = 'SHIORI_READY|'; };
+window.__shioriSendTitle = (task) => {
+  const next = window.__shioriTx.then(task, task);
+  window.__shioriTx = next.catch(() => {});
+  return next;
+};
 window.__shioriExec = (id, fn) => {
   (async () => {
     try {
       const raw = await fn();
       const result = (typeof raw === 'string') ? raw : JSON.stringify(raw);
-      for (let i = 0; i < result.length; i += 512) {
-        document.title = 'SHIORI_CHUNK|' + id + '|' + encodeURIComponent(result.slice(i, i + 512));
-        while (window.__SHIORI_ACK !== id) { await new Promise(r => setTimeout(r, 10)); }
-        window.__SHIORI_ACK = null;
-      }
-      document.title = 'SHIORI_DONE|' + id;
+      await window.__shioriSendTitle(async () => {
+        for (let i = 0; i < result.length; i += 512) {
+          window.__shioriAck[id] = false;
+          document.title = 'SHIORI_CHUNK|' + id + '|' + encodeURIComponent(result.slice(i, i + 512));
+          while (!window.__shioriAck[id]) { await new Promise(r => setTimeout(r, 2)); }
+        }
+        delete window.__shioriAck[id];
+        document.title = 'SHIORI_DONE|' + id;
+      });
     } catch (e) {
-      document.title = 'SHIORI_ERROR|' + id + '|' + encodeURIComponent(String((e && e.message) || e));
+      await window.__shioriSendTitle(async () => {
+        delete window.__shioriAck[id];
+        document.title = 'SHIORI_ERROR|' + id + '|' + encodeURIComponent(String((e && e.message) || e));
+      });
     }
   })();
 };
@@ -457,6 +508,16 @@ impl BrowserRpc {
     /// in the persistent webview. Concurrent calls are allowed and routed by
     /// id. Errors map through the caller's own error mapping.
     pub async fn call(self: &Arc<Self>, script: &str) -> Result<String> {
+        match self.call_once(script).await {
+            Err(err) if err.to_string() == "BrowserRpc webview respawned" => {
+                // Retry once on the fresh webview if a sibling failure triggered a respawn.
+                self.call_once(script).await
+            }
+            other => other,
+        }
+    }
+
+    async fn call_once(self: &Arc<Self>, script: &str) -> Result<String> {
         let app = self
             .app
             .get()
@@ -541,7 +602,10 @@ impl BrowserRpc {
                     .entry(id)
                     .or_default()
                     .push_str(&payload);
-                let _ = window.eval(format!("window.__SHIORI_ACK = {};", id));
+                let _ = window.eval(format!(
+                    "window.__shioriAck = window.__shioriAck || {{}}; window.__shioriAck[{}] = true;",
+                    id
+                ));
             }
             TitleEvent::Done { id } => {
                 let buf = self
@@ -964,5 +1028,12 @@ mod tests {
         assert!(js.contains("_cf_chl_opt"));
         assert!(js.contains("cfAttempts > 5"));
         assert!(js.contains("setTimeout(finish, 6000)"));
+    }
+
+    #[test]
+    fn rpc_bootstrap_serializes_title_chunks_with_per_id_ack() {
+        assert!(RPC_BOOTSTRAP.contains("window.__shioriAck[id]"));
+        assert!(RPC_BOOTSTRAP.contains("window.__shioriSendTitle"));
+        assert!(!RPC_BOOTSTRAP.contains("window.__SHIORI_ACK"));
     }
 }

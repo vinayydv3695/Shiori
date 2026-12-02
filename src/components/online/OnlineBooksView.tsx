@@ -20,6 +20,7 @@ import { DownloadsButton } from './DownloadQueuePanel';
 import { useBookOpen } from '@/hooks/useBookOpen';
 import { invoke } from '@tauri-apps/api/core';
 import { api } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import { solveCfChallenge } from '@/cloudflare';
 import { AdvancedOnlineSearchDialog } from './AdvancedOnlineSearchDialog';
 import { Globe, BookOpen, Library, Zap, Search, Filter, X, type LucideIcon } from 'lucide-react';
@@ -205,7 +206,7 @@ export function OnlineBooksView() {
         showErrorToast('Import Failed', message);
       }
     } catch (err: any) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = getErrorMessage(err);
       useOnlineDownloadStore.getState().setDownload(targetId, {
         target_id: targetId,
         status: 'error',
@@ -220,15 +221,19 @@ export function OnlineBooksView() {
 
   // Smart Streaming / Read Now
   const handleReadNow = async (book: PreviewBook) => {
-    const targetId = book.contentId || book.downloadUrl;
+    const isSerial = book.downloadMode === 'serialEpub';
+    const targetId = isSerial ? `${book.source}:${book.contentId || book.downloadUrl}` : (book.contentId || book.downloadUrl);
     try {
+      if (isSerial && (book.source === 'royalroad' || book.source === 'scribblehub')) {
+        await handleDownload(book);
+        return;
+      }
       showSuccessToast('Buffering...', `Preparing ${book.title} for reading`);
-      useOnlineDownloadStore.getState().registerDownload(book.downloadUrl, book.title, 'bytes', book.source === 'libgen');
+      useOnlineDownloadStore.getState().registerDownload(targetId, book.title, 'bytes', book.source === 'libgen');
       useOnlineDownloadStore.getState().setDownload(targetId, {
         target_id: targetId, status: book.source === 'libgen' ? 'resolving' : 'downloading',
         downloaded_bytes: 0, total_bytes: null, title: book.title, managedImport: book.source === 'libgen',
       });
-      let bookId: number;
       if (book.source === 'gutenberg') {
         const result = await downloadAndImportGutenberg(book.downloadUrl, book.title);
         if (result.success.length === 0 && result.duplicates.length === 0) {
@@ -241,7 +246,7 @@ export function OnlineBooksView() {
           const errMsg = result.failed && result.failed.length > 0 ? result.failed[0][1] : 'Failed to import book';
           throw new Error(errMsg);
         }
-      } else {
+      } else if (book.source === 'libgen') {
         const filePath = await api.sourceDownloadBook('libgen', targetId, book.title);
         useOnlineDownloadStore.getState().setDownload(targetId, {
           target_id: targetId, status: 'importing', downloaded_bytes: 0, total_bytes: null,
@@ -252,6 +257,8 @@ export function OnlineBooksView() {
           const errMsg = result.failed && result.failed.length > 0 ? result.failed[0][1] : 'Failed to import book';
           throw new Error(errMsg);
         }
+      } else {
+        throw new Error(`Reading online books is not supported for ${book.source}.`);
       }
 
       useOnlineDownloadStore.getState().setDownload(targetId, {
@@ -266,7 +273,7 @@ export function OnlineBooksView() {
         throw new Error('Could not find the imported book in library.');
       }
     } catch (err: any) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = getErrorMessage(err);
       useOnlineDownloadStore.getState().setDownload(targetId, {
         target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, error: message,
       });
@@ -296,7 +303,7 @@ export function OnlineBooksView() {
       const result = await invoke('add_book', { book: newBook });
       showSuccessToast('Added to Wishlist', `${book.title} has been added to your reading plan.`);
     } catch (err: any) {
-      showErrorToast('Failed to Add', err.message || 'Could not add to wishlist.');
+      showErrorToast('Failed to Add', getErrorMessage(err) || 'Could not add to wishlist.');
     }
   };
 
@@ -457,7 +464,7 @@ export function OnlineBooksView() {
                   onClick={() => void solveCfChallenge(warning.verificationUrl, 'visible').then((result) => {
                     if (result.success) doSearch(1);
                     else showErrorToast('Verification Needed', result.message);
-                  }).catch((err) => showErrorToast('Verification Failed', err instanceof Error ? err.message : String(err)))}
+                  }).catch((err) => showErrorToast('Verification Failed', getErrorMessage(err)))}
                   className="shrink-0 min-h-10 px-4 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-sm font-semibold transition-colors disabled:opacity-50"
                 >
                   Verify and retry

@@ -5,6 +5,13 @@ import { useState, useEffect, useRef } from 'react';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { cn } from '@/lib/utils';
 import { getProxyUrl, api } from '@/lib/tauri';
+import {
+  ensureCoverHostReady,
+  isCoverHostCoolingDown,
+  recordCoverHostFailure,
+  recordCoverHostSuccess,
+  requiresColdHostProbe,
+} from '@/online-books/coverHostHealth';
 
 export interface PreviewBook {
   title: string;
@@ -56,26 +63,49 @@ export function OnlineBookSidePanel({
   }, [book.downloadUrl, book.coverUrl]);
 
   useEffect(() => {
+    setImgError(false);
     if (!book.coverUrl) {
       setProxyUrl(null);
       return;
     }
-    
+
+    let resolvedUrl: string;
     if (book.coverUrl.includes('shiori-proxy') || book.coverUrl.includes('source=')) {
       // Already-proxied URL (e.g. from a wishlist entry) — use as-is, never re-proxy.
-      setProxyUrl(book.coverUrl);
+      resolvedUrl = book.coverUrl;
     } else if (book.coverUrl.includes('libgen') || book.coverUrl.includes('libgen.li')) {
-      const proxyUri = getProxyUrl('libgen', book.coverUrl);
-      setProxyUrl(proxyUri);
+      resolvedUrl = getProxyUrl('libgen', book.coverUrl);
     } else if (book.coverUrl.includes('annas-archive')) {
-      const proxyUri = getProxyUrl('annas-archive', book.coverUrl);
-      setProxyUrl(proxyUri);
+      resolvedUrl = getProxyUrl('annas-archive', book.coverUrl);
     } else if (book.coverUrl.startsWith('http://') || book.coverUrl.startsWith('https://')) {
-      setProxyUrl(getProxyUrl(book.source || 'generic', book.coverUrl));
+      resolvedUrl = getProxyUrl(book.source || 'generic', book.coverUrl);
     } else {
-      setProxyUrl(book.coverUrl);
+      resolvedUrl = book.coverUrl;
     }
-  }, [book.coverUrl]);
+
+    if (isCoverHostCoolingDown(resolvedUrl)) {
+      setProxyUrl(null);
+      setImgError(true);
+      return;
+    }
+
+    if (requiresColdHostProbe(resolvedUrl)) {
+      let active = true;
+      setProxyUrl(null);
+      void ensureCoverHostReady(resolvedUrl).then((ready) => {
+        if (!active) return;
+        if (ready) {
+          setProxyUrl(resolvedUrl);
+        } else {
+          setProxyUrl(null);
+          setImgError(true);
+        }
+      });
+      return () => { active = false; };
+    }
+
+    setProxyUrl(resolvedUrl);
+  }, [book.coverUrl, book.source]);
 
   useEffect(() => {
     if (book.source !== 'annas-archive') return;
@@ -103,7 +133,7 @@ export function OnlineBookSidePanel({
     import('@/online-books/openlibrary/api').then(({ fetchCoverForBook }) => {
       fetchCoverForBook(book.title, book.author).then(fallbackUrl => {
         if (!active) return;
-        if (fallbackUrl) {
+        if (fallbackUrl && !isCoverHostCoolingDown(fallbackUrl)) {
           setProxyUrl(getProxyUrl('generic', fallbackUrl));
           setImgError(false);
         }
@@ -204,7 +234,11 @@ export function OnlineBookSidePanel({
                       src={proxyUrl} 
                       alt={book.title} 
                       className="w-full h-full object-cover" 
-                      onError={() => setImgError(true)}
+                      onLoad={() => recordCoverHostSuccess(proxyUrl)}
+                      onError={() => {
+                        recordCoverHostFailure(proxyUrl);
+                        setImgError(true);
+                      }}
                     />
                   ) : (
                     <div className="w-full h-full bg-muted flex items-center justify-center p-3 text-center">

@@ -22,6 +22,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { useToast } from '@/store/toastStore';
+import { getErrorMessage } from '@/lib/errors';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAniListAccessToken } from '@/auth/useAniListAccessToken';
 import { AppTooltip } from '@/components/ui/tooltip';
@@ -91,7 +92,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
           console.warn("Failed to fetch top manga", e);
         }
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = getErrorMessage(err);
         setError(msg);
         showErrorToast('AniList Sync Error', msg);
       } finally {
@@ -154,7 +155,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
       setSearchResults(results);
       setActiveTab('Search Results');
     } catch (err) {
-      showErrorToast('Search Error', String(err));
+      showErrorToast('Search Error', getErrorMessage(err));
     } finally {
       setIsSearching(false);
     }
@@ -168,7 +169,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
       const lists = await getMediaListShelf(viewer.id, anilistToken);
       setShelf(lists);
     } catch (err) {
-      showErrorToast('Update Failed', String(err));
+      showErrorToast('Update Failed', getErrorMessage(err));
     }
   };
 
@@ -238,7 +239,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
       showErrorToast('Sync Complete', `Successfully synced ${allBooks.length} manga to AniList.`);
       window.location.reload();
     } catch (err) {
-      showErrorToast('Sync Error', String(err));
+      showErrorToast('Sync Error', getErrorMessage(err));
     } finally {
       setSyncingLibrary(false);
     }

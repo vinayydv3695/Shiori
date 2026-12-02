@@ -6,6 +6,7 @@ import { fetchAnnasArchiveBooks } from '@/online-books/annas-archive/api';
 import type { OnlineAdvancedFilters } from '@/store/onlineSearchStore';
 import { useSourceStore } from '@/store/sourceStore';
 import { pluginApi } from '@/lib/pluginSources';
+import { getErrorMessage, parseError } from '@/lib/errors';
 
 export type BookSourceFilter = 'all' | 'libgen' | 'gutenberg' | 'annas-archive' | 'royalroad' | 'scribblehub';
 
@@ -202,6 +203,9 @@ export function useGlobalSearch() {
           }
         } catch (e) {
           console.error("Libgen search error:", e);
+          if (!isStale() && source === 'libgen') {
+            setError(getErrorMessage(e));
+          }
         }
       };
 
@@ -239,6 +243,9 @@ export function useGlobalSearch() {
           }
         } catch (e) {
           console.error("Annas Archive search error:", e);
+          if (!isStale() && source === 'annas-archive') {
+            setError(getErrorMessage(e));
+          }
         }
       };
 
@@ -264,16 +271,22 @@ export function useGlobalSearch() {
           });
         } catch (error) {
           console.error(`${sourceId} search error:`, error);
-          const message = error instanceof Error ? error.message : String(error);
-          // shortcut: recognize verification from common HTTP/provider text; switch to a typed backend error if wording varies.
-          if (!isStale() && /403|cloudflare|challenge|verification|forbidden/i.test(message)) {
-            const source = useSourceStore.getState().sources.find((item) => item.id === sourceId);
-            const verificationUrl = source?.website || (sourceId === 'royalroad' ? 'https://www.royalroad.com' : 'https://www.scribblehub.com');
+          const parsed = parseError(error);
+          const message = parsed.userMessage || getErrorMessage(error);
+          const isCfChallenge =
+            (error && typeof error === 'object' && 'sourceKind' in error &&
+              (error as { sourceKind?: unknown }).sourceKind === 'cloudflareChallenge') ||
+            /403|cloudflare|challenge|verification|forbidden/i.test(`${message} ${parsed.message} ${parsed.technicalDetails}`);
+          if (!isStale() && isCfChallenge) {
+            const cfg = useSourceStore.getState().sources.find((item) => item.id === sourceId);
+            const verificationUrl = cfg?.website || (sourceId === 'royalroad' ? 'https://www.royalroad.com' : 'https://www.scribblehub.com');
             setSourceWarnings((current) => [...current.filter((warning) => warning.sourceId !== sourceId), {
               sourceId,
               message: `Verification is required to search ${sourceId === 'royalroad' ? 'Royal Road' : 'Scribble Hub'}: ${message}`,
               verificationUrl,
             }]);
+          } else if (!isStale() && source === sourceId) {
+            setError(message);
           }
         }
       };
@@ -304,7 +317,7 @@ export function useGlobalSearch() {
       }
   } catch (err: unknown) {
     if (isStale() || (err as Error)?.name === 'AbortError') return;
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       clearTimeout(overallTimer);
       if (!isStale()) {

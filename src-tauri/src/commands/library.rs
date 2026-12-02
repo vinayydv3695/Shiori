@@ -1295,15 +1295,15 @@ pub async fn download_gutenberg_epub(
     use std::time::Duration;
     use tauri::Manager;
 
-    // SSRF-guarded fetch: `guarded_get` (lib.rs) validates the URL, pins its
-    // DNS resolution and re-validates every redirect hop. The helper enforces
-    // its own 30s total request timeout, so the per-chunk idle watchdog below
-    // still catches stalls before/while data flows through the stream.
+    // SSRF-guarded fetch: `guarded_get_stream` (lib.rs) validates the URL, pins
+    // its DNS resolution, re-validates every redirect hop, and uses connect +
+    // idle read timeouts (without a 30s total-body cutoff) so large EPUBs don't
+    // abort mid-transfer while chunks are actively arriving.
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| crate::error::ShioriError::Other(e.to_string()))?;
-    let resp = crate::guarded_get(&client, &url)
+    let resp = crate::guarded_get_stream(&client, &url)
         .await
         .map_err(|e| {
             let msg = e.to_string();

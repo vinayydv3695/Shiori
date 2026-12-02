@@ -5,6 +5,7 @@ import { useReaderStore, type ResumeTarget } from '@/store/readerStore';
 import { useReaderUIStore } from '@/store/premiumReaderStore';
 import { useToastStore } from '@/store/toastStore';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import type { ConvertOrOpenBook } from '@/components/conversion/ConvertOrOpenDialog';
 
 /** Local formats worth offering EPUB conversion for (manga/comics excluded). */
@@ -319,7 +320,7 @@ export function useBookOpen() {
       logger.error('[useBookOpen] Failed to open book:', error);
       useToastStore.getState().addToast({
         title: 'Failed to open book',
-        description: String(error),
+        description: getErrorMessage(error),
         variant: 'error',
       });
       return null;

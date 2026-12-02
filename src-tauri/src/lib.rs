@@ -869,8 +869,22 @@ pub fn run() {
                                 .with_app_handle(app.handle().clone()),
                         );
                         match id {
-                            "royalroad" => Ok(Arc::new(sources::royalroad::RoyalRoad::new(client)?)),
-                            _ => Ok(Arc::new(sources::scribblehub::ScribbleHub::new(client)?)),
+                            "royalroad" => {
+                                let rr = Arc::new(
+                                    sources::royalroad::RoyalRoad::new(client)?
+                                        .with_app_handle(app.handle().clone()),
+                                );
+                                app.manage(rr.clone());
+                                Ok(rr as Arc<dyn sources::Source>)
+                            }
+                            _ => {
+                                let sh = Arc::new(
+                                    sources::scribblehub::ScribbleHub::new(client)?
+                                        .with_app_handle(app.handle().clone()),
+                                );
+                                app.manage(sh.clone());
+                                Ok(sh as Arc<dyn sources::Source>)
+                            }
                         }
                     })();
                     match source {
@@ -1478,21 +1492,24 @@ fn safe_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
-/// SSRF-hardened GET: validates the URL, performs its own DNS lookup for
-/// hostnames (rejecting if ANY resolved address is non-public), pins the
-/// first resolved public address for this request (DNS-rebinding mitigation),
-/// and re-validates every redirect hop with `is_safe_url`.
-///
-/// The request is sent through a dedicated client with the SSRF re-validation
-/// policy (see `safe_redirect_policy`) and a fixed 30s timeout; settings of
-/// the passed-in `client` (timeouts, cookies, proxies, TLS) are not carried
-/// over.
+/// Maximum redirect hops followed by `guarded_get` (matches reqwest's default limit).
 pub async fn guarded_get(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<reqwest::Response, ShioriError> {
     guarded_get_with(client, url, |req| req).await
 }
+
+/// Streaming variant of [`guarded_get`]: enforces SSRF URL validation, DNS
+/// pinning, and redirect checks, plus connect + idle read timeouts without a
+/// 30s total-body transfer deadline so slow multi-megabyte downloads can finish.
+pub async fn guarded_get_stream(
+    _client: &reqwest::Client,
+    url: &str,
+) -> Result<reqwest::Response, ShioriError> {
+    guarded_request_stream_with(reqwest::Method::GET, url, true, |req| req).await
+}
+
 /// Same as `guarded_get` but lets the caller attach headers/body via `configure`.
 pub(crate) async fn guarded_get_with<F>(
     _client: &reqwest::Client,
@@ -1505,11 +1522,37 @@ where
     guarded_request_with(reqwest::Method::GET, url, true, configure).await
 }
 
-/// Pinned request; callers handling redirects themselves must validate each next URL.
+/// Pinned request with a 30s total timeout; callers handling redirects themselves must validate each next URL.
 pub(crate) async fn guarded_request_with<F>(
     method: reqwest::Method,
     url: &str,
     follow_redirects: bool,
+    configure: F,
+) -> Result<reqwest::Response, ShioriError>
+where
+    F: FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+{
+    guarded_request_inner(method, url, follow_redirects, false, configure).await
+}
+
+/// Pinned streaming request (20s connect, 30s idle read timeout, no total-body timeout).
+pub(crate) async fn guarded_request_stream_with<F>(
+    method: reqwest::Method,
+    url: &str,
+    follow_redirects: bool,
+    configure: F,
+) -> Result<reqwest::Response, ShioriError>
+where
+    F: FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+{
+    guarded_request_inner(method, url, follow_redirects, true, configure).await
+}
+
+async fn guarded_request_inner<F>(
+    method: reqwest::Method,
+    url: &str,
+    follow_redirects: bool,
+    streaming: bool,
     configure: F,
 ) -> Result<reqwest::Response, ShioriError>
 where
@@ -1527,8 +1570,8 @@ where
 
     // Redirect policies are client-level in reqwest, so build a dedicated
     // client with the SSRF re-validating policy. The caller's client-level
-    // settings (cookies, proxies, TLS) are not carried over; use a fixed
-    // default timeout. DNS pinning (below) is applied on the same builder.
+    // settings (cookies, proxies, TLS) are not carried over. DNS pinning
+    // (below) is applied on the same builder.
     let mut guarded_builder = reqwest::Client::builder()
         .redirect(if follow_redirects {
             safe_redirect_policy()
@@ -1536,7 +1579,13 @@ where
             reqwest::redirect::Policy::none()
         })
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(30));
+        .connect_timeout(std::time::Duration::from_secs(20));
+
+    guarded_builder = if streaming {
+        guarded_builder.read_timeout(std::time::Duration::from_secs(30))
+    } else {
+        guarded_builder.timeout(std::time::Duration::from_secs(30))
+    };
 
     // DNS-rebinding mitigation: for hostnames, resolve ourselves and reject the
     // request if ANY resolved address is non-public, then pin the first public

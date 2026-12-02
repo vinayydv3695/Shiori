@@ -55,5 +55,11 @@ page.evaluate = async fn => fn === inspectDocument ? ready : 'Actual UA';
 const result = await runSolver(target, 1000, '/tmp/shiori-cf-test', 1, { launchPersistentContext: async () => context });
 assert.equal(result.user_agent, 'Actual UA');
 assert.equal(result.cookies.length, 0); // Expired cookie does not leak, public page remains valid.
+assert(verificationReady('https://www.royalroad.com/', 'https://www.royalroad.com/', 200,
+  dom('Royal Road', 'Top Fictions', ['a[href*="/fiction/"]'])));
+assert(verificationReady('https://www.scribblehub.com/', 'https://www.scribblehub.com/', 200,
+  dom('Scribble Hub', 'Series Finder', ['.wi_fic_wrap'])));
+assert(verificationReady('https://libgen.li/', 'https://libgen.li/', 200,
+  dom('Library Genesis', 'Search', ['#tablelibgen'])));
 delete globalThis.document;
 console.log('CF verification assertions passed');

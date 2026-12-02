@@ -3,13 +3,14 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { useOnlineSearchStore } from '@/store/onlineSearchStore';
 
-const { sourceDownloadBook, importBooks, startSourceDownload, book, search, searchWarnings, solveCfChallenge } = vi.hoisted(() => ({
+const { sourceDownloadBook, importBooks, startSourceDownload, book, search, searchWarnings, solveCfChallenge, toastError } = vi.hoisted(() => ({
   sourceDownloadBook: vi.fn(),
   importBooks: vi.fn(),
   startSourceDownload: vi.fn(),
   search: vi.fn(),
   searchWarnings: [] as any[],
   solveCfChallenge: vi.fn(),
+  toastError: vi.fn(),
   book: { id: 'libgen-record-7', source: 'libgen', title: 'Test Book', author: 'A. Writer', downloadUrl: 'libgen-record-7', mirrors: [], format: 'epub' },
 }));
 
@@ -17,7 +18,7 @@ vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false }));
 vi.mock('@/hooks/useGlobalSearch', () => ({ useGlobalSearch: () => ({ results: [book], search, loading: false, error: null, hasMore: false, sourceWarnings: searchWarnings }) }));
 vi.mock('@/store/sourceStore', () => ({ useSourceStore: (selector: (state: any) => any) => selector({ sources: [{ id: 'libgen', name: 'LibGen', kind: 'books', enabled: true, implemented: true }] }) }));
 vi.mock('@/store/toastStore', () => ({
-  useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+  useToast: () => ({ success: vi.fn(), error: toastError }),
   useToastStore: { getState: () => ({ addToast: vi.fn() }) },
 }));
 vi.mock('@/store/libraryStore', () => ({ useLibraryStore: { getState: () => ({ loadInitialBooks: vi.fn() }) } }));
@@ -127,5 +128,47 @@ describe('OnlineBooksView LibGen download routing', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Verify and retry' }));
     await waitFor(() => expect(solveCfChallenge).toHaveBeenCalledWith('https://www.royalroad.com', 'visible'));
     expect(search).toHaveBeenCalledWith('Test Book', 1, {}, 'all');
+  });
+
+  it('extracts structured Tauri ShioriError userMessage instead of [object Object] on LibGen download failure', async () => {
+    sourceDownloadBook.mockRejectedValueOnce({
+      kind: 'unknown',
+      message: 'LibGen download resolution failed: Validation error: Untrusted LibGen download URL',
+      userMessage: 'LibGen download resolution failed: Verification may be required.',
+      suggestions: [],
+      technicalDetails: 'Other("LibGen download resolution failed")',
+    });
+
+    await renderSearchResults();
+    fireEvent.click(await screen.findByRole('button', { name: 'Open result' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download book' }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(
+      'LibGen Download Failed',
+      'LibGen download resolution failed: Verification may be required.',
+    ));
+    expect(useOnlineDownloadStore.getState().downloads['0123456789abcdef0123456789abcdef']?.error).toBe(
+      'LibGen download resolution failed: Verification may be required.',
+    );
+    expect(toastError.mock.calls[0]?.[1]).not.toBe('[object Object]');
+  });
+
+  it('surfaces structured verification failure message instead of [object Object]', async () => {
+    searchWarnings.push({ sourceId: 'scribblehub', message: 'Verification is required to search Scribble Hub: Cloudflare blocking', verificationUrl: 'https://www.scribblehub.com' });
+    solveCfChallenge.mockRejectedValueOnce({
+      kind: 'unknown',
+      message: 'CF solve failed: Verification cancelled',
+      userMessage: 'Verification cancelled: browser window was closed.',
+      suggestions: [],
+      technicalDetails: 'Other("cancelled")',
+    });
+
+    await renderSearchResults();
+    fireEvent.click(await screen.findByRole('button', { name: 'Verify and retry' }));
+
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(
+      'Verification Failed',
+      'Verification cancelled: browser window was closed.',
+    ));
   });
 });

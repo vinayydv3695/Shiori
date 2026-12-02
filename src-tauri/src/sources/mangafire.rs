@@ -54,23 +54,66 @@ window.__shioriResolveClient = async () => {
                 throw new Error('Unexpected MangaFire signed API URL');
             const response = await fetch(uri, {method: 'GET', credentials: 'include',
                 headers: typeof request.headers.toJSON === 'function' ? request.headers.toJSON() : request.headers});
-            const text = await response.text();
+            const isBinary = request.responseType === 'arraybuffer'
+                || response.headers?.get?.('x-enc') === '1'
+                || (response.headers?.get?.('content-type') || '').toLowerCase().includes('octet-stream');
             let data;
-            try { data = JSON.parse(text); } catch { data = text; }
+            let rawText = null;
+            if (isBinary) {
+                data = await response.arrayBuffer();
+            } else {
+                rawText = await response.text();
+                try { data = JSON.parse(rawText); } catch { data = rawText; }
+            }
+            const headersObj = typeof response.headers?.entries === 'function'
+                ? Object.fromEntries(response.headers.entries())
+                : {};
             const result = {data, status: response.status, statusText: response.statusText || '',
-                headers: Object.fromEntries(response.headers.entries()), config: request};
-            try {
-                await window.__shioriReadResponse({ok: response.ok, status: response.status, text: async () => text});
-            } catch (error) {
-                throw new module.s(error.message, undefined, request, undefined, result);
+                headers: headersObj, config: request};
+            if (!response.ok) {
+                if (response.status === 429)
+                    throw new module.s('MangaFire HTTP 429: rate limited; retry later', undefined, request, undefined, result);
+                if (response.status === 401 || response.status === 419)
+                    throw new module.s('MangaFire session expired; verify the source in-app', undefined, request, undefined, result);
+                if (rawText && rawText.trimStart().startsWith('<') && /just a moment|challenge-platform|cf-chl-|turnstile/i.test(rawText))
+                    throw new module.s('Cloudflare verification required for MangaFire', undefined, request, undefined, result);
+                throw new module.s('MangaFire HTTP ' + response.status, undefined, request, undefined, result);
             }
             return result;
         }});
     client.interceptors.request.use(request => module.a(request, value => client.getUri(value)));
     client.interceptors.response.use(async response => {
         const next = await module.r(response);
-        return next ?? response;
+        const resolved = next ?? response;
+        const payload = resolved ? resolved.data : undefined;
+        if (payload instanceof ArrayBuffer || ArrayBuffer.isView(payload)) {
+            if (typeof TextDecoder === 'function') {
+                const text = new TextDecoder().decode(payload);
+                resolved.data = await window.__shioriReadResponse({
+                    ok: true,
+                    status: resolved.status || 200,
+                    text: async () => text,
+                });
+                return resolved;
+            }
+            throw new Error('MangaFire API contract changed: expected JSON');
+        }
+        if (typeof payload === 'string') {
+            resolved.data = await window.__shioriReadResponse({
+                ok: true,
+                status: resolved.status || 200,
+                text: async () => payload,
+            });
+            return resolved;
+        }
+        if (payload === undefined || payload === null) {
+            throw new Error('MangaFire returned an empty API response');
+        }
+        return resolved;
     }, error => {
+        if (error?.response?.data instanceof ArrayBuffer && typeof TextDecoder === 'function') {
+            try { error.response.data = JSON.parse(new TextDecoder().decode(error.response.data)); } catch {}
+        }
         module.i(error);
         module.o(error);
         return Promise.reject(error);
@@ -125,9 +168,10 @@ pub fn mangafire_rpc_init_js() -> String {
                         )
                     );
                     if (ready()) { resolve(); return; }
-                    const done = () => { clearInterval(poll); resolve(); };
+                    const done = () => { clearInterval(poll); clearTimeout(cap); resolve(); };
                     document.addEventListener('DOMContentLoaded', done, { once: true });
                     const poll = setInterval(() => { if (ready()) done(); }, 50);
+                    const cap = setTimeout(done, 8000);
                 });
             }
             let cfAttempts = 0;
@@ -570,17 +614,31 @@ impl MangaFireSource {
 
         #[cfg(not(target_os = "android"))]
         {
-            // Fast path: `/api/v2/` endpoints can answer direct HTTPS requests
-            // immediately without waiting on hidden WebView startup; fall back to
-            // signed `BrowserRpc` whenever Cloudflare or session/VRF signing rejects it.
-            match self.fetch_direct_api(url).await {
-                Ok(body) => return Ok(body),
-                Err(e) => {
-                    log::debug!(
-                        "[source:mangafire] direct /api/v2/ HTTP failed ({}), falling back to BrowserRpc: {}",
-                        url,
-                        e
-                    );
+            // When persistent BrowserRpc is already warm, route straight through the
+            // signed/decrypting myAxios client; otherwise try direct HTTP first so cold
+            // starts don't block on WebView spin-up if endpoints are open.
+            let rpc_warm = self
+                .browser_rpc
+                .read()
+                .await
+                .as_ref()
+                .is_some_and(|r| r.is_warm());
+            if !rpc_warm {
+                match tokio::time::timeout(Duration::from_secs(5), self.fetch_direct_api(url)).await {
+                    Ok(Ok(body)) => return Ok(body),
+                    Ok(Err(e)) => {
+                        log::debug!(
+                            "[source:mangafire] direct /api/v2/ HTTP failed ({}), falling back to BrowserRpc: {}",
+                            url,
+                            e
+                        );
+                    }
+                    Err(_) => {
+                        log::debug!(
+                            "[source:mangafire] direct /api/v2/ HTTP timed out ({}), falling back to BrowserRpc",
+                            url
+                        );
+                    }
                 }
             }
 
@@ -944,6 +1002,9 @@ impl Source for MangaFireSource {
                 let msg = e.to_string();
                 if msg.contains("Cloudflare") || msg.contains("blocking") {
                     Ok(SourceHealth::Blocked)
+                } else if msg.contains("403") || msg.contains("401") {
+                    // Unsigned direct API rejects with 403 missing_token until BrowserRpc signs.
+                    Ok(SourceHealth::Unknown)
                 } else {
                     Ok(SourceHealth::Unavailable)
                 }

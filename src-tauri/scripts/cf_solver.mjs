@@ -64,7 +64,7 @@ export function inspectDocument() {
   const error = /access denied|attention required|internal server error|bad gateway|service unavailable|this site can.t be reached|error\s*(?:403|404|500|502|503|520|521|522|523|524)\b/i.test(heading) ||
     visible('#cf-error-details, .cf-error-details') || /^(sign in|log in|login)\b/i.test(document.title);
   const toonReady = visible('.page-item-detail a[href], .c-tabs-item__content a[href], .c-page__content .post-title a[href], .profile-manga .post-title, .reading-content img, .listing-chapters_wrap a[href]');
-  const genericReady = visible('main a[href], article a[href], .page-item-detail a[href], .c-tabs-item__content a[href], .manga-list a[href], .manga-detail, .reading-content img');
+  const genericReady = visible('main a[href], article a[href], .page-item-detail a[href], .c-tabs-item__content a[href], .manga-list a[href], .manga-detail, .reading-content img, .fiction-list-item, .fiction-list, .fic-header, .chapter-content, a[href*="/fiction/"], .fic_title, .search_main_box, .wi_fic_wrap, #chp_raw, a[href*="/series/"], #searchform input[name="req"], #tablelibgen, form[action*="/search"] input[name="q"], a[href*="/md5/"]');
   return { challenge, error, nonblank: text.length > 0, toonReady, genericReady };
 }
 

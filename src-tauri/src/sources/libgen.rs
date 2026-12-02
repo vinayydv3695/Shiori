@@ -107,29 +107,34 @@ impl LibgenSource {
         Ok(())
     }
 
-    fn trusted_download_url(url: &reqwest::Url) -> bool {
+    fn is_trusted_host(host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        matches!(
+            host.as_str(),
+            "libgen.li"
+                | "libgen.is"
+                | "libgen.rs"
+                | "libgen.la"
+                | "libgen.bz"
+                | "libgen.gl"
+                | "libgen.gs"
+                | "libgen.vg"
+                | "libgen.lc"
+                | "library.lol"
+                | "download.library.lol"
+                | "62.182.86.140"
+                | "62.182.86.141"
+        ) || matches!(host.as_str(), "booksdl.org" | "booksdl.lc")
+            || host.ends_with(".booksdl.org")
+            || host.ends_with(".booksdl.lc")
+    }
+
+    pub(crate) fn trusted_download_url(url: &reqwest::Url) -> bool {
         matches!(url.scheme(), "http" | "https")
             && url.username().is_empty()
             && url.password().is_none()
             && matches!(url.port_or_known_default(), Some(80 | 443))
-            && url.host_str().is_some_and(|host| {
-                matches!(
-                    host,
-                    "libgen.li"
-                        | "libgen.is"
-                        | "libgen.rs"
-                        | "libgen.la"
-                        | "libgen.bz"
-                        | "libgen.gl"
-                        | "libgen.gs"
-                        | "libgen.vg"
-                        | "library.lol"
-                        | "download.library.lol"
-                        | "cdn1.booksdl.org"
-                        | "62.182.86.140"
-                        | "62.182.86.141"
-                )
-            })
+            && url.host_str().is_some_and(Self::is_trusted_host)
             && crate::is_safe_url(url.as_str())
     }
 
@@ -180,6 +185,37 @@ impl LibgenSource {
         referer: &str,
         cookie: Option<&str>,
     ) -> Result<reqwest::Response> {
+        self.fetch_inner(url, referer, cookie, None, false).await
+    }
+
+    async fn fetch_stream(
+        &self,
+        url: &str,
+        referer: &str,
+        cookie: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        self.fetch_inner(url, referer, cookie, None, true).await
+    }
+
+    pub(crate) async fn fetch_stream_range(
+        &self,
+        url: &str,
+        referer: &str,
+        cookie: Option<&str>,
+        offset: u64,
+    ) -> Result<reqwest::Response> {
+        self.fetch_inner(url, referer, cookie, Some(offset), true)
+            .await
+    }
+
+    async fn fetch_inner(
+        &self,
+        url: &str,
+        referer: &str,
+        cookie: Option<&str>,
+        range_start: Option<u64>,
+        streaming: bool,
+    ) -> Result<reqwest::Response> {
         let mut parsed = reqwest::Url::parse(url)
             .map_err(|e| ShioriError::Validation(format!("Invalid LibGen URL: {e}")))?;
         let mut referer = referer.to_owned();
@@ -191,22 +227,28 @@ impl LibgenSource {
             }
             let (user_agent, cookie) = self.request_headers(&parsed, cookie);
             // Rebuild headers on each pinned hop so the verified UA/cookie stay on their host.
-            let response = crate::guarded_request_with(
-                reqwest::Method::GET,
-                parsed.as_str(),
-                false,
-                |request| {
-                    let request = request
-                        .header(reqwest::header::USER_AGENT, user_agent)
-                        .header(reqwest::header::REFERER, &referer);
-                    if let Some(cookie) = cookie {
-                        request.header(reqwest::header::COOKIE, cookie)
-                    } else {
-                        request
-                    }
-                },
-            )
-            .await?;
+            let configure = |request: reqwest::RequestBuilder| {
+                let request = request
+                    .header(reqwest::header::USER_AGENT, user_agent)
+                    .header(reqwest::header::REFERER, &referer);
+                let request = if let Some(offset) = range_start {
+                    request
+                        .header(reqwest::header::RANGE, format!("bytes={offset}-"))
+                        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+                } else {
+                    request
+                };
+                if let Some(cookie) = cookie {
+                    request.header(reqwest::header::COOKIE, cookie)
+                } else {
+                    request
+                }
+            };
+            let response = if streaming {
+                crate::guarded_request_stream_with(reqwest::Method::GET, parsed.as_str(), false, configure).await?
+            } else {
+                crate::guarded_request_with(reqwest::Method::GET, parsed.as_str(), false, configure).await?
+            };
             if response.status().is_redirection() {
                 let location = response
                     .headers()
@@ -276,7 +318,7 @@ impl LibgenSource {
             if seen.len() > 12 {
                 break;
             }
-            let response = match self.fetch(&url, &referer, cookie).await {
+            let response = match self.fetch_stream(&url, &referer, cookie).await {
                 Ok(response) => response,
                 Err(error) => {
                     last_error = error.to_string();
@@ -294,9 +336,20 @@ impl LibgenSource {
                 return Ok(response);
             }
             let base = response.url().to_string();
-            let html = Self::read_metadata(response).await?;
+            let html = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                Self::read_metadata(response),
+            )
+            .await
+            .map_err(|_| ShioriError::Other("LibGen metadata read timed out".into()))??;
             match Self::download_links(&base, &html) {
-                Ok(links) if depth < 3 => pending.extend(links.into_iter().map(|link| (link, base.clone(), depth + 1))),
+                Ok(links) if depth < 3 => {
+                    // Prioritize direct links discovered on the active page before falling
+                    // back to secondary depth-0 mirrors such as library.lol.
+                    for link in links.into_iter().rev() {
+                        pending.push_front((link, base.clone(), depth + 1));
+                    }
+                }
                 _ => last_error = "LibGen returned HTML instead of a book; complete source verification and retry".into(),
             }
         }

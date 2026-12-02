@@ -1,16 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type ContentType = 'Manga' | 'Book';
+export type ContentType = 'Manga' | 'Book' | 'manga' | 'book';
 
 export interface SourceMeta {
   id: string;
   name: string;
-  base_url: string;
+  base_url?: string;
+  baseUrl?: string;
   version: string;
-  content_type: ContentType;
-  supports_search: boolean;
-  supports_download: boolean;
-  requires_api_key: boolean;
+  content_type?: ContentType;
+  contentType?: ContentType;
+  supports_search?: boolean;
+  supportsSearch?: boolean;
+  supports_download?: boolean;
+  supportsDownload?: boolean;
+  requires_api_key?: boolean;
+  requiresApiKey?: boolean;
   nsfw: boolean;
 }
 

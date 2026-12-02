@@ -11,13 +11,52 @@ use async_trait::async_trait;
 use scraper::Html;
 use std::{collections::HashSet, sync::Arc};
 const ORIGIN: &str = "https://www.royalroad.com";
+const ALLOWED_HOSTS: &[&str] = &["www.royalroad.com", "royalroad.com"];
+const VERIFY_PROBE: &str = "const r = await fetch('/fictions/search?title=fantasy', { credentials: 'include' }); const text = await r.text(); return JSON.stringify({ status: r.status, html: text });";
+
+fn verification_probe_valid(raw: &str) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        super::browser_rpc::parse_rpc_html_envelope("RoyalRoad", raw)
+            .is_ok_and(|html| html.contains("fiction-list") || html.contains("/fiction/"))
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = raw;
+        false
+    }
+}
+
 pub struct RoyalRoad {
-    cf: Arc<CfClient>,
+    transport: h::NovelTransport,
 }
 impl RoyalRoad {
     pub fn new(cf: Arc<CfClient>) -> Result<Self> {
-        h::url(ORIGIN, cf.base_url())?;
-        Ok(Self { cf })
+        Ok(Self {
+            transport: h::NovelTransport::new(
+                ORIGIN,
+                "RoyalRoad",
+                "shiori-rpc-royalroad",
+                ALLOWED_HOSTS,
+                VERIFY_PROBE,
+                verification_probe_valid,
+                cf,
+            )?,
+        })
+    }
+
+    pub fn with_app_handle(mut self, app: tauri::AppHandle) -> Self {
+        self.transport = self.transport.with_app_handle(app);
+        self
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub async fn verify_browser_session(
+        &self,
+        app: tauri::AppHandle,
+        host: &str,
+    ) -> Result<crate::cloudflare::session::CfSession> {
+        self.transport.verify_browser_session(app, host).await
     }
 }
 fn manifest(id: &str, html: &str) -> Result<SerialManifest> {
@@ -134,7 +173,7 @@ impl Source for RoyalRoad {
             .append_pair("title", query)
             .append_pair("page", &page.max(1).to_string())
             .finish();
-        let html = h::fetch(&self.cf, ORIGIN, &format!("/fictions/search?{q}"), None).await?;
+        let html = self.transport.fetch_path(&format!("/fictions/search?{q}"), None).await?;
         h::search(
             &html,
             ORIGIN,
@@ -147,12 +186,12 @@ impl Source for RoyalRoad {
         h::numeric(id)?;
         manifest(
             id,
-            &h::fetch(&self.cf, ORIGIN, &format!("/fiction/{id}"), None).await?,
+            &self.transport.fetch_path(&format!("/fiction/{id}"), None).await?,
         )
     }
     async fn get_chapter_html(&self, chapter: &SerialChapterRef) -> Result<SerialChapterHtml> {
         let source_url = chapter_url(chapter)?;
-        let html = h::fetch(&self.cf, ORIGIN, &source_url, None).await?;
+        let html = self.transport.fetch_path(&source_url, None).await?;
         Ok(SerialChapterHtml {
             chapter_id: chapter.id.clone(),
             source_url,
@@ -170,7 +209,7 @@ impl Source for RoyalRoad {
         Err(h::unsupported())
     }
     async fn health_check(&self) -> Result<super::SourceHealth> {
-        h::fetch(&self.cf, ORIGIN, "/fictions/search", None).await?;
+        self.transport.fetch_path("/fictions/search", None).await?;
         Ok(super::SourceHealth::Available)
     }
 }
@@ -207,5 +246,18 @@ mod tests {
         assert!(chapter_url(&chapter).is_err());
         chapter.url = "https://evil.test/fiction/chapter/20".into();
         assert!(chapter_url(&chapter).is_err());
+    }
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn verification_probe_requires_real_royalroad_html() {
+        assert!(!verification_probe_valid(
+            r#"{"status":403,"html":"<title>Just a moment...</title>"}"#
+        ));
+        assert!(!verification_probe_valid(
+            r#"{"status":200,"html":"<title>Just a moment...</title><div id='challenge-form'></div>"}"#
+        ));
+        assert!(verification_probe_valid(
+            r#"{"status":200,"html":"<div class='fiction-list'><a href='/fiction/42/test'>Test</a></div>"}"#
+        ));
     }
 }

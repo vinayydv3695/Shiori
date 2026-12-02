@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { X, Download, Server, HardDrive, ShieldCheck, Search, Loader2 } from 'lucide-react'
 import { api } from '@/lib/tauri'
+import { getErrorMessage } from '@/lib/errors'
 
 export interface MagnetSource {
   title: string
@@ -75,8 +76,7 @@ export function MagnetSourcesModal({ isOpen, onClose, query, type, onAddMagnetTo
       } catch (err) {
         if (mounted) {
           console.error('Failed to fetch magnet sources:', err)
-          const msg = err instanceof Error ? err.message : typeof err === 'object' ? JSON.stringify(err) : String(err)
-          setError(msg)
+          setError(getErrorMessage(err))
         }
       } finally {
         if (mounted) setLoading(false)
@@ -208,8 +208,7 @@ export function MagnetSourcesModal({ isOpen, onClose, query, type, onAddMagnetTo
                                   await api.annasArchiveSendToTorbox(md5, s.title)
                                   setImportedMd5s(prev => ({ ...prev, [md5]: true }))
                                 } catch (err) {
-                                  const msg = err instanceof Error ? err.message : typeof err === 'object' && err !== null ? JSON.stringify(err) : String(err)
-                                  setFetchErrors(prev => ({ ...prev, [md5]: msg }))
+                                  setFetchErrors(prev => ({ ...prev, [md5]: getErrorMessage(err) }))
                                 } finally {
                                   setFetchingMd5(null)
                                 }

@@ -489,7 +489,7 @@ export function OnlineMangaView() {
     let cancelled = false;
     const activeTimeouts = new Set<number>();
     const isBrowserRpcSource = BROWSER_RPC_SOURCES.has(activeSource.id);
-    const rowTimeoutMs = isBrowserRpcSource ? 30_000 : 15_000;
+    const rowTimeoutMs = isBrowserRpcSource ? 45_000 : 15_000;
     const rowTimeoutSecs = Math.round(rowTimeoutMs / 1000);
 
     // We want to reload if the source changes, so we reset initialized if it changed
@@ -971,11 +971,7 @@ export function OnlineMangaView() {
       }
     } catch (err) {
       console.warn("[CF] verify failed:", err);
-      setCfVerifyMsg(
-        `Verification failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      setCfVerifyMsg(`Verification failed: ${getErrorMessage(err)}`);
     } finally {
       setCfVerifying(false);
     }
@@ -1024,7 +1020,7 @@ export function OnlineMangaView() {
       } catch (err) {
         logger.error("Failed to load MangaDex chapters:", err);
         setPluginError(
-          err instanceof Error ? err.message : "Failed to load chapters",
+          getErrorMessage(err) || "Failed to load chapters",
         );
         setChapters([]);
       } finally {

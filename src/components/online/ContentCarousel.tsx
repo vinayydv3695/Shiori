@@ -5,7 +5,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { useInView } from 'react-intersection-observer';
 import { getProxyUrl } from '@/lib/tauri';
-import { inferCoverSourceId } from '@/online-books/coverHostHealth';
+import {
+  ensureCoverHostReady,
+  inferCoverSourceId,
+  isCoverHostCoolingDown,
+  recordCoverHostFailure,
+  recordCoverHostSuccess,
+  requiresColdHostProbe,
+} from '@/online-books/coverHostHealth';
 
 export interface CarouselItem {
   id: string;
@@ -39,11 +46,39 @@ const CarouselCard = memo(function CarouselCard({
     rootMargin: '200px',
   });
   const [imgError, setImgError] = useState(false);
+  const [proxyCover, setProxyCover] = useState<string | undefined>(undefined);
 
   // Lazy render the image only when card comes close to viewport
   const visible = inView;
-  const resolvedSource = sourceId || (item.coverUrl ? inferCoverSourceId(item.coverUrl) : null) || 'generic';
-  const proxyCover = item.coverUrl ? getProxyUrl(resolvedSource, item.coverUrl) : undefined;
+  useEffect(() => {
+    setImgError(false);
+    if (!visible || !item.coverUrl) {
+      setProxyCover(undefined);
+      return;
+    }
+    const resolvedSource = sourceId || inferCoverSourceId(item.coverUrl) || 'generic';
+    const candidate = getProxyUrl(resolvedSource, item.coverUrl);
+    if (isCoverHostCoolingDown(candidate)) {
+      setProxyCover(undefined);
+      setImgError(true);
+      return;
+    }
+    if (requiresColdHostProbe(candidate)) {
+      let active = true;
+      setProxyCover(undefined);
+      void ensureCoverHostReady(candidate).then((ready) => {
+        if (!active) return;
+        if (ready) {
+          setProxyCover(candidate);
+        } else {
+          setProxyCover(undefined);
+          setImgError(true);
+        }
+      });
+      return () => { active = false; };
+    }
+    setProxyCover(candidate);
+  }, [visible, item.coverUrl, sourceId]);
 
   return (
     <button
@@ -59,7 +94,11 @@ const CarouselCard = memo(function CarouselCard({
           <img
             src={proxyCover}
             alt={item.title}
-            onError={() => setImgError(true)}
+            onLoad={() => recordCoverHostSuccess(proxyCover)}
+            onError={() => {
+              recordCoverHostFailure(proxyCover);
+              setImgError(true);
+            }}
             className="w-full h-full object-cover transition-transform duration-300 group-hover/item:scale-105"
             loading="lazy"
             decoding="async"

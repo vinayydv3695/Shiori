@@ -5,6 +5,7 @@ import { useToastStore } from '@/store/toastStore';
 import { useBookOpen } from '@/hooks/useBookOpen';
 import { api, type Book } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 
 /**
  * Encapsulates all book-level action handlers that were inlined in App.tsx:
@@ -90,7 +91,7 @@ export function useBookActions(books: Book[]) {
       logger.error('Auto-grouping failed:', error);
       useToastStore.getState().addToast({
         title: 'Auto-grouping failed',
-        description: String(error),
+        description: getErrorMessage(error),
         variant: 'error',
       });
     }

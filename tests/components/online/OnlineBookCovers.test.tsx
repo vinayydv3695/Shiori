@@ -5,12 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LazyCover } from '../../../src/components/online/LazyCover';
 import { ModernBookCard } from '../../../src/components/online/ModernBookCard';
 import { OnlineBookSidePanel } from '../../../src/components/online/OnlineBookSidePanel';
+import { resetCoverHostHealthForTests } from '../../../src/online-books/coverHostHealth';
 
-const { fetchCoverForBook, getProxyUrl } = vi.hoisted(() => ({
+const { fetchCoverForBook, getProxyUrl, mockInvoke } = vi.hoisted(() => ({
  fetchCoverForBook: vi.fn(),
  getProxyUrl: vi.fn((_source: string, url: string) => url),
+ mockInvoke: vi.fn(),
 }));
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mockInvoke }));
 vi.mock('../../../src/online-books/openlibrary/api', () => ({ fetchCoverForBook }));
 vi.mock('../../../src/lib/tauri', () => ({ getProxyUrl, api: {} }));
 vi.mock('../../../src/store/onlineDownloadStore', () => ({
@@ -28,11 +31,16 @@ vi.mock('framer-motion', () => ({
 
 afterEach(() => {
  cleanup();
+ resetCoverHostHealthForTests();
+ delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
  vi.unstubAllGlobals();
 });
 
 beforeEach(() => {
  vi.clearAllMocks();
+ resetCoverHostHealthForTests();
+ delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
+ mockInvoke.mockResolvedValue(true);
  fetchCoverForBook.mockResolvedValue(null);
   vi.stubGlobal('IntersectionObserver', class {
     observe(target: Element) { this.callback([{ isIntersecting: true, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
@@ -115,6 +123,41 @@ describe('online book covers', () => {
     const image = await screen.findByRole('img');
     fireEvent.error(image);
     expect(onError).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('img')).toBeNull();
+  });
+
+  it('never renders an unprobed Gutenberg <img> when transitioning from offscreen to visible during 503 cooldown', async () => {
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    mockInvoke.mockResolvedValue(false);
+    let notifyIntersect: IntersectionObserverCallback | null = null;
+    vi.stubGlobal('IntersectionObserver', class {
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+      constructor(callback: IntersectionObserverCallback) { notifyIntersect = callback; }
+    });
+
+    const gutenbergCover = 'https://www.gutenberg.org/cache/epub/43/pg43.cover.medium.jpg';
+    render(
+      <ModernBookCard
+        id="gutenberg-43"
+        title="Dr. Jekyll"
+        author="Stevenson"
+        coverUrl={gutenbergCover}
+        sourceId="gutenberg"
+      />,
+    );
+
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    await act(async () => {
+      notifyIntersect?.([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    });
+
+    expect(mockInvoke).toHaveBeenCalledWith('probe_cover_host', { url: gutenbergCover });
+    expect(screen.queryByRole('img')).toBeNull();
+    await waitFor(() => expect(fetchCoverForBook).toHaveBeenCalledWith('Dr. Jekyll', 'Stevenson'));
     expect(screen.queryByRole('img')).toBeNull();
   });
 });

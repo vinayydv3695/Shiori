@@ -19,13 +19,14 @@ let responseHooks = 0;
 let errorHooks = 0;
 let expireOnce = false;
 let apiCalls = 0;
+let encryptedMode = false;
 const serialize = request => {
   const url = new URL(request.baseURL + request.url, 'https://mangafire.to');
   for (const [key, value] of Object.entries(request.params)) url.searchParams.set(key, value);
   return url.pathname + url.search;
 };
 const context = vm.createContext({
-  URL, URLSearchParams,
+  URL, URLSearchParams, TextDecoder, TextEncoder, ArrayBuffer,
   location: { origin: 'https://mangafire.to', href: 'https://mangafire.to/browse' },
   document: { querySelectorAll: () => [{ src: main }] },
   __config: {}, __build: 'current',
@@ -36,10 +37,19 @@ const context = vm.createContext({
       a: async (request, getUri) => {
         assert.ok(getUri(request).startsWith('/api/v2/'));
         assert.equal(request.headers.Accept, 'application/json');
+        if (encryptedMode) request.responseType = 'arraybuffer';
         signed = true;
         return request;
       },
-      r: () => { responseHooks++; },
+      r: response => {
+        responseHooks++;
+        if (response?.data instanceof ArrayBuffer) {
+          const decoded = new TextDecoder().decode(response.data);
+          // Simulated XOR cipher (reverse of fetch encoder below) -> JSON
+          const unmasked = [...decoded].map(c => String.fromCharCode(c.charCodeAt(0) ^ 7)).join('');
+          response.data = JSON.parse(unmasked);
+        }
+      },
       i: () => { errorHooks++; }, o: () => { errorHooks++; },
       s: class extends Error {
         constructor(message, code, config, request, response) {
@@ -73,8 +83,19 @@ const context = vm.createContext({
       expireOnce = false;
       return {ok: false, status: 401, headers: new Map(), text: async () => '{"code":"token_expired"}'};
     }
+    const raw = typeof apiResponse === 'string' ? apiResponse : JSON.stringify(apiResponse);
+    if (encryptedMode) {
+      const masked = [...raw].map(c => String.fromCharCode(c.charCodeAt(0) ^ 7)).join('');
+      const buf = new TextEncoder().encode(masked).buffer;
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: new Map([['x-enc', '1'], ['content-type', 'application/octet-stream']]),
+        arrayBuffer: async () => buf,
+      };
+    }
     return { ok: status >= 200 && status < 300, status, headers: new Map(),
-      text: async () => typeof apiResponse === 'string' ? apiResponse : JSON.stringify(apiResponse) };
+      text: async () => raw };
   }
 });
 context.window = context;
@@ -116,6 +137,12 @@ apiResponse = {code: 'token_expired'};
 const beforePersistentExpiry = apiCalls;
 await assert.rejects(context.myAxios.get(fixture.routes.search), /session expired/);
 assert.equal(apiCalls - beforePersistentExpiry, 2, 'persistent expiry does not loop');
+status = 200;
+apiResponse = fixture.browse;
+encryptedMode = true;
+const encryptedResponse = await context.myAxios.get(fixture.routes.browse);
+assert.deepEqual(JSON.parse(JSON.stringify(encryptedResponse.data)), fixture.browse);
+encryptedMode = false;
 context.myAxios = undefined;
 context.__config = undefined;
 await assert.rejects(context.__shioriResolveClient(), /API bootstrap unsupported/);

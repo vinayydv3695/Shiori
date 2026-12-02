@@ -61,7 +61,7 @@ export const ModernBookCard = memo(function ModernBookCard({
   const [isVisible, setIsVisible] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
   const [imgError, setImgError] = useState(false);
-  const [proxyUrl, setProxyUrl] = useState<string | null>(coverUrl || null);
+  const [proxyUrl, setProxyUrl] = useState<string | null>(null);
   const fallbackAttempted = useRef('');
   
   const downloadState = useOnlineDownloadStore((state) => state.downloads[id]);
@@ -112,7 +112,9 @@ export const ModernBookCard = memo(function ModernBookCard({
     }
 
     if (!isVisible) {
-      setProxyUrl(resolvedUrl);
+      // Never pre-populate an unprobed cover URL while offscreen; otherwise flipping
+      // isVisible to true would emit an unprobed <img> request before ensureCoverHostReady runs.
+      setProxyUrl(null);
       setImgError(false);
       setImgLoaded(false);
       return;

@@ -5,6 +5,7 @@ import { Download, Loader2, X, AlertTriangle } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { downloadAndImportLibgen } from '@/online-books/libgen/importer';
 import { useToast } from '@/store/toastStore';
+import { getErrorMessage } from '@/lib/errors';
 import { useBookOpen } from '@/hooks/useBookOpen';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { DownloadProgressBar } from './DownloadProgressBar';
@@ -149,7 +150,7 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
         showErrorToast('Import Failed', result.failed[0][1] || 'Unknown error occurred.');
       }
     } catch (err) {
-      showErrorToast('Download Failed', err instanceof Error ? err.message : 'Unknown error');
+      showErrorToast('Download Failed', getErrorMessage(err));
     } finally {
       setIsDownloading(false);
     }
@@ -195,7 +196,7 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
       window.dispatchEvent(new CustomEvent('open-book', { detail: { bookId: foundBook.id } }));
       onOpenChange(false);
     } catch (err) {
-      showErrorToast('Failed to Open Reader', err instanceof Error ? err.message : 'Unknown error');
+      showErrorToast('Failed to Open Reader', getErrorMessage(err));
     } finally {
       setIsReading(false);
     }

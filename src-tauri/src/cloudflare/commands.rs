@@ -126,6 +126,16 @@ pub async fn cf_solve(
                 .ok_or_else(|| ShioriError::Other("ToonGod source state not attached".into()))?;
             (source.verify_browser_session(app.clone(), &host).await?, true)
         }
+        Some(BrowserVerifyTarget::RoyalRoad) => {
+            let source = app.try_state::<Arc<crate::sources::royalroad::RoyalRoad>>()
+                .ok_or_else(|| ShioriError::Other("RoyalRoad source state not attached".into()))?;
+            (source.verify_browser_session(app.clone(), &host).await?, true)
+        }
+        Some(BrowserVerifyTarget::ScribbleHub) => {
+            let source = app.try_state::<Arc<crate::sources::scribblehub::ScribbleHub>>()
+                .ok_or_else(|| ShioriError::Other("ScribbleHub source state not attached".into()))?;
+            (source.verify_browser_session(app.clone(), &host).await?, true)
+        }
         None => (
             solve(&url, &host, &cfg, Some(&app)).await
                 .map_err(|e| ShioriError::Other(format!("CF solve failed: {e}")))?,
@@ -316,6 +326,8 @@ enum BrowserVerifyTarget {
     MangaFire,
     ManhwaRead,
     ToonGod,
+    RoyalRoad,
+    ScribbleHub,
 }
 
 fn browser_verify_target(host: &str) -> Option<BrowserVerifyTarget> {
@@ -323,6 +335,8 @@ fn browser_verify_target(host: &str) -> Option<BrowserVerifyTarget> {
         "mangafire.to" | "www.mangafire.to" => Some(BrowserVerifyTarget::MangaFire),
         "manhwaread.com" | "www.manhwaread.com" => Some(BrowserVerifyTarget::ManhwaRead),
         "toongod.org" | "www.toongod.org" => Some(BrowserVerifyTarget::ToonGod),
+        "royalroad.com" | "www.royalroad.com" => Some(BrowserVerifyTarget::RoyalRoad),
+        "scribblehub.com" | "www.scribblehub.com" => Some(BrowserVerifyTarget::ScribbleHub),
         _ => None,
     }
 }
@@ -342,6 +356,8 @@ pub(crate) fn session_headers_for_image(
     let base_domain = match source_id {
         "mangafire" => "mangafire.to",
         "manhwaread" => "manhwaread.com",
+        "royalroad" => "royalroad.com",
+        "scribblehub" => "scribblehub.com",
         "toongod" => "toongod.org",
         "toonily" => "toonily.com",
         _ => return None,
@@ -386,7 +402,97 @@ mod tests {
             super::browser_verify_target("www.toongod.org"),
             Some(super::BrowserVerifyTarget::ToonGod)
         );
+        assert_eq!(
+            super::browser_verify_target("www.royalroad.com"),
+            Some(super::BrowserVerifyTarget::RoyalRoad)
+        );
+        assert_eq!(
+            super::browser_verify_target("royalroad.com"),
+            Some(super::BrowserVerifyTarget::RoyalRoad)
+        );
+        assert_eq!(
+            super::browser_verify_target("www.scribblehub.com"),
+            Some(super::BrowserVerifyTarget::ScribbleHub)
+        );
+        assert_eq!(
+            super::browser_verify_target("scribblehub.com"),
+            Some(super::BrowserVerifyTarget::ScribbleHub)
+        );
         assert_eq!(super::browser_verify_target("evil.toongod.org"), None);
+        assert_eq!(super::browser_verify_target("evil.royalroad.com"), None);
+        assert_eq!(super::browser_verify_target("evil.scribblehub.com"), None);
+    }
+
+    #[test]
+    fn session_headers_for_image_supports_royalroad_and_scribblehub_and_blocks_foreign() {
+        use crate::cloudflare::session::{CfSession, SessionStore, StoredCookie};
+
+        let dir = std::env::temp_dir().join(format!(
+            "shiori_cf_img_headers_{}",
+            std::process::id()
+        ));
+        let store = SessionStore::new(&dir).expect("temp session store");
+        let make_cookie = |domain: &str| StoredCookie {
+            name: "cf_clearance".to_string(),
+            value: "token123".to_string(),
+            domain: domain.to_string(),
+            path: "/".to_string(),
+            expires: 0,
+            http_only: true,
+            secure: true,
+            same_site: None,
+        };
+        store
+            .save(CfSession::new(
+                "www.scribblehub.com",
+                vec![make_cookie(".scribblehub.com")],
+                "Mozilla/5.0 TestUA",
+            ))
+            .expect("save scribblehub session");
+        store
+            .save(CfSession::new(
+                "www.royalroad.com",
+                vec![make_cookie(".royalroad.com")],
+                "Mozilla/5.0 TestUA",
+            ))
+            .expect("save royalroad session");
+
+        let sh_headers = super::session_headers_for_image(
+            &store,
+            "scribblehub",
+            "https://cdn.scribblehub.com/images/cover.jpg",
+        );
+        assert_eq!(
+            sh_headers,
+            Some((
+                "Mozilla/5.0 TestUA".to_string(),
+                "cf_clearance=token123".to_string()
+            ))
+        );
+
+        let rr_headers = super::session_headers_for_image(
+            &store,
+            "royalroad",
+            "https://www.royalroad.com/covers/book.jpg",
+        );
+        assert_eq!(
+            rr_headers,
+            Some((
+                "Mozilla/5.0 TestUA".to_string(),
+                "cf_clearance=token123".to_string()
+            ))
+        );
+
+        assert_eq!(
+            super::session_headers_for_image(
+                &store,
+                "scribblehub",
+                "https://evil.com/cover.jpg",
+            ),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

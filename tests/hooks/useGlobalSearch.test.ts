@@ -445,4 +445,50 @@ describe('useGlobalSearch', () => {
     }]);
     expect(result.current.error).toBeNull();
   });
+
+  it('surfaces verification warning when Scribble Hub rejects with a structured Tauri ShioriError object', async () => {
+    useSourceStore.setState({ sources: [...useSourceStore.getState().sources, {
+      id: 'scribblehub', name: 'Scribble Hub', kind: 'books', enabled: true, description: '', status: 'active',
+      implemented: true, website: 'https://www.scribblehub.com',
+    }] });
+    searchWithMeta.mockRejectedValueOnce({
+      kind: 'source',
+      sourceKind: 'cloudflareChallenge',
+      message: 'Cloudflare is blocking this source.',
+      userMessage: 'Cloudflare is blocking this source. Use Verify in browser.',
+      suggestions: [],
+      technicalDetails: 'Source(CloudflareChallenge)',
+    });
+
+    const { result } = renderHook(() => useGlobalSearch());
+    await act(async () => result.current.search('fantasy', 1, undefined, 'scribblehub'));
+
+    expect(result.current.sourceWarnings).toEqual([{
+      sourceId: 'scribblehub',
+      message: 'Verification is required to search Scribble Hub: Cloudflare is blocking this source. Use Verify in browser.',
+      verificationUrl: 'https://www.scribblehub.com',
+    }]);
+    expect(result.current.error).toBeNull();
+  });
+
+  it('surfaces non-Cloudflare structured errors instead of silent empty results on dedicated serial source tabs', async () => {
+    useSourceStore.setState({ sources: [...useSourceStore.getState().sources, {
+      id: 'royalroad', name: 'Royal Road', kind: 'books', enabled: true, description: '', status: 'active',
+      implemented: true, website: 'https://www.royalroad.com',
+    }] });
+    searchWithMeta.mockRejectedValueOnce({
+      kind: 'source',
+      sourceKind: 'accessDenied',
+      message: 'The source denied access to this content.',
+      userMessage: 'The source denied access to this content.',
+      suggestions: [],
+      technicalDetails: 'Source(AccessDenied)',
+    });
+
+    const { result } = renderHook(() => useGlobalSearch());
+    await act(async () => result.current.search('fantasy', 1, undefined, 'royalroad'));
+
+    expect(result.current.error).toBe('The source denied access to this content.');
+    expect(result.current.sourceWarnings).toEqual([]);
+  });
 });

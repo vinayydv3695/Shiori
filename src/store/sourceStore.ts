@@ -386,12 +386,13 @@ export const useSourceStore = create<SourceStore>()(
             if (!meta) {
               return DEFAULT_SOURCE_IDS.has(source.id) ? source : null;
             }
+            const website = meta.baseUrl || meta.base_url;
             return {
               ...source,
               enabled: source.enabled,
               implemented: true,
               name: source.name || meta.name,
-              website: source.website || meta.base_url || undefined,
+              website: source.website || website || undefined,
             };
           })
           .filter((source): source is SourceConfig => source !== null);
@@ -400,15 +401,17 @@ export const useSourceStore = create<SourceStore>()(
         for (const meta of metas) {
           if (IS_STORE_BUILD && STORE_RESTRICTED_SOURCE_IDS.has(meta.id)) continue;
           if (nextSources.some((source) => source.id === meta.id)) continue;
+          const rawKind = (meta.contentType ?? meta.content_type ?? '').toLowerCase();
+          const website = meta.baseUrl || meta.base_url;
           nextSources.push({
             id: meta.id,
             name: meta.name,
-            kind: meta.content_type === 'Manga' ? 'manga' : 'books',
+            kind: rawKind === 'manga' ? 'manga' : 'books',
             enabled: true,
             description: '',
             status: 'active',
             implemented: true,
-            website: meta.base_url || undefined,
+            website: website || undefined,
           });
         }
 

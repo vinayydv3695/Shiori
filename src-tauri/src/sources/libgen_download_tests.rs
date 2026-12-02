@@ -38,6 +38,7 @@ fn libgen_verified_session_headers_are_paired_and_host_scoped() {
     for foreign in [
         "https://library.lol/main/test",
         "https://download.library.lol/book.epub",
+        "https://cdn3.booksdl.lc/get.php?md5=0123456789abcdef0123456789abcdef&key=abc",
         "http://libgen.li/get.php",
     ] {
         assert_eq!(
@@ -145,5 +146,103 @@ async fn libgen_http_redirect_status_and_challenge_regression() {
         .unwrap_err()
         .to_string()
         .contains("403"));
+    server.join().unwrap();
+}
+
+#[test]
+fn libgen_trusts_booksdl_lc_and_org_cdns_without_allowing_spoofed_hosts() {
+    for allowed in [
+        "https://cdn1.booksdl.org/get.php?md5=0123456789abcdef0123456789abcdef&key=a",
+        "https://cdn2.booksdl.lc/get.php?md5=0123456789abcdef0123456789abcdef&key=a",
+        "https://cdn3.booksdl.lc/get.php?md5=0123456789abcdef0123456789abcdef&key=a",
+        "https://CDN4.BOOKSDL.LC/get.php?md5=0123456789abcdef0123456789abcdef&key=a",
+        "https://libgen.lc/ads.php?md5=0123456789abcdef0123456789abcdef",
+    ] {
+        let parsed = reqwest::Url::parse(allowed).unwrap();
+        assert!(
+            LibgenSource::trusted_download_url(&parsed),
+            "expected trusted CDN URL: {allowed}"
+        );
+    }
+
+    for rejected in [
+        "https://evilbooksdl.lc/get.php",
+        "https://booksdl.lc.evil.com/get.php",
+        "https://user:pass@cdn3.booksdl.lc/get.php",
+        "https://127.0.0.1/get.php",
+        "file:///etc/passwd",
+    ] {
+        let parsed = reqwest::Url::parse(rejected).unwrap();
+        assert!(
+            !LibgenSource::trusted_download_url(&parsed),
+            "expected untrusted URL rejection: {rejected}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn reqwest_read_timeout_survives_slow_stream_where_total_timeout_decodes_error() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut req = [0; 4096];
+            let _ = socket.read(&mut req);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/epub+zip\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
+            );
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(350));
+            let _ = socket.write_all(b"world");
+            let _ = socket.flush();
+        }
+    });
+
+    // Total timeout < stream duration triggers reqwest body error (`error decoding response body`).
+    let total_limited = reqwest::Client::builder()
+        .timeout(Duration::from_millis(150))
+        .build()
+        .unwrap();
+    let mut resp = total_limited
+        .get(format!("http://{address}/book.epub"))
+        .send()
+        .await
+        .unwrap();
+    let mut total_bytes = Vec::new();
+    let mut saw_err = None;
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => total_bytes.extend_from_slice(&chunk),
+            Ok(None) => break,
+            Err(e) => {
+                saw_err = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    assert!(
+        saw_err.is_some(),
+        "expected total-timeout client to fail mid-stream"
+    );
+
+    // Connect + per-read idle timeout allows slower multi-chunk streaming when chunks keep arriving.
+    let stream_client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .read_timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let mut ok_resp = stream_client
+        .get(format!("http://{address}/book.epub"))
+        .send()
+        .await
+        .unwrap();
+    let mut downloaded = Vec::new();
+    while let Some(chunk) = ok_resp.chunk().await.unwrap() {
+        downloaded.extend_from_slice(&chunk);
+    }
+    assert_eq!(&downloaded, b"helloworld");
     server.join().unwrap();
 }

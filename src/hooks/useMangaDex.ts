@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { pluginApi, type Chapter as PluginChapter, type SearchResult as PluginSearchResult } from '@/lib/pluginSources';
 
 export interface MangaDexManga {
@@ -82,7 +83,7 @@ export function useMangaDex() {
           limit: responseLimit,
         };
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'Failed to search MangaDex';
+        const errorMessage = getErrorMessage(err) || 'Failed to search MangaDex';
         logger.error('MangaDex search failed:', err);
         setError(errorMessage);
         return { data: [], total: 0, offset: 0, limit };
@@ -107,7 +108,7 @@ export function useMangaDex() {
         const browseResults = await pluginApi.browse('mangadex', mode, page, limit);
         return parsePluginSearchResults(browseResults);
       } catch (err) {
-        const errorMessage = err instanceof Error ? err.message : 'Failed to browse MangaDex';
+        const errorMessage = getErrorMessage(err) || 'Failed to browse MangaDex';
         logger.error('MangaDex browse failed:', err);
         setError(errorMessage);
         return [];
@@ -124,7 +125,7 @@ export function useMangaDex() {
       const chapterList = await pluginApi.getChapters('mangadex', mangaId);
       return parsePluginChapters(chapterList);
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to get chapters';
+      const errorMessage = getErrorMessage(err) || 'Failed to get chapters';
       logger.error('MangaDex chapters failed:', err);
       setError(errorMessage);
       return [];

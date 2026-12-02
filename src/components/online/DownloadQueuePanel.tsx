@@ -6,6 +6,8 @@ import { useOnlineDownloadStore, type DownloadProgress } from '@/store/onlineDow
 import { api, type SourceDownloadJob } from '@/lib/tauri';
 import { listen } from '@tauri-apps/api/event';
 import { solveCfChallenge } from '@/cloudflare';
+import { getErrorMessage } from '@/lib/errors';
+import { useToastStore } from '@/store/toastStore';
 import { DownloadProgressBar } from './DownloadProgressBar';
 import { cn } from '@/lib/utils';
 import { AppTooltip } from '@/components/ui/tooltip';
@@ -144,8 +146,31 @@ export function DownloadQueuePanel() {
     let unlisten: (() => void) | undefined;
     const eventJobIds = new Set<string>();
     const subscription = listen<SourceDownloadJob>('online-download-job-progress', (event) => {
-      eventJobIds.add(event.payload.jobId);
-      useOnlineDownloadStore.getState().setSourceDownloadJob(event.payload);
+      const job = event.payload;
+      const previous = useOnlineDownloadStore.getState().downloads[job.jobId];
+      eventJobIds.add(job.jobId);
+      useOnlineDownloadStore.getState().setSourceDownloadJob(job);
+      const isFailurePause =
+        job.status === 'paused' &&
+        Boolean(job.reason) &&
+        job.reason !== 'Paused by user' &&
+        !job.reason?.startsWith('Interrupted;');
+      if (
+        (job.status === 'error' || isFailurePause) &&
+        (previous?.status !== job.status || previous?.reason !== job.reason)
+      ) {
+        const needsVerify = Boolean(job.reason && /cloudflare|verification|verify|403/i.test(job.reason));
+        useToastStore.getState().addToast({
+          title: job.status === 'error'
+            ? `Download Failed: ${job.title}`
+            : needsVerify
+              ? `Verification Required: ${job.title}`
+              : `Download Paused: ${job.title}`,
+          description: job.reason || 'Download could not continue.',
+          variant: 'error',
+          duration: 6000,
+        });
+      }
     });
 
     void subscription.then(async (stopListening) => {
@@ -201,7 +226,7 @@ export function DownloadQueuePanel() {
     } catch (error) {
       const current = useOnlineDownloadStore.getState().downloads[jobId];
       if (current) useOnlineDownloadStore.getState().setDownload(jobId, {
-        ...current, status: 'error', error: error instanceof Error ? error.message : String(error),
+        ...current, status: 'error', error: getErrorMessage(error),
       });
     }
   };
@@ -338,7 +363,15 @@ export function DownloadQueuePanel() {
                   onResume={entry.jobType === 'serialEpub' && ['paused', 'error'].includes(entry.status)
                     ? () => void updateSourceJob(entry.target_id, 'resume') : undefined}
                   onVerify={entry.jobType === 'serialEpub' && entry.status === 'paused' && entry.verificationUrl
-                    ? () => void solveCfChallenge(entry.verificationUrl!, 'visible').catch((error) => console.error('Source verification failed:', error)) : undefined}
+                    ? () => void solveCfChallenge(entry.verificationUrl!, 'visible').catch((error) => {
+                      console.error('Source verification failed:', error);
+                      useToastStore.getState().addToast({
+                        title: 'Verification Failed',
+                        description: getErrorMessage(error),
+                        variant: 'error',
+                        duration: 5000,
+                      });
+                    }) : undefined}
                 />
               ))
             )}

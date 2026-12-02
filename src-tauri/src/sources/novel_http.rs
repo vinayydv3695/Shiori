@@ -1,4 +1,8 @@
 use super::{serial::SerialChapterRef, Chapter, SearchResult, SourceError};
+#[cfg(not(target_os = "android"))]
+use super::browser_rpc::{self, BrowserRpc};
+#[cfg(not(target_os = "android"))]
+use crate::cloudflare::session::CfSession;
 use crate::{
     cloudflare::client::CfClient,
     error::{Result, ShioriError},
@@ -8,6 +12,158 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
+#[cfg(not(target_os = "android"))]
+use std::sync::OnceLock;
+#[cfg(not(target_os = "android"))]
+use tokio::sync::RwLock;
+
+pub struct NovelTransport {
+    origin: &'static str,
+    source_name: &'static str,
+    #[cfg(not(target_os = "android"))]
+    rpc_label: &'static str,
+    #[cfg(not(target_os = "android"))]
+    allowed_hosts: &'static [&'static str],
+    #[cfg(not(target_os = "android"))]
+    verify_probe: &'static str,
+    #[cfg(not(target_os = "android"))]
+    verify_validate: fn(&str) -> bool,
+    cf: Arc<CfClient>,
+    #[cfg(not(target_os = "android"))]
+    app_handle: OnceLock<tauri::AppHandle>,
+    #[cfg(not(target_os = "android"))]
+    browser_rpc: RwLock<Option<Arc<BrowserRpc>>>,
+}
+
+impl NovelTransport {
+    pub fn new(
+        origin: &'static str,
+        source_name: &'static str,
+        rpc_label: &'static str,
+        allowed_hosts: &'static [&'static str],
+        verify_probe: &'static str,
+        verify_validate: fn(&str) -> bool,
+        cf: Arc<CfClient>,
+    ) -> Result<Self> {
+        url(origin, cf.base_url())?;
+        #[cfg(target_os = "android")]
+        let _ = (rpc_label, allowed_hosts, verify_probe, verify_validate);
+        Ok(Self {
+            origin,
+            source_name,
+            #[cfg(not(target_os = "android"))]
+            rpc_label,
+            #[cfg(not(target_os = "android"))]
+            allowed_hosts,
+            #[cfg(not(target_os = "android"))]
+            verify_probe,
+            #[cfg(not(target_os = "android"))]
+            verify_validate,
+            cf,
+            #[cfg(not(target_os = "android"))]
+            app_handle: OnceLock::new(),
+            #[cfg(not(target_os = "android"))]
+            browser_rpc: RwLock::new(None),
+        })
+    }
+
+    pub fn with_app_handle(self, app: tauri::AppHandle) -> Self {
+        #[cfg(not(target_os = "android"))]
+        let _ = self.app_handle.set(app);
+        #[cfg(target_os = "android")]
+        let _ = app;
+        self
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub async fn get_or_create_browser_rpc(&self, app: tauri::AppHandle) -> Result<Arc<BrowserRpc>> {
+        let mut slot = self.browser_rpc.write().await;
+        if let Some(rpc) = slot.as_ref() {
+            return Ok(rpc.clone());
+        }
+        let init_url = format!("{}/", self.origin.trim_end_matches('/'));
+        let rpc = Arc::new(BrowserRpc::new(
+            self.rpc_label,
+            &init_url,
+            browser_rpc::cf_wait_init_js(5),
+        )?);
+        rpc.attach(app);
+        *slot = Some(rpc.clone());
+        Ok(rpc)
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub async fn verify_browser_session(
+        &self,
+        app: tauri::AppHandle,
+        host: &str,
+    ) -> Result<CfSession> {
+        let allowed = self
+            .allowed_hosts
+            .iter()
+            .any(|expected| host.eq_ignore_ascii_case(expected));
+        if !allowed {
+            return Err(ShioriError::Other(format!(
+                "Unexpected {} verification host",
+                self.source_name
+            )));
+        }
+        self.get_or_create_browser_rpc(app)
+            .await?
+            .verify_browser_session(host, self.verify_probe, self.verify_validate)
+            .await
+    }
+
+    pub async fn fetch_path(&self, path: &str, body: Option<String>) -> Result<String> {
+        let target = url(self.origin, path)?;
+
+        #[cfg(not(target_os = "android"))]
+        let method = if body.is_some() { "POST" } else { "GET" };
+
+        #[cfg(not(target_os = "android"))]
+        if target.starts_with("https://") {
+            if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
+                if rpc.is_warm() {
+                    return browser_rpc::fetch_html(
+                        &rpc,
+                        self.source_name,
+                        self.allowed_hosts,
+                        method,
+                        &target,
+                        body.as_deref(),
+                    )
+                    .await;
+                }
+            }
+        }
+
+        match fetch(&self.cf, self.origin, path, body.clone()).await {
+            Ok(html) => Ok(html),
+            Err(err) => {
+                #[cfg(not(target_os = "android"))]
+                if matches!(err, ShioriError::Source(SourceError::CloudflareChallenge))
+                    && target.starts_with("https://")
+                {
+                    if let Some(app) = self.app_handle.get().cloned() {
+                        let rpc = self.get_or_create_browser_rpc(app).await?;
+                        return browser_rpc::fetch_html(
+                            &rpc,
+                            self.source_name,
+                            self.allowed_hosts,
+                            method,
+                            &target,
+                            body.as_deref(),
+                        )
+                        .await;
+                    }
+                }
+                #[cfg(target_os = "android")]
+                let _ = (&self.source_name, &target);
+                Err(err)
+            }
+        }
+    }
+}
 
 pub fn selector(s: &str) -> Selector {
     Selector::parse(s).expect("static novel selector")
@@ -75,9 +231,15 @@ pub fn search(
         let Some(href) = a.value().attr("href") else {
             continue;
         };
-        let absolute = url(origin, href)?;
-        let parsed = url::Url::parse(&absolute).map_err(|_| SourceError::Parser)?;
-        let parts: Vec<_> = parsed.path_segments().ok_or(SourceError::Parser)?.collect();
+        let Ok(absolute) = url(origin, href) else {
+            continue;
+        };
+        let Ok(parsed) = url::Url::parse(&absolute) else {
+            continue;
+        };
+        let Some(parts) = parsed.path_segments().map(|s| s.collect::<Vec<_>>()) else {
+            continue;
+        };
         if parts.first() != Some(&marker) {
             continue;
         }
@@ -248,5 +410,16 @@ mod tests {
             assert!(!clean.contains("BUY NOW"));
             assert!(!clean.contains("NEXT PAGE"));
         }
+    }
+    #[test]
+    fn search_skips_off_origin_heading_links() {
+        let html = r#"
+            <h2><a href="https://facebook.com/royalroadl">Follow Us</a></h2>
+            <article><h2><a href="/fiction/42/clean-title">Clean Title</a></h2></article>
+            <h3><a href="mailto:help@example.org">Contact</a></h3>
+        "#;
+        let books = search(html, "https://www.royalroad.com", "royalroad", "h2 a[href], h3 a[href]", "fiction").unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0].id, "42");
     }
 }

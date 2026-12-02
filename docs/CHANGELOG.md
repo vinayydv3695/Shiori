@@ -1,3 +1,11 @@
+# Release Notes (v1.0.40)
+
+## LibGen Streaming Downloads, BrowserRpc Concurrency & Cover Gating
+
+- **LibGen & Book Download Streaming** — Added SSRF-guarded streaming requests (`connect_timeout` + idle `read_timeout` without a 30s total-body deadline) for LibGen and Gutenberg downloads, trusted `booksdl.lc` / `libgen.lc` CDN hosts while scoping `libgen.li` cookies, and added HTTP `Range` resume and retry handling for slow or interrupted CDN transfers.
+- **MangaFire, Royal Road & Scribble Hub** — Serialized `BrowserRpc` per-request title ACKs and respawn recovery, bounded MangaFire DOM/API waits, added desktop `BrowserRpc` transport and `BrowserVerifyTarget` support for Royal Road and Scribble Hub (including cover proxy cookies and origin-filtered search links), and fixed `[object Object]` error surfaces and camelCase `contentType` plugin filtering.
+- **Cover Gating & Local Font Boot** — Fixed `ModernBookCard` pre-populating unprobed cover URLs while offscreen, wired `coverHostHealth` gating and cooldown tracking into `OnlineBookSidePanel` and `ContentCarousel`, and removed external Google Fonts `<link>` tags so boot relies strictly on bundled local fonts and OS fallbacks.
+
 # Release Notes (v1.0.39)
 
 ## Online Sources, Serial Downloads & Cover Loading Resilience

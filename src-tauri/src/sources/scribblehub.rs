@@ -11,13 +11,56 @@ use async_trait::async_trait;
 use scraper::Html;
 use std::{collections::HashSet, sync::Arc};
 const ORIGIN: &str = "https://www.scribblehub.com";
+const ALLOWED_HOSTS: &[&str] = &["www.scribblehub.com", "scribblehub.com"];
+const VERIFY_PROBE: &str = "const r = await fetch('/?s=fantasy&post_type=fictionposts&paged=1', { credentials: 'include' }); const text = await r.text(); return JSON.stringify({ status: r.status, html: text });";
+
+fn verification_probe_valid(raw: &str) -> bool {
+    #[cfg(not(target_os = "android"))]
+    {
+        super::browser_rpc::parse_rpc_html_envelope("ScribbleHub", raw).is_ok_and(|html| {
+            html.contains("search_title")
+                || html.contains("search_main_box")
+                || html.contains("fic_title")
+                || html.contains("/series/")
+        })
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = raw;
+        false
+    }
+}
+
 pub struct ScribbleHub {
-    cf: Arc<CfClient>,
+    transport: h::NovelTransport,
 }
 impl ScribbleHub {
     pub fn new(cf: Arc<CfClient>) -> Result<Self> {
-        h::url(ORIGIN, cf.base_url())?;
-        Ok(Self { cf })
+        Ok(Self {
+            transport: h::NovelTransport::new(
+                ORIGIN,
+                "ScribbleHub",
+                "shiori-rpc-scribblehub",
+                ALLOWED_HOSTS,
+                VERIFY_PROBE,
+                verification_probe_valid,
+                cf,
+            )?,
+        })
+    }
+
+    pub fn with_app_handle(mut self, app: tauri::AppHandle) -> Self {
+        self.transport = self.transport.with_app_handle(app);
+        self
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub async fn verify_browser_session(
+        &self,
+        app: tauri::AppHandle,
+        host: &str,
+    ) -> Result<crate::cloudflare::session::CfSession> {
+        self.transport.verify_browser_session(app, host).await
     }
 }
 fn toc(html: &str) -> Result<Vec<SerialChapterRef>> {
@@ -117,7 +160,7 @@ impl Source for ScribbleHub {
             .append_pair("post_type", "fictionposts")
             .append_pair("paged", &page.max(1).to_string())
             .finish();
-        let html = h::fetch(&self.cf, ORIGIN, &format!("/?{q}"), None).await?;
+        let html = self.transport.fetch_path(&format!("/?{q}"), None).await?;
         h::search(
             &html,
             ORIGIN,
@@ -128,7 +171,7 @@ impl Source for ScribbleHub {
     }
     async fn get_serial_manifest(&self, id: &str) -> Result<SerialManifest> {
         h::numeric(id)?;
-        let html = h::fetch(&self.cf, ORIGIN, &format!("/series/{id}/"), None).await?;
+        let html = self.transport.fetch_path(&format!("/series/{id}/"), None).await?;
         let (title, author) = {
             let doc = Html::parse_document(&html);
             (h::text(&doc, ".fic_title"), h::text(&doc, ".auth_name_fic"))
@@ -136,15 +179,15 @@ impl Source for ScribbleHub {
         if title.is_empty() {
             return Err(SourceError::Parser.into());
         }
-        let all = h::fetch(
-            &self.cf,
-            ORIGIN,
-            "/wp-admin/admin-ajax.php",
-            Some(format!(
-                "action=wi_getreleases_pagination&pagenum=-1&mypostid={id}"
-            )),
-        )
-        .await?;
+        let all = self
+            .transport
+            .fetch_path(
+                "/wp-admin/admin-ajax.php",
+                Some(format!(
+                    "action=wi_getreleases_pagination&pagenum=-1&mypostid={id}"
+                )),
+            )
+            .await?;
         Ok(SerialManifest {
             source_id: "scribblehub".into(),
             content_id: id.into(),
@@ -160,7 +203,7 @@ impl Source for ScribbleHub {
     }
     async fn get_chapter_html(&self, chapter: &SerialChapterRef) -> Result<SerialChapterHtml> {
         let source_url = chapter_url(chapter)?;
-        let html = h::fetch(&self.cf, ORIGIN, &source_url, None).await?;
+        let html = self.transport.fetch_path(&source_url, None).await?;
         Ok(SerialChapterHtml {
             chapter_id: chapter.id.clone(),
             source_url,
@@ -178,7 +221,7 @@ impl Source for ScribbleHub {
         Err(h::unsupported())
     }
     async fn health_check(&self) -> Result<super::SourceHealth> {
-        h::fetch(&self.cf, ORIGIN, "/series-finder/", None).await?;
+        self.transport.fetch_path("/series-finder/", None).await?;
         Ok(super::SourceHealth::Available)
     }
 }
@@ -223,5 +266,18 @@ mod tests {
         assert!(chapter_url(&chapter).is_err());
         chapter.url = "file:///read/1-snow/chapter/10/".into();
         assert!(chapter_url(&chapter).is_err());
+    }
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn verification_probe_requires_real_scribblehub_html() {
+        assert!(!verification_probe_valid(
+            r#"{"status":403,"html":"<title>Just a moment...</title>"}"#
+        ));
+        assert!(!verification_probe_valid(
+            r#"{"status":200,"html":"<div></div>"}"#
+        ));
+        assert!(verification_probe_valid(
+            r#"{"status":200,"html":"<div class='search_main_box'><a href='/series/42/test/'>Test</a></div>"}"#
+        ));
     }
 }

@@ -1719,6 +1719,8 @@ pub async fn source_download_book(
     };
     emit("resolving", 0, None);
     let result = async {
+        use std::io::{Seek, SeekFrom};
+
         let cookie = app_handle.store("sources.json")
             .map_err(|e| ShioriError::Other(e.to_string()))?
             .get("libgen.authCookie").and_then(|value| value.as_str().map(str::to_owned));
@@ -1730,25 +1732,131 @@ pub async fn source_download_book(
         } else { fallback_download_dir(&app_handle) };
         tokio::fs::create_dir_all(&directory).await?;
         let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
-        let total = response.content_length();
+
+        let mut final_url = response.url().to_string();
+        let mut accepts_ranges = response
+            .headers()
+            .get(reqwest::header::ACCEPT_RANGES)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
+        let mut total = response.content_length();
         let mut downloaded = 0u64;
         let mut last_emit = Instant::now() - Duration::from_millis(250);
+        let ads_referer = format!("https://libgen.li/ads.php?md5={content_id}");
+
+        const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
+        let mut attempt = 0usize;
         loop {
+            let stream_err: ShioriError = loop {
+                if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(ShioriError::Other("download cancelled".into()));
+                }
+                let chunk = match tokio::time::timeout(Duration::from_secs(30), response.chunk()).await {
+                    Ok(Ok(Some(chunk))) => chunk,
+                    Ok(Ok(None)) => {
+                        if let Some(expected) = total {
+                            if downloaded < expected {
+                                break ShioriError::Other(format!(
+                                    "LibGen download ended prematurely ({downloaded} of {expected} bytes)"
+                                ));
+                            }
+                        }
+                        // Clean EOF; break outer retry loop.
+                        attempt = usize::MAX;
+                        break ShioriError::Other(String::new());
+                    }
+                    Ok(Err(e)) => {
+                        break ShioriError::Other(format!("LibGen download failed: {e}"));
+                    }
+                    Err(_) => {
+                        break ShioriError::Other("LibGen download stalled".into());
+                    }
+                };
+                downloaded += chunk.len() as u64;
+                if downloaded > 1024 * 1024 * 1024 {
+                    return Err(ShioriError::Other("Book exceeds 1 GiB download limit".into()));
+                }
+                temporary.write_all(&chunk)?;
+                if last_emit.elapsed() >= Duration::from_millis(250) {
+                    emit("downloading", downloaded, total);
+                    last_emit = Instant::now();
+                }
+            };
+
+            if attempt == usize::MAX {
+                break;
+            }
+            attempt += 1;
+            if attempt >= MAX_DOWNLOAD_ATTEMPTS {
+                return Err(stream_err);
+            }
+
+            tokio::time::sleep(Duration::from_millis(750 * attempt as u64)).await;
             if cancel.load(std::sync::atomic::Ordering::SeqCst) {
                 return Err(ShioriError::Other("download cancelled".into()));
             }
-            let chunk = tokio::time::timeout(Duration::from_secs(30), response.chunk()).await
-                .map_err(|_| ShioriError::Other("LibGen download stalled".into()))?
-                .map_err(|e| ShioriError::Other(format!("LibGen download failed: {e}")))?;
-            let Some(chunk) = chunk else { break };
-            downloaded += chunk.len() as u64;
-            if downloaded > 1024 * 1024 * 1024 {
-                return Err(ShioriError::Other("Book exceeds 1 GiB download limit".into()));
-            }
-            temporary.write_all(&chunk)?;
-            if last_emit.elapsed() >= Duration::from_millis(250) {
-                emit("downloading", downloaded, total);
-                last_emit = Instant::now();
+
+            // Resume via HTTP Range when the active CDN supports byte ranges and we already wrote
+            // valid prefix bytes; otherwise rewind and re-resolve a fresh download URL.
+            let resumed = if downloaded > 0 && accepts_ranges {
+                match source
+                    .fetch_stream_range(&final_url, &ads_referer, cookie.as_deref(), downloaded)
+                    .await
+                {
+                    Ok(next_resp)
+                        if next_resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
+                            && next_resp
+                                .headers()
+                                .get(reqwest::header::CONTENT_RANGE)
+                                .and_then(|v| v.to_str().ok())
+                                .is_some_and(|v| {
+                                    v.trim()
+                                        .to_ascii_lowercase()
+                                        .starts_with(&format!("bytes {downloaded}-"))
+                                }) =>
+                    {
+                        response = next_resp;
+                        true
+                    }
+                    Ok(next_resp) if next_resp.status() == reqwest::StatusCode::OK => {
+                        temporary.as_file_mut().set_len(0)?;
+                        temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+                        downloaded = 0;
+                        total = next_resp.content_length();
+                        final_url = next_resp.url().to_string();
+                        accepts_ranges = next_resp
+                            .headers()
+                            .get(reqwest::header::ACCEPT_RANGES)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
+                        response = next_resp;
+                        true
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+
+            if !resumed {
+                temporary.as_file_mut().set_len(0)?;
+                temporary.as_file_mut().seek(SeekFrom::Start(0))?;
+                downloaded = 0;
+                response = tokio::time::timeout(
+                    Duration::from_secs(90),
+                    source.resolve_download(&content_id, cookie.as_deref()),
+                )
+                .await
+                .map_err(|_| {
+                    ShioriError::Other("LibGen resolution timed out; verify the source and retry".into())
+                })??;
+                final_url = response.url().to_string();
+                accepts_ranges = response
+                    .headers()
+                    .get(reqwest::header::ACCEPT_RANGES)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
+                total = response.content_length();
             }
         }
         temporary.flush()?;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import {
   pluginApi,
   type Chapter,
@@ -50,7 +51,7 @@ export function usePluginSources(type?: ContentType) {
           selectSource(loaded[0].id);
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to load plugin sources';
+        const message = getErrorMessage(err) || 'Failed to load plugin sources';
         logger.error('Failed to load plugin sources:', err);
         if (isMounted) {
           setError(message);
@@ -72,7 +73,9 @@ export function usePluginSources(type?: ContentType) {
 
   const filteredSources = useMemo(() => {
     if (!type) return sources;
-    return sources.filter((source) => source.content_type === type);
+    return sources.filter(
+      (source) => (source.contentType ?? source.content_type ?? '').toLowerCase() === type.toLowerCase()
+    );
   }, [sources, type]);
 
   return {
@@ -111,7 +114,7 @@ export function usePluginSearch(sourceId: string | null | undefined, query: stri
           const results = await pluginApi.search(resolvedSourceId, query.trim(), page);
           setSearchResults(Array.isArray(results) ? results : []);
         } catch (err) {
-          const message = err instanceof Error ? err.message : 'Plugin search failed';
+          const message = getErrorMessage(err) || 'Plugin search failed';
           logger.error('Plugin search failed:', err);
           setError(message);
           setSearchResults([]);
@@ -157,7 +160,7 @@ export function usePluginChapters(sourceId: string | null | undefined, contentId
         if (!isMounted) return;
         setChapters(Array.isArray(loaded) ? loaded : []);
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Failed to load chapters';
+        const message = getErrorMessage(err) || 'Failed to load chapters';
         logger.error('Failed to load plugin chapters:', err);
         if (isMounted) {
           setError(message);

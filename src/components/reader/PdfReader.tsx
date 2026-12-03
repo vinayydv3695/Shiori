@@ -39,6 +39,49 @@ import { resolveReadingFontCss } from '@/lib/readingFonts';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?worker';
 pdfjs.GlobalWorkerOptions.workerPort = new pdfWorker();
 
+const INLINE_PDF_IPC_LIMIT_BYTES = 16 * 1024 * 1024;
+const PDF_RANGE_CHUNK_BYTES = 512 * 1024;
+
+type PdfDocumentFile = NonNullable<React.ComponentProps<typeof Document>['file']>;
+type PdfDocumentOptions = React.ComponentProps<typeof Document>['options'];
+
+function createIpcPdfRangeTransport(
+  bookId: number,
+  length: number,
+  isActive: () => boolean,
+) {
+  const BaseTransport = pdfjs.PDFDataRangeTransport;
+  if (typeof BaseTransport !== 'function') {
+    return null;
+  }
+  class IpcPdfRangeTransport extends BaseTransport {
+    private aborted = false;
+
+    requestDataRange(begin: number, end: number) {
+      const chunkLen = Math.max(0, end - begin);
+      if (this.aborted || !isActive() || chunkLen === 0) {
+        return;
+      }
+      void api.readPdfRange(bookId, begin, chunkLen)
+        .then((chunk) => {
+          if (!this.aborted && isActive()) {
+            this.onDataRange(begin, chunk);
+          }
+        })
+        .catch((err) => {
+          logger.error('[PdfReader] Range read failed:', err);
+          this.abort();
+        });
+    }
+
+    abort() {
+      this.aborted = true;
+      super.abort();
+    }
+  }
+  return new IpcPdfRangeTransport(length, null, false);
+}
+
 // ── Friendly page-level error (replaces react-pdf's default English string) ──
 function PdfPageError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
@@ -262,7 +305,9 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
   const [viewMode, setViewMode] = useState<PdfViewMode>('page');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [pdfUrl, setPdfUrl] = useState<string>('');
+  const [pdfFile, setPdfFile] = useState<PdfDocumentFile | null>(null);
+  const [pdfKey, setPdfKey] = useState<string>('');
+  const [pdfIsRangeTransport, setPdfIsRangeTransport] = useState(false);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [docBaseWidth, setDocBaseWidth] = useState<number>(0);
   // Bumped to force a page remount when the user hits "Retry Page"
@@ -271,6 +316,7 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
   const containerRef = useRef<HTMLDivElement>(null);
   const readerContainerRef = useRef<HTMLDivElement>(null);
   const pageWrapperRef = useRef<HTMLDivElement>(null);
+  const rangeTransportRef = useRef<{ abort: () => void } | null>(null);
   const isProgrammaticScrollRef = useRef(false);
   const programmaticScrollTimerRef = useRef<number | null>(null);
   const saveProgressTimerRef = useRef<number | null>(null);
@@ -536,6 +582,12 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
     return Math.max(320, Math.round(renderedWidth * Math.sqrt(2)));
   }, [docBaseWidth, scale]);
 
+  const documentOptions = useMemo<PdfDocumentOptions>(() => (
+    pdfIsRangeTransport
+      ? { disableStream: true, disableRange: false, rangeChunkSize: PDF_RANGE_CHUNK_BYTES }
+      : undefined
+  ), [pdfIsRangeTransport]);
+
   const loadBook = useCallback(async () => {
     // Never re-open a book this mount already loaded (success or failure) —
     // prevents the close/reopen churn that looped the loading overlay.
@@ -544,12 +596,59 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
     try {
       setIsLoading(true);
       setError(null);
+      setPdfFile(null);
+      setPdfIsRangeTransport(false);
 
       const bookMetadata = await api.openBookRenderer(bookId, bookPath, 'pdf');
+      if (loadedBookIdRef.current !== bookId) return;
       setMetadata(bookMetadata);
 
       const normalizedPath = normalizeBookPath(bookPath);
-      setPdfUrl(convertFileSrc(normalizedPath));
+      const isRealTauri =
+        typeof window !== 'undefined' &&
+        ('__TAURI__' in window || '__TAURI_INTERNALS__' in window) &&
+        !(window as unknown as Record<string, unknown>).__TAURI_IS_MOCK__;
+
+      let resolvedFile: PdfDocumentFile | null = null;
+      let usingRange = false;
+
+      if (isRealTauri && typeof api.getPdfFileSize === 'function' && typeof api.readPdfRange === 'function') {
+        try {
+          const fileSize = await api.getPdfFileSize(bookId);
+          if (loadedBookIdRef.current !== bookId) return;
+          if (typeof fileSize === 'number' && fileSize > 0) {
+            if (fileSize <= INLINE_PDF_IPC_LIMIT_BYTES) {
+              const bytes = await api.readPdfRange(bookId, 0, fileSize);
+              if (loadedBookIdRef.current !== bookId) return;
+              if (bytes instanceof Uint8Array && bytes.byteLength > 0) {
+                resolvedFile = { data: bytes };
+              }
+            } else {
+              const transport = createIpcPdfRangeTransport(
+                bookId,
+                fileSize,
+                () => loadedBookIdRef.current === bookId,
+              );
+              if (transport) {
+                rangeTransportRef.current?.abort();
+                rangeTransportRef.current = transport;
+                resolvedFile = { range: transport };
+                usingRange = true;
+              }
+            }
+          }
+        } catch (ipcErr) {
+          logger.warn('[PdfReader] IPC PDF read unavailable, falling back to asset URL:', ipcErr);
+        }
+      }
+
+      if (!resolvedFile) {
+        resolvedFile = convertFileSrc(normalizedPath);
+      }
+
+      setPdfIsRangeTransport(usingRange);
+      setPdfKey(`${bookId}:${normalizedPath}`);
+      setPdfFile(resolvedFile);
 
       try {
         const [bookAnnotations, savedProgress] = await Promise.all([
@@ -611,6 +710,8 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
     }, 0);
     return () => {
       window.clearTimeout(task);
+      rangeTransportRef.current?.abort();
+      rangeTransportRef.current = null;
       flushProgressNowRef.current();
       api.closeBookRenderer(bookId).catch(logger.error);
       loadedBookIdRef.current = null;
@@ -1152,14 +1253,15 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
       >
 
 
-        {pdfUrl && (
+        {pdfFile && (
           <div className="pdf-document-shell" ref={pageWrapperRef}>
-            {/* key={pdfUrl} forces a clean Document remount per file — no stale
+            {/* key={pdfKey} forces a clean Document remount per file — no stale
                 pdf.js state when switching books. error={null} suppresses
                 react-pdf's default English error; our Shiori-styled UI handles it. */}
             <Document
-              key={pdfUrl}
-              file={pdfUrl}
+              key={pdfKey}
+              file={pdfFile}
+              options={documentOptions}
               onLoadSuccess={onDocumentLoadSuccess}
               onLoadError={onDocumentLoadError}
               loading={null}

@@ -692,4 +692,11 @@ impl RenderingService {
             book_id
         )))
     }
+
+    /// Return the resolved file path for an currently-opened PDF renderer, if present.
+    pub fn get_pdf_path(&self, book_id: i64) -> Option<String> {
+        take_adapter(&self.pdf_renderers, book_id)
+            .map(|adapter| lock_poison_ok(&adapter).path().to_string())
+            .filter(|p| !p.is_empty())
+    }
 }

@@ -149,6 +149,10 @@ impl PdfAdapter {
         }
     }
 
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
     fn extract_text_from_page(&self, page_number: usize) -> Result<String> {
         let doc = self
             .doc

@@ -1853,6 +1853,15 @@ export const api = {
     return invoke("get_pdf_page_dimensions", { bookId, pageIndex })
   },
 
+  async getPdfFileSize(bookId: number): Promise<number> {
+    return invoke("get_pdf_file_size", { bookId })
+  },
+
+  async readPdfRange(bookId: number, offset: number, length: number): Promise<Uint8Array> {
+    const raw = await invoke<ArrayBuffer | number[]>("read_pdf_range", { bookId, offset, length })
+    return raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+  },
+
   // Manga Reader System
   async openManga(bookId: number, path: string): Promise<MangaMetadata> {
     return invoke("open_manga", { bookId, path })

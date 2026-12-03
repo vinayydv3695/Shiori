@@ -299,6 +299,7 @@ impl ToonGodSource {
         // SSRF guard: re-validate scraped URLs before navigating to them.
         self.guarded_fetch_url(url)?;
 
+        #[cfg(not(target_os = "android"))]
         let use_rpc_override = std::env::var("TOONGOD_BASE").is_err();
         #[cfg(not(target_os = "android"))]
         if use_rpc_override {
@@ -363,6 +364,7 @@ impl ToonGodSource {
 
     async fn post_ajax_endpoint(&self, url: &str, accept: Option<&str>, body: &str) -> Result<Vec<u8>> {
         self.guarded_fetch_url(url)?;
+        #[cfg(not(target_os = "android"))]
         let use_rpc_override = std::env::var("TOONGOD_BASE").is_err();
         #[cfg(not(target_os = "android"))]
         if use_rpc_override {
@@ -385,13 +387,15 @@ impl ToonGodSource {
         {
             Ok(bytes) => Ok(bytes),
             Err(e) => {
-                let mapped = challenge::status_from_cf_error(&e.to_string());
                 #[cfg(not(target_os = "android"))]
-                if use_rpc_override && mapped == Some(SourceError::CloudflareChallenge) {
-                    if let Some(rpc) = self.desktop_browser_rpc().await {
-                        return Self::fetch_via_browser_rpc(&rpc, "POST", url, Some(body))
-                            .await
-                            .map(String::into_bytes);
+                {
+                    let mapped = challenge::status_from_cf_error(&e.to_string());
+                    if use_rpc_override && mapped == Some(SourceError::CloudflareChallenge) {
+                        if let Some(rpc) = self.desktop_browser_rpc().await {
+                            return Self::fetch_via_browser_rpc(&rpc, "POST", url, Some(body))
+                                .await
+                                .map(String::into_bytes);
+                        }
                     }
                 }
                 Err(e)

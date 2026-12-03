@@ -1,3 +1,10 @@
+# Release Notes (v1.0.41)
+
+## PDF Reader IPC Loading & Android Build Fix
+
+- **PDF Reader IPC Loading & CSP Alignment** — Added book-scoped binary IPC commands (`get_pdf_file_size`, `read_pdf_range`) so `PdfReader` loads opened PDFs via Tauri IPC (`{ data }` inline up to 16 MiB, `PDFDataRangeTransport` for larger files) instead of failing on `asset://localhost` requests, and aligned `index.html` `connect-src` / `worker-src` CSP directives with `tauri.conf.json`.
+- **Android CI Compilation Fixes** — Made `tauri::Manager` unconditional in `cloudflare/commands.rs` so `app.try_state` compiles cleanly on Android, gated desktop-only `BrowserVerifyTarget` helpers, and moved desktop-only `toongod` variables under `#[cfg(not(target_os = "android"))]` to eliminate Android build errors and warnings.
+
 # Release Notes (v1.0.40)
 
 ## LibGen Streaming Downloads, BrowserRpc Concurrency & Cover Gating

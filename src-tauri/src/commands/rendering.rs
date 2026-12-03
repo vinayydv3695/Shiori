@@ -270,3 +270,94 @@ pub async fn get_pdf_page_dimensions(
         )))
     })
 }
+
+const MAX_PDF_RANGE_BYTES: u32 = 16 * 1024 * 1024;
+
+fn resolve_pdf_path(
+    book_id: i64,
+    db: &crate::db::Database,
+    service: &RenderingService,
+) -> Result<String> {
+    if let Some(path) = service.get_pdf_path(book_id) {
+        validate::require_safe_path(&path, "path")?;
+        return Ok(path);
+    }
+    let book = crate::services::library_service::get_book_by_id(db, book_id)?;
+    validate::require_safe_path(&book.file_path, "path")?;
+    Ok(book.file_path)
+}
+
+fn read_pdf_file_range_bytes(path: &str, offset: u64, length: u32) -> Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if offset >= file_len || length == 0 {
+        return Ok(Vec::new());
+    }
+    let to_read = (length.min(MAX_PDF_RANGE_BYTES) as u64).min(file_len - offset) as usize;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = Vec::with_capacity(to_read);
+    file.take(to_read as u64).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+#[tauri::command]
+pub async fn get_pdf_file_size(
+    book_id: i64,
+    app_state: State<'_, AppState>,
+    state: State<'_, RenderingState>,
+) -> Result<u64> {
+    validate::require_positive_id(book_id, "book_id")?;
+    let service = state.service.clone();
+    let db = app_state.inner().db.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = resolve_pdf_path(book_id, &db, &service)?;
+        let len = std::fs::metadata(&path)?.len();
+        Ok(len)
+    })
+    .await
+    .map_err(|e| crate::error::ShioriError::Other(format!("Task panicked: {}", e)))?
+}
+
+#[tauri::command]
+pub async fn read_pdf_range(
+    book_id: i64,
+    offset: u64,
+    length: u32,
+    app_state: State<'_, AppState>,
+    state: State<'_, RenderingState>,
+) -> Result<tauri::ipc::Response> {
+    validate::require_positive_id(book_id, "book_id")?;
+    let service = state.service.clone();
+    let db = app_state.inner().db.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let path = resolve_pdf_path(book_id, &db, &service)?;
+        read_pdf_file_range_bytes(&path, offset, length)
+    })
+    .await
+    .map_err(|e| crate::error::ShioriError::Other(format!("Task panicked: {}", e)))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn read_pdf_file_range_bytes_slices_clamps_and_handles_eof() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(b"%PDF-1.4\n0123456789abcdef").unwrap();
+        tmp.flush().unwrap();
+        let path = tmp.path().to_str().unwrap();
+
+        assert_eq!(read_pdf_file_range_bytes(path, 0, 8).unwrap(), b"%PDF-1.4");
+        assert_eq!(
+            read_pdf_file_range_bytes(path, 9, 100).unwrap(),
+            b"0123456789abcdef"
+        );
+        assert!(read_pdf_file_range_bytes(path, 100, 16).unwrap().is_empty());
+        assert!(read_pdf_file_range_bytes(path, 0, 0).unwrap().is_empty());
+    }
+}

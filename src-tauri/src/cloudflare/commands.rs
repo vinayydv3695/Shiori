@@ -8,9 +8,7 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::State;
-#[cfg(not(target_os = "android"))]
-use tauri::Manager;
+use tauri::{Manager, State};
 
 use crate::cloudflare::{
     browser::{solve, validate_solver_url, BrowserConfig},
@@ -321,6 +319,7 @@ fn host_from_url(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BrowserVerifyTarget {
     MangaFire,
@@ -330,6 +329,7 @@ enum BrowserVerifyTarget {
     ScribbleHub,
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn browser_verify_target(host: &str) -> Option<BrowserVerifyTarget> {
     match host.to_ascii_lowercase().as_str() {
         "mangafire.to" | "www.mangafire.to" => Some(BrowserVerifyTarget::MangaFire),

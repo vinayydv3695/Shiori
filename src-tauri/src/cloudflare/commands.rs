@@ -8,7 +8,9 @@
 use std::sync::Arc;
 
 use serde::Serialize;
-use tauri::{Manager, State};
+#[cfg(not(target_os = "android"))]
+use tauri::Manager;
+use tauri::State;
 
 use crate::cloudflare::{
     browser::{solve, validate_solver_url, BrowserConfig},

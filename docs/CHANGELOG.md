@@ -1,3 +1,9 @@
+# Release Notes (v1.0.44)
+
+## Android Release Build Fix
+
+- **Android Rust Compilation** — Removed the stray `.await` on synchronous `CfClient::has_session()` in `mangafire.rs`'s Android `health_check` path and gated desktop-only `tauri::Manager` imports in `cloudflare/commands.rs` and `commands/window.rs` to eliminate Android build errors and warnings.
+
 # Release Notes (v1.0.43)
 
 ## TypeScript Build Fix (`tsc -b`)

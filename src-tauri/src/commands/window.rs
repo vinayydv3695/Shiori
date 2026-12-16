@@ -6,7 +6,9 @@
 /// `HWND_TOPMOST`. We must promote the window to TOPMOST **before** entering
 /// fullscreen, then drop back to normal z-order when exiting.
 use crate::error::ShioriError;
-use tauri::{AppHandle, Manager, Runtime};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::Manager;
+use tauri::{AppHandle, Runtime};
 
 #[tauri::command]
 pub async fn toggle_fullscreen<R: Runtime>(_app: AppHandle<R>) -> Result<bool, String> {

@@ -988,7 +988,7 @@ impl Source for MangaFireSource {
         #[cfg(target_os = "android")]
         {
             let has_session = match self.cf_client.read().await.as_ref() {
-                Some(cf) => cf.has_session().await,
+                Some(cf) => cf.has_session(),
                 None => false,
             };
             if !has_session {

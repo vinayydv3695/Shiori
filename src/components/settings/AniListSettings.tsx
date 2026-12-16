@@ -62,7 +62,9 @@ export function AniListSettings() {
             setTokenDraft('');
             toast.success('AniList token saved');
         } catch (err) {
-            toast.error('Failed to save AniList token', getErrorMessage(err));
+            toast.error('Failed to save AniList token', {
+                description: getErrorMessage(err),
+            });
         } finally {
             setSavingToken(false);
         }

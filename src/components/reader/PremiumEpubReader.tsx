@@ -2877,10 +2877,10 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       }}
       onTouchEnd={(e) => { handleTouchEnd(e); handleHoldTouchEnd(e); }}
       onTouchMove={(e) => { handleBrightnessTouchMove(e); handleHoldTouchMove(e); }}
-      onTouchCancel={() => {
+      onTouchCancel={(e) => {
         brightnessDragRef.current = null;
         setBrightnessHudValue(null);
-        handleHoldTouchCancel();
+        handleHoldTouchCancel(e);
       }}
     >
       {/* Desktop Canvas & Border Innovations */}

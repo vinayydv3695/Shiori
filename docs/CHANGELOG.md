@@ -1,3 +1,9 @@
+# Release Notes (v1.0.43)
+
+## TypeScript Build Fix (`tsc -b`)
+
+- **Strict `tsc -b` Build Fixes** — Passed the `TouchEvent` argument to `handleHoldTouchCancel(e)` in `PremiumEpubReader.tsx` and wrapped the error message inside `{ description: getErrorMessage(err) }` for `sonner`'s `toast.error` in `AniListSettings.tsx` so `tsc -b && vite build` succeeds cleanly across all release targets.
+
 # Release Notes (v1.0.42)
 
 ## EPUB Reader UI Overhaul, Stability Fixes & CI/Packaging Repairs

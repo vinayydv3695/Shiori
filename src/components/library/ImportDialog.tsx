@@ -2,13 +2,14 @@ import { useState, useRef, useEffect, startTransition } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { motion } from 'framer-motion';
 import { X, FolderOpen, File, Upload, Loader2, CheckCircle, AlertCircle, Info } from 'lucide-react';
-import { api, ImportResult, isAndroid } from '../../lib/tauri';
+import { api, ImportResult, isAndroid, isTauri } from '../../lib/tauri';
 import type { SAFEnumerateTreeResponse } from '../../lib/tauri';
 import { copyDocumentsWithRetry } from '../../lib/safImport';
 import { emptyImportResult, mergeImportResults } from '../../lib/importResults';
 import { useTombstoneConfirm } from '../../hooks/useTombstoneConfirm';
 import { logger } from '@/lib/logger';
-import { useToast } from '../../store/toastStore';
+import { getErrorMessage } from '@/lib/errors';
+import { useToast, useToastStore } from '../../store/toastStore';
 import { useLibraryStore } from '../../store/libraryStore';
 import { generateShelfSuggestions } from '../../lib/shelfSuggestions';
 import { SmartShelfSuggestionDialog } from './SmartShelfSuggestionDialog';
@@ -18,15 +19,7 @@ import { cn } from '@/lib/utils';
 import { AppTooltip } from '@/components/ui/tooltip';
 
 function isPermissionDeniedError(error: unknown) {
-  if (typeof error === 'string') {
-    return error.toLowerCase().includes('permission denied');
-  }
-
-  if (error instanceof Error) {
-    return error.message.toLowerCase().includes('permission denied');
-  }
-
-  return false;
+  return getErrorMessage(error).toLowerCase().includes('permission denied');
 }
 
 interface ImportDialogProps {
@@ -42,6 +35,7 @@ type ImportStatus = 'idle' | 'importing' | 'completed' | 'error';
 export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTriggerMode }: ImportDialogProps) => {
   const [mode, setMode] = useState<ImportMode>(autoTriggerMode || (initialFilePaths && initialFilePaths.length > 0 ? 'files' : 'folder'));
   const [status, setStatus] = useState<ImportStatus>('idle');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const [result, setResult] = useState<ImportResult | null>(null);
   const [selectedPath, setSelectedPath] = useState<string>(
     initialFilePaths && initialFilePaths.length > 0 ? `${initialFilePaths.length} file(s) selected` : ''
@@ -230,6 +224,7 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
 
   const handleImport = async () => {
     setStatus('importing');
+    setErrorMessage('');
     setResult(null);
     closedRef.current = false;
     enumeratedRef.current = null;
@@ -344,8 +339,10 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
       await finalizeImport(importResult);
      } catch (error) {
        logger.error('Import failed:', error);
+       const msg = getErrorMessage(error);
+       setErrorMessage(msg);
        setStatus('error');
-       toast.error('Import failed', 'An error occurred during import');
+       toast.error('Import failed', msg);
      }
   };
 
@@ -357,6 +354,7 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
     closedRef.current = true;
     dismissTombstoneConfirm();
     setStatus('idle');
+    setErrorMessage('');
     setResult(null);
     setSelectedPath('');
     setSelectedFilePaths([]);
@@ -374,6 +372,57 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
   const [showAllFailed, setShowAllFailed] = useState(false);
   const [currentFile, setCurrentFile] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
+
+  useEffect(() => {
+    if (!open || !isTauri || isAndroid) return;
+    if (typeof window !== 'undefined' && (window as unknown as Record<string, unknown>).__TAURI_IS_MOCK__) {
+      return;
+    }
+
+    let active = true;
+    let unlisten: (() => void) | null = null;
+
+    import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          if (!active) return;
+          if (event.payload.type === 'enter' || event.payload.type === 'over') {
+            setIsDraggingOver(true);
+          } else if (event.payload.type === 'leave') {
+            setIsDraggingOver(false);
+          } else if (event.payload.type === 'drop') {
+            setIsDraggingOver(false);
+            const droppedPaths = event.payload.paths.filter(Boolean);
+            if (droppedPaths.length > 0) {
+              setMode('files');
+              setSelectedPath(`${droppedPaths.length} file(s) dropped`);
+              setSelectedFilePaths(droppedPaths);
+              selectedFilePathsRef.current = droppedPaths;
+              useToastStore.getState().addToast({
+                title: `Selected ${droppedPaths.length} file(s)`,
+                description: 'Click Start Import to begin',
+                variant: 'success',
+              });
+            }
+          }
+        })
+      )
+      .then((fn) => {
+        if (!active) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch((err) => {
+        logger.debug('[ImportDialog] Webview drag-drop listener unavailable:', err);
+      });
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [open]);
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -394,13 +443,20 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       const droppedFiles = Array.from(e.dataTransfer.files);
-      const filePaths = droppedFiles.map(f => (f as any).path || f.name).filter(Boolean);
+      const filePaths = droppedFiles
+        .map((f) => (f as File & { path?: string }).path)
+        .filter((p): p is string => typeof p === 'string' && p.length > 0);
       if (filePaths.length > 0) {
         setMode('files');
         setSelectedPath(`${filePaths.length} file(s) dropped`);
         setSelectedFilePaths(filePaths);
         selectedFilePathsRef.current = filePaths;
         toast.success(`Selected ${filePaths.length} file(s)`, 'Click Start Import to begin');
+      } else {
+        toast.info(
+          'Full file path unavailable',
+          'Please use "Browse Files" or "Scan Folder" to select books for import.'
+        );
       }
     }
   };
@@ -534,7 +590,7 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
 
                   {/* Supported Formats Footnote */}
                   <p className="text-[11px] font-medium text-center text-muted-foreground/80 pt-1">
-                    Supported: <span className="font-bold text-foreground/90">EPUB • PDF • MOBI • AZW3 • CBZ • CBR • TXT • FB2 • DJVU</span>
+                    Supported: <span className="font-bold text-foreground/90">EPUB • PDF • MOBI • AZW • AZW3 • CBZ • CBR • DOCX • FB2 • TXT • HTML • MD</span>
                   </p>
                 </motion.div>
               )}
@@ -676,8 +732,8 @@ export const ImportDialog = ({ open, onOpenChange, initialFilePaths, autoTrigger
                     <AlertCircle className="w-12 h-12 text-rose-500" />
                   </div>
                   <h3 className="text-xl font-bold text-foreground tracking-tight">Import Failed</h3>
-                  <p className="text-muted-foreground text-sm mt-2 max-w-sm leading-relaxed">
-                    An unexpected error occurred while trying to import your files. Please try again.
+                  <p className="text-muted-foreground text-sm mt-2 max-w-sm leading-relaxed break-words">
+                    {errorMessage || 'An unexpected error occurred while trying to import your files. Please try again.'}
                   </p>
                   <Button
                     onClick={() => setStatus('idle')}

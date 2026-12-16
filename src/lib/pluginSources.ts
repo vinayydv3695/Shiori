@@ -28,6 +28,7 @@ export interface SearchResult {
   summary?: string;
   author?: string;
   source_id?: string;
+  sourceId?: string;
   extra?: Record<string, unknown>;
   url?: string;
 }
@@ -64,8 +65,11 @@ export interface Chapter {
   number?: number;
   volume?: string;
   url?: string;
+  uploadedAt?: string;
   uploaded_at?: string;
+  sourceId?: string;
   source_id?: string;
+  contentId?: string;
   content_id?: string;
   pages?: number;
   date?: string;

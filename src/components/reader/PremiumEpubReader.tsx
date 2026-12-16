@@ -45,7 +45,7 @@ import '@/styles/themes/paper-theme.css';
 import '@/styles/page-flip.css';
 import '@/styles/marginalia.css';
 import { TTSControlBar } from './TTSControlBar';
-import { Compass, Brain, Calendar } from 'lucide-react';
+import { Compass, Brain, Calendar, Sun, ChevronUp, ChevronDown, X } from 'lucide-react';
 import { CartographyHUD } from './CartographyHUD';
 import { VocabularyReviewModal } from './VocabularyReviewModal';
 import { ReaderBorderDeckle } from './ReaderBorderDeckle';
@@ -700,8 +700,25 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const isTopBarShortcutOnly = useReaderUIStore(state => state.isTopBarShortcutOnly);
   const setTopBarVisible = useReaderUIStore(state => state.setTopBarVisible);
   const toggleSidebar = useReaderUIStore(state => state.toggleSidebar);
+  const isSidebarDocked = useReaderUIStore(state => state.isSidebarDocked);
+  const isQuickFindOpen = useReaderUIStore(state => state.isQuickFindOpen);
+  const setQuickFindOpen = useReaderUIStore(state => state.setQuickFindOpen);
+  const setQuickSettingsOpen = useReaderUIStore(state => state.setQuickSettingsOpen);
   const setScrollProgress = useReaderUIStore(state => state.setScrollProgress);
   const scrollProgress = useReaderUIStore(state => state.scrollProgress);
+
+  // Android bottom scrubber & left-edge brightness drag state
+  const [androidScrubIndex, setAndroidScrubIndex] = useState<number | null>(null);
+  const isAndroidScrubbingRef = useRef(false);
+  const brightnessDragRef = useRef<{ startY: number; startBrightness: number; active: boolean } | null>(null);
+  const [brightnessHudValue, setBrightnessHudValue] = useState<number | null>(null);
+
+  // Desktop Ctrl+F Quick Find state
+  const [quickFindQuery, setQuickFindQuery] = useState('');
+  const [quickFindMatchCount, setQuickFindMatchCount] = useState(0);
+  const [quickFindActiveIndex, setQuickFindActiveIndex] = useState(0);
+  const quickFindInputRef = useRef<HTMLInputElement>(null);
+  const quickFindMarksRef = useRef<HTMLElement[]>([]);
   // Read the startFromBeginning flag from the global reader store.
   // This survives ReaderLayout's openBook call that would otherwise overwrite readerContent.
   const startFromBeginning = useReaderStore(state => state.startFromBeginning);
@@ -791,6 +808,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchHighlight, setSearchHighlight] = useState<string | null>(null); // NEW: Store search term for highlighting
+  const [continuousNavKey, setContinuousNavKey] = useState(0);
 
   // Next-Gen Reader Features State (Cartography, Spaced Repetition, Multi-POV Arc)
   const [isMapHUDOpen, setIsMapHUDOpen] = useState(false);
@@ -952,7 +970,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       : (targetSnippetParam || undefined);
 
     // If navigating to a scene within the already loaded chapter, immediately trigger scroll
-    if (index === currentIndexRef.current && canvasRef.current && (highlightTerm?.trim() || targetSnippet?.trim())) {
+    if (!continuousFlow && index === currentIndexRef.current && canvasRef.current && (highlightTerm?.trim() || targetSnippet?.trim())) {
       const isHoriz = canvasRef.current.classList.contains('premium-reading-canvas--paginated') ||
                       canvasRef.current.classList.contains('premium-reading-canvas--two-page');
       scrollCanvasToSearchTerm(canvasRef.current, targetSnippet || highlightTerm || '', {
@@ -1029,6 +1047,9 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       setCurrentChapter(processedChapter);
       setCurrentIndex(effectiveIndex);
       currentIndexRef.current = effectiveIndex;
+      if (continuousFlow) {
+        setContinuousNavKey(k => k + 1);
+      }
       setIsLoading(false);
 
       const progressPercent = metadata
@@ -1048,108 +1069,111 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         // Silently ignore database errors
       }
 
-      await waitForStableReaderLayout(canvasRef.current);
-      if (requestToken !== chapterRequestRef.current) return;
+      // ContinuousEpubView owns scrolling and search-term jumping when continuousFlow is enabled.
+      if (!continuousFlow) {
+        await waitForStableReaderLayout(canvasRef.current);
+        if (requestToken !== chapterRequestRef.current) return;
 
-      // Fonts can swap in after the first stability pass (late @font-face
-      // loads — worst on resume in continuous flow). Re-check visible font
-      // readiness before the FIRST ratio apply; short timeout, same bound as
-      // waitForStableReaderLayout, so navigation never hangs.
-      await waitForVisibleFonts();
-      if (requestToken !== chapterRequestRef.current) return;
+        // Fonts can swap in after the first stability pass (late @font-face
+        // loads — worst on resume in continuous flow). Re-check visible font
+        // readiness before the FIRST ratio apply; short timeout, same bound as
+        // waitForStableReaderLayout, so navigation never hangs.
+        await waitForVisibleFonts();
+        if (requestToken !== chapterRequestRef.current) return;
 
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const isHoriz = canvas.classList.contains('premium-reading-canvas--paginated') ||
-                        canvas.classList.contains('premium-reading-canvas--two-page');
-
-        const isPendingAnnotation = Boolean(useReaderUIStore.getState().pendingAnnotationId);
-        if (!isPendingAnnotation && !termToHighlight && !targetSnippet) {
-          if (initialScrollRatio !== undefined) {
-            if (isHoriz) {
-              canvas.scrollLeft = initialScrollRatio * Math.max(0, canvas.scrollWidth - canvas.clientWidth);
-            } else {
-              canvas.scrollTop = initialScrollRatio * Math.max(0, canvas.scrollHeight - canvas.clientHeight);
-            }
-          } else {
-            const savedPos = scrollPositionsRef.current.get(index);
-            if (savedPos && savedPos > 0) {
-              if (isHoriz) {
-                canvas.scrollLeft = savedPos * Math.max(0, canvas.scrollWidth - canvas.clientWidth);
-              } else {
-                canvas.scrollTop = savedPos * Math.max(0, canvas.scrollHeight - canvas.clientHeight);
-              }
-            } else if (isHoriz) {
-              canvas.scrollLeft = 0;
-            } else {
-              canvas.scrollTop = 0;
-            }
-          }
-        }
-
-        // Paragraph-anchor restore: after the ratio is applied, additionally
-        // center the remembered block (index into getChapterBlockElements).
-        // Bounded retries absorb late font swaps / late-mounting content; a
-        // missing or out-of-range block silently falls back to the ratio scroll.
-        if (!isPendingAnnotation && !termToHighlight && !targetSnippet && !isHoriz) {
-          const requestedBlock = blockPositionsRef.current.get(index);
-          if (requestedBlock !== undefined && requestedBlock >= 0) {
-            void (async () => {
-              for (let attempt = 0; attempt < 3; attempt += 1) {
-                const canv = canvasRef.current;
-                if (!canv || canv.clientHeight <= 0) return;
-                const blocks = getChapterBlockElements(canv, index);
-                const target = blocks[requestedBlock];
-                if (target) {
-                  const canvasRect = canv.getBoundingClientRect();
-                  const elRect = target.getBoundingClientRect();
-                  const delta = (elRect.top - canvasRect.top) - (canv.clientHeight / 2) + (elRect.height / 2);
-                  canv.scrollBy({ top: Math.round(delta), behavior: 'instant' });
-                  return;
-                }
-                await new Promise<void>((resolve) => requestAnimationFrame(() => window.setTimeout(resolve, 60)));
-              }
-            })();
-          }
-        }
-      }
-
-      // If we have a highlight term or target snippet, scroll to matching dialogue line/block after content renders
-      const effectiveSearchTarget = targetSnippet || termToHighlight;
-      if (effectiveSearchTarget) {
-        let attempts = 0;
-        const scrollToSearch = () => {
-          const canvas = canvasRef.current;
-          if (!canvas) return;
+        const canvas = canvasRef.current;
+        if (canvas) {
           const isHoriz = canvas.classList.contains('premium-reading-canvas--paginated') ||
                           canvas.classList.contains('premium-reading-canvas--two-page');
 
-          const scrolled = scrollCanvasToSearchTerm(canvas, effectiveSearchTarget, {
-            isHorizontal: isHoriz,
-            targetSnippet,
-            searchTerm: termToHighlight,
-          });
-          if (!scrolled && attempts < 20) {
-            attempts++;
-            setTimeout(scrollToSearch, 50);
-          } else if (scrolled && attempts === 0) {
-            // Post-layout settlement: re-check alignment at 160ms and 360ms to absorb late font/image layout shifts
-            setTimeout(() => {
-              const c = canvasRef.current;
-              if (c) {
-                scrollCanvasToSearchTerm(c, effectiveSearchTarget, {
-                  isHorizontal: isHoriz,
-                  targetSnippet,
-                  searchTerm: termToHighlight,
-                });
+          const isPendingAnnotation = Boolean(useReaderUIStore.getState().pendingAnnotationId);
+          if (!isPendingAnnotation && !termToHighlight && !targetSnippet) {
+            if (initialScrollRatio !== undefined) {
+              if (isHoriz) {
+                canvas.scrollLeft = initialScrollRatio * Math.max(0, canvas.scrollWidth - canvas.clientWidth);
+              } else {
+                canvas.scrollTop = initialScrollRatio * Math.max(0, canvas.scrollHeight - canvas.clientHeight);
               }
-            }, 160);
+            } else {
+              const savedPos = scrollPositionsRef.current.get(index);
+              if (savedPos && savedPos > 0) {
+                if (isHoriz) {
+                  canvas.scrollLeft = savedPos * Math.max(0, canvas.scrollWidth - canvas.clientWidth);
+                } else {
+                  canvas.scrollTop = savedPos * Math.max(0, canvas.scrollHeight - canvas.clientHeight);
+                }
+              } else if (isHoriz) {
+                canvas.scrollLeft = 0;
+              } else {
+                canvas.scrollTop = 0;
+              }
+            }
           }
-        };
 
-        requestAnimationFrame(() => {
-          setTimeout(scrollToSearch, 30);
-        });
+          // Paragraph-anchor restore: after the ratio is applied, additionally
+          // center the remembered block (index into getChapterBlockElements).
+          // Bounded retries absorb late font swaps / late-mounting content; a
+          // missing or out-of-range block silently falls back to the ratio scroll.
+          if (!isPendingAnnotation && !termToHighlight && !targetSnippet && !isHoriz) {
+            const requestedBlock = blockPositionsRef.current.get(index);
+            if (requestedBlock !== undefined && requestedBlock >= 0) {
+              void (async () => {
+                for (let attempt = 0; attempt < 3; attempt += 1) {
+                  const canv = canvasRef.current;
+                  if (!canv || canv.clientHeight <= 0) return;
+                  const blocks = getChapterBlockElements(canv, index);
+                  const target = blocks[requestedBlock];
+                  if (target) {
+                    const canvasRect = canv.getBoundingClientRect();
+                    const elRect = target.getBoundingClientRect();
+                    const delta = (elRect.top - canvasRect.top) - (canv.clientHeight / 2) + (elRect.height / 2);
+                    canv.scrollBy({ top: Math.round(delta), behavior: 'instant' });
+                    return;
+                  }
+                  await new Promise<void>((resolve) => requestAnimationFrame(() => window.setTimeout(resolve, 60)));
+                }
+              })();
+            }
+          }
+        }
+
+        // If we have a highlight term or target snippet, scroll to matching dialogue line/block after content renders
+        const effectiveSearchTarget = targetSnippet || termToHighlight;
+        if (effectiveSearchTarget) {
+          let attempts = 0;
+          const scrollToSearch = () => {
+            const canvas = canvasRef.current;
+            if (!canvas) return;
+            const isHoriz = canvas.classList.contains('premium-reading-canvas--paginated') ||
+                            canvas.classList.contains('premium-reading-canvas--two-page');
+
+            const scrolled = scrollCanvasToSearchTerm(canvas, effectiveSearchTarget, {
+              isHorizontal: isHoriz,
+              targetSnippet,
+              searchTerm: termToHighlight,
+            });
+            if (!scrolled && attempts < 20) {
+              attempts++;
+              setTimeout(scrollToSearch, 50);
+            } else if (scrolled && attempts === 0) {
+              // Post-layout settlement: re-check alignment at 160ms and 360ms to absorb late font/image layout shifts
+              setTimeout(() => {
+                const c = canvasRef.current;
+                if (c) {
+                  scrollCanvasToSearchTerm(c, effectiveSearchTarget, {
+                    isHorizontal: isHoriz,
+                    targetSnippet,
+                    searchTerm: termToHighlight,
+                  });
+                }
+              }, 160);
+            }
+          };
+
+          requestAnimationFrame(() => {
+            setTimeout(scrollToSearch, 30);
+          });
+        }
       }
     } catch (err) {
       if (requestToken === chapterRequestRef.current) {
@@ -2219,9 +2243,145 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         return next;
       });
     },
+    onOpenQuickFind: () => setQuickFindOpen(true),
+    onToggleSettings: () => setQuickSettingsOpen(!useReaderUIStore.getState().isQuickSettingsOpen),
     isPaginatedOrTwoPage: isHorizontalPaging,
     pageFlipEnabled: pageFlipEnabled && !isHorizontalPaging,
   });
+
+  // Quick Find DOM highlighting & cleanup
+  const clearQuickFindMarks = useCallback(() => {
+    const marks = quickFindMarksRef.current;
+    if (marks.length === 0) return;
+    const parents = new Set<Node>();
+    for (const mark of marks) {
+      const parent = mark.parentNode;
+      if (parent) {
+        parents.add(parent);
+        parent.replaceChild(document.createTextNode(mark.textContent || ''), mark);
+      }
+    }
+    for (const parent of parents) {
+      if (parent instanceof Element) {
+        parent.normalize();
+      }
+    }
+    quickFindMarksRef.current = [];
+  }, []);
+
+  const applyQuickFindActiveStyle = useCallback((marks: HTMLElement[], activeIdx: number) => {
+    marks.forEach((mark, i) => {
+      if (i === activeIdx) {
+        mark.setAttribute('data-quick-find-active', 'true');
+        mark.style.backgroundColor = '#f59e0b';
+        mark.style.color = '#111827';
+        mark.style.outline = '2px solid #d97706';
+      } else {
+        mark.removeAttribute('data-quick-find-active');
+        mark.style.backgroundColor = 'rgba(251, 191, 36, 0.45)';
+        mark.style.color = 'inherit';
+        mark.style.outline = 'none';
+      }
+    });
+  }, []);
+
+  const goToQuickFindMatch = useCallback((nextIdx: number) => {
+    const marks = quickFindMarksRef.current;
+    if (marks.length === 0) return;
+    const wrapped = ((nextIdx % marks.length) + marks.length) % marks.length;
+    applyQuickFindActiveStyle(marks, wrapped);
+    marks[wrapped]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    setQuickFindActiveIndex(wrapped);
+  }, [applyQuickFindActiveStyle]);
+
+  useEffect(() => {
+    if (isQuickFindOpen && !isAndroid) {
+      requestAnimationFrame(() => {
+        quickFindInputRef.current?.focus();
+        quickFindInputRef.current?.select();
+      });
+    }
+  }, [isQuickFindOpen]);
+
+  useEffect(() => {
+    clearQuickFindMarks();
+    const query = quickFindQuery.trim();
+    const root = contentContainerRef.current;
+    if (!isQuickFindOpen || isAndroid || !query || !root) {
+      setQuickFindMatchCount(0);
+      setQuickFindActiveIndex(0);
+      return;
+    }
+
+    const lowerQuery = query.toLowerCase();
+    const textNodes: Text[] = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        const tag = parent.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || parent.closest('[data-quick-find="true"], .premium-quick-find')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return node.nodeValue && node.nodeValue.toLowerCase().includes(lowerQuery)
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_REJECT;
+      },
+    });
+
+    let current: Node | null;
+    while ((current = walker.nextNode())) {
+      textNodes.push(current as Text);
+    }
+
+    const createdMarks: HTMLElement[] = [];
+    const MAX_MATCHES = 500;
+
+    for (const textNode of textNodes) {
+      if (createdMarks.length >= MAX_MATCHES) break;
+      const text = textNode.nodeValue || '';
+      const lowerText = text.toLowerCase();
+      let cursor = 0;
+      const frag = document.createDocumentFragment();
+      let hasMatch = false;
+
+      while (cursor < text.length && createdMarks.length < MAX_MATCHES) {
+        const matchIdx = lowerText.indexOf(lowerQuery, cursor);
+        if (matchIdx === -1) break;
+        hasMatch = true;
+        if (matchIdx > cursor) {
+          frag.appendChild(document.createTextNode(text.slice(cursor, matchIdx)));
+        }
+        const mark = document.createElement('mark');
+        mark.setAttribute('data-quick-find', 'true');
+        mark.style.borderRadius = '2px';
+        mark.style.padding = '0 1px';
+        mark.textContent = text.slice(matchIdx, matchIdx + query.length);
+        frag.appendChild(mark);
+        createdMarks.push(mark);
+        cursor = matchIdx + query.length;
+      }
+
+      if (hasMatch) {
+        if (cursor < text.length) {
+          frag.appendChild(document.createTextNode(text.slice(cursor)));
+        }
+        textNode.parentNode?.replaceChild(frag, textNode);
+      }
+    }
+
+    quickFindMarksRef.current = createdMarks;
+    setQuickFindMatchCount(createdMarks.length);
+    setQuickFindActiveIndex(0);
+    if (createdMarks.length > 0) {
+      applyQuickFindActiveStyle(createdMarks, 0);
+      createdMarks[0]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }
+
+    return () => {
+      clearQuickFindMarks();
+    };
+  }, [isQuickFindOpen, quickFindQuery, currentIndex, clearQuickFindMarks, applyQuickFindActiveStyle]);
 
   // Handle page flip completion — navigate to next/prev chapter
   const handleFlipComplete = useCallback((direction: 'forward' | 'backward') => {
@@ -2245,9 +2405,20 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     const target = e.target as Element;
     if (isSelectionOrNoteActive() || isTouchOnSelectionOrModal(target)) {
       touchStartRef.current = null;
+      brightnessDragRef.current = null;
       return;
     }
     if (e.touches.length !== 1) return;
+    if (isAndroid && e.touches[0].clientX <= 28) {
+      touchStartRef.current = null;
+      brightnessDragRef.current = {
+        startY: e.touches[0].clientY,
+        startBrightness: useReadingSettings.getState().brightness ?? 1,
+        active: false,
+      };
+      return;
+    }
+    brightnessDragRef.current = null;
     touchStartRef.current = {
       x: e.touches[0].clientX,
       y: e.touches[0].clientY,
@@ -2255,7 +2426,29 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     };
   }, []);
 
+  const handleBrightnessTouchMove = useCallback((e: React.TouchEvent) => {
+    if (!isAndroid || !brightnessDragRef.current || e.touches.length !== 1) return;
+    const dy = brightnessDragRef.current.startY - e.touches[0].clientY;
+    if (!brightnessDragRef.current.active && Math.abs(dy) < 6) return;
+    brightnessDragRef.current.active = true;
+    const nextBrightness = Math.min(
+      1.5,
+      Math.max(0.4, Number((brightnessDragRef.current.startBrightness + dy / 220).toFixed(2)))
+    );
+    useReadingSettings.getState().setBrightness(nextBrightness);
+    setBrightnessHudValue(nextBrightness);
+  }, []);
+
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
+    if (brightnessDragRef.current) {
+      const wasActive = brightnessDragRef.current.active;
+      brightnessDragRef.current = null;
+      setBrightnessHudValue(null);
+      if (wasActive) {
+        touchStartRef.current = null;
+        return;
+      }
+    }
     const target = e.target as Element;
     if (isSelectionOrNoteActive() || isTouchOnSelectionOrModal(target) || isDoodleMode) {
       touchStartRef.current = null;
@@ -2676,10 +2869,19 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       onClick={handleContainerClick} 
       onDoubleClick={handleContainerDoubleClick}
       onContextMenu={handleContextMenu}
-      onTouchStart={(e) => { handleTouchStart(e); handleHoldTouchStart(e); }}
+      onTouchStart={(e) => {
+        handleTouchStart(e);
+        if (!(isAndroid && e.touches.length === 1 && e.touches[0].clientX <= 28)) {
+          handleHoldTouchStart(e);
+        }
+      }}
       onTouchEnd={(e) => { handleTouchEnd(e); handleHoldTouchEnd(e); }}
-      onTouchMove={handleHoldTouchMove}
-      onTouchCancel={handleHoldTouchCancel}
+      onTouchMove={(e) => { handleBrightnessTouchMove(e); handleHoldTouchMove(e); }}
+      onTouchCancel={() => {
+        brightnessDragRef.current = null;
+        setBrightnessHudValue(null);
+        handleHoldTouchCancel();
+      }}
     >
       {/* Desktop Canvas & Border Innovations */}
       {!isAndroid && focusVignette && <ReaderFocusVignette />}
@@ -2853,6 +3055,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           widthClass={width}
           isFocusMode={isFocusMode}
           searchTerm={searchHighlight}
+          navigationKey={continuousNavKey}
           scrollRef={canvasRef}
           contentRef={contentContainerRef}
           onScroll={handleScroll as any}
@@ -2874,7 +3077,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           onScroll={handleScroll as any}
           onWheel={handleWheel}
           onClick={handleCanvasClick}
-          className={`premium-reading-canvas ${isFocusMode ? 'premium-reading-canvas--focus-mode' : ''} ${twoPageView ? 'premium-reading-canvas--two-page' : isPaginated ? 'premium-reading-canvas--paginated' : ''} ${isLoading ? 'opacity-50 pointer-events-none transition-opacity duration-300' : 'opacity-100 transition-opacity duration-300'}`}
+          className={`premium-reading-canvas ${isFocusMode ? 'premium-reading-canvas--focus-mode' : ''} ${!isAndroid && isSidebarOpen && isSidebarDocked ? 'premium-reading-canvas--sidebar-docked' : ''} ${twoPageView ? 'premium-reading-canvas--two-page' : isPaginated ? 'premium-reading-canvas--paginated' : ''} ${isLoading ? 'opacity-50 pointer-events-none transition-opacity duration-300' : 'opacity-100 transition-opacity duration-300'}`}
         >
           <div className="marginalia-wrapper justify-center">
             <div
@@ -3063,6 +3266,186 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         </>
       )}
 
+      {/* Android Left-Edge Brightness HUD */}
+      {isAndroid && brightnessHudValue !== null && (
+        <div
+          className="premium-brightness-hud fixed top-1/2 left-6 -translate-y-1/2 z-50 flex items-center gap-2 rounded-full bg-[var(--bg-elevated)]/95 border border-[var(--ui-border)] px-3.5 py-2 shadow-lg text-xs font-semibold text-[var(--text-primary)] pointer-events-none backdrop-blur-md"
+          role="status"
+          aria-live="polite"
+        >
+          <Sun className="w-4 h-4 text-amber-500" />
+          <span>{Math.round(brightnessHudValue * 100)}%</span>
+        </div>
+      )}
+
+      {/* Desktop Ctrl+F Floating In-Page Find Bar */}
+      {!isAndroid && isQuickFindOpen && (
+        <div
+          className="premium-quick-find fixed top-16 right-6 z-50 flex items-center gap-2 rounded-xl border border-[var(--ui-border)] bg-[var(--bg-elevated)]/95 px-3 py-2 shadow-xl backdrop-blur-xl text-xs text-[var(--text-primary)]"
+          role="search"
+          aria-label="Find in chapter"
+        >
+          <Search className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+          <input
+            ref={quickFindInputRef}
+            type="text"
+            value={quickFindQuery}
+            onChange={(e) => setQuickFindQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                goToQuickFindMatch(e.shiftKey ? quickFindActiveIndex - 1 : quickFindActiveIndex + 1);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                setQuickFindOpen(false);
+              }
+            }}
+            placeholder="Find in chapter..."
+            aria-label="Find in chapter"
+            className="w-44 bg-transparent outline-none text-xs text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)]"
+          />
+          <span className="tabular-nums text-[11px] text-[var(--text-secondary)] min-w-[54px] text-right">
+            {quickFindQuery.trim()
+              ? quickFindMatchCount > 0
+                ? `${quickFindActiveIndex + 1} / ${quickFindMatchCount}`
+                : '0 matches'
+              : ''}
+          </span>
+          <button
+            type="button"
+            onClick={() => goToQuickFindMatch(quickFindActiveIndex - 1)}
+            disabled={quickFindMatchCount === 0}
+            aria-label="Previous match"
+            title="Previous (Shift+Enter)"
+            className="p-1 rounded hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
+          >
+            <ChevronUp className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => goToQuickFindMatch(quickFindActiveIndex + 1)}
+            disabled={quickFindMatchCount === 0}
+            aria-label="Next match"
+            title="Next (Enter)"
+            className="p-1 rounded hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPendingSearchQuery(quickFindQuery);
+              setSidebarTab('search');
+              setQuickFindOpen(false);
+            }}
+            className="px-2 py-1 rounded-md bg-[var(--bg-tertiary)] hover:opacity-85 font-medium whitespace-nowrap"
+          >
+            All chapters
+          </button>
+          <button
+            type="button"
+            onClick={() => setQuickFindOpen(false)}
+            aria-label="Close quick find"
+            className="p-1 rounded hover:bg-[var(--bg-tertiary)]"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Android Bottom Quick Bar */}
+      {isAndroid && !isFocusMode && (
+        <div
+          className={`premium-android-bottom-bar fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--ui-border)] bg-[var(--bg-elevated)]/95 backdrop-blur-xl px-4 pt-2.5 pb-3 transition-transform duration-200 ${isTopBarVisible ? 'translate-y-0' : 'premium-android-bottom-bar--hidden translate-y-full pointer-events-none'}`}
+          style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">
+            <span className="tabular-nums shrink-0">
+              Ch. {(androidScrubIndex ?? currentIndex) + 1} / {Math.max(1, metadata?.total_chapters ?? 1)}
+            </span>
+            <span className="truncate text-right text-[var(--text-primary)]">{chapterSubtitle}</span>
+          </div>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0, (metadata?.total_chapters ?? 1) - 1)}
+            value={androidScrubIndex ?? currentIndex}
+            aria-label="Chapter scrubber"
+            onPointerDown={() => { isAndroidScrubbingRef.current = true; }}
+            onChange={(e) => {
+              const nextIdx = Number(e.target.value);
+              setAndroidScrubIndex(nextIdx);
+              if (!isAndroidScrubbingRef.current) {
+                void loadChapter(nextIdx);
+                setAndroidScrubIndex(null);
+              }
+            }}
+            onPointerUp={() => {
+              isAndroidScrubbingRef.current = false;
+              if (androidScrubIndex !== null) {
+                void loadChapter(androidScrubIndex);
+                setAndroidScrubIndex(null);
+              }
+            }}
+            onTouchEnd={() => {
+              isAndroidScrubbingRef.current = false;
+              if (androidScrubIndex !== null) {
+                void loadChapter(androidScrubIndex);
+                setAndroidScrubIndex(null);
+              }
+            }}
+            onMouseUp={() => {
+              isAndroidScrubbingRef.current = false;
+              if (androidScrubIndex !== null) {
+                void loadChapter(androidScrubIndex);
+                setAndroidScrubIndex(null);
+              }
+            }}
+            className="w-full accent-[var(--ui-focus,#3b82f6)] mb-2"
+          />
+          <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--text-primary)]">
+            <button
+              type="button"
+              onClick={() => void prevChapter(true)}
+              disabled={currentIndex <= 0}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
+            >
+              Prev Ch
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickSettingsOpen(true)}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] font-semibold"
+              aria-label="Typography settings"
+            >
+              Aa
+            </button>
+            <button
+              type="button"
+              onClick={() => useReadingSettings.getState().toggleTheme()}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)]"
+            >
+              Theme
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('toc')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)]"
+            >
+              TOC
+            </button>
+            <button
+              type="button"
+              onClick={() => void nextChapter()}
+              disabled={metadata ? currentIndex >= metadata.total_chapters - 1 : false}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
+            >
+              Next Ch
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Reading Progress Indicator with dynamic Kindle-style pacing */}
       <ReadingProgressIndicator
         bookId={bookId}
@@ -3073,6 +3456,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         totalChapters={metadata?.total_chapters}
         currentChapterIndex={currentIndex}
         totalBookWords={totalBookWords}
+        onNavigateToChapter={loadChapter}
+        chapterTitles={toc.map(t => t.label)}
       />
 
       {/* Sidebar */}
@@ -3081,6 +3466,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         currentIndex={currentIndex}
         totalChapters={metadata?.total_chapters}
         bookTitle={metadata?.title || readerContent?.title}
+        format="epub"
         activePovCharacter={activePovCharacter}
         onNavigate={loadChapter}
         onStartSinglePovArc={(char, indices) => {

@@ -62,11 +62,10 @@ type SourceSearchDiagnostic = {
 };
 
 const SOURCE_BADGE_MAP: Record<string, { label: string; className: string }> = {
-  'anna-archive': { label: "Anna's Archive", className: 'torbox-source-badge--anna' },
+  'annas-archive': { label: "Anna's Archive", className: 'torbox-source-badge--anna' },
   'bitsearch': { label: 'Bitsearch', className: 'torbox-source-badge--generic' },
   'tpb-api': { label: 'TPB API', className: 'torbox-source-badge--generic' },
   'x1337': { label: '1337x', className: 'torbox-source-badge--generic' },
-  'rutracker': { label: 'RuTracker', className: 'torbox-source-badge--generic' },
   'nyaa': { label: 'Nyaa', className: 'torbox-source-badge--nyaa' },
   'mangadex': { label: 'MangaDex', className: 'torbox-source-badge--mangadex' },
   'libgen': { label: 'LibGen', className: 'torbox-source-badge--libgen' },
@@ -507,7 +506,7 @@ function getSourceBadgeInfo(sourceId?: string, fallbackSource?: TorboxResultSour
     return SOURCE_BADGE_MAP[sourceId];
   }
   if (fallbackSource === 'books') {
-    return SOURCE_BADGE_MAP['anna-archive'];
+    return SOURCE_BADGE_MAP['annas-archive'];
   }
   return { label: fallbackSource === 'manga' ? 'Manga' : 'Unknown', className: 'torbox-source-badge--generic' };
 }
@@ -580,10 +579,16 @@ function extractTorboxSourceFromResult(item: PluginSearchResult): { kind: string
 }
 
 function mapResultWithSource(item: PluginSearchResult, source: TorboxResultSource, sourceId: string): TorboxSearchResult {
+  const itemSourceId =
+    typeof item.sourceId === 'string' && item.sourceId.trim()
+      ? item.sourceId
+      : typeof item.source_id === 'string' && item.source_id.trim()
+        ? item.source_id
+        : sourceId;
   return {
     ...item,
     _source: source,
-    _sourceId: typeof item.source_id === 'string' ? item.source_id : sourceId,
+    _sourceId: itemSourceId,
   };
 }
 
@@ -1262,9 +1267,11 @@ export function TorboxHubView({ initialTab = 'discover' }: TorboxHubViewProps) {
             mapResultWithSource(
               item,
               'manga',
-              typeof item.source_id === 'string' && item.source_id.trim()
-                ? item.source_id
-                : orderedMangaSourceIds[0] ?? 'mangadex'
+              (typeof item.sourceId === 'string' && item.sourceId.trim()
+                ? item.sourceId
+                : typeof item.source_id === 'string' && item.source_id.trim()
+                  ? item.source_id
+                  : orderedMangaSourceIds[0] ?? 'mangadex')
             )
           );
           setSearchResults(mapped);
@@ -1325,13 +1332,14 @@ export function TorboxHubView({ initialTab = 'discover' }: TorboxHubViewProps) {
       if (!item.id) return;
       const sourceId =
         (item as TorboxSearchResult)._sourceId ??
-        (typeof item.source_id === 'string' && item.source_id.trim() ? item.source_id : 'anna-archive');
+        (typeof item.sourceId === 'string' && item.sourceId.trim() ? item.sourceId : undefined) ??
+        (typeof item.source_id === 'string' && item.source_id.trim() ? item.source_id : 'annas-archive');
       setSendState(item.id, 'sending');
       setSearchError(null);
       setSearchSummary(null);
 
       try {
-        if (sourceId === 'anna-archive') {
+        if (sourceId === 'annas-archive') {
           let options: DownloadOptionDto[] = [];
           try {
             options = await pluginApi.annaArchiveGetTorrentLinks(item.id);
@@ -1784,7 +1792,10 @@ export function TorboxHubView({ initialTab = 'discover' }: TorboxHubViewProps) {
                   const itemSendState = sendStates[item.id];
                   const currentSendState: SendState = itemSendState?.state ?? 'idle';
                   const sendError = itemSendState?.error;
-                  const sourceId = item._sourceId ?? (typeof item.source_id === 'string' ? item.source_id : undefined);
+                  const sourceId =
+                    item._sourceId ??
+                    item.sourceId ??
+                    (typeof item.source_id === 'string' ? item.source_id : undefined);
 
                   return (
                     <div

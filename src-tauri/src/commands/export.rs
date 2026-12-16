@@ -36,8 +36,33 @@ pub async fn import_library_metadata(
     })?
 }
 
+fn validate_export_options_path(file_path: &str) -> Result<PathBuf> {
+    validate_export_path(file_path)?;
+
+    let path = PathBuf::from(file_path);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        if !parent.is_dir() {
+            return Err(crate::error::ShioriError::Validation(format!(
+                "parent directory does not exist: {}",
+                parent.display()
+            )));
+        }
+    }
+
+    if is_sensitive_dest(&path) {
+        return Err(crate::error::ShioriError::Validation(
+            "refusing to write into a sensitive directory (~/.ssh, ~/.gnupg, ~/.config)"
+                .to_string(),
+        ));
+    }
+
+    Ok(path)
+}
+
 #[tauri::command]
 pub fn export_library(state: State<AppState>, options: ExportOptions) -> Result<String> {
+    validate_export_options_path(&options.file_path)?;
     let db = &state.db;
 
     // Convert string format to enum
@@ -123,35 +148,7 @@ fn validate_export_path(file_path: &str) -> Result<()> {
 /// Used by the annotation export dialog's "Save to File" button.
 #[tauri::command]
 pub fn write_text_to_file(file_path: String, contents: String) -> Result<()> {
-    validate_export_path(&file_path)?;
-
-    let path = PathBuf::from(&file_path);
-
-    // The parent directory must already exist. A native save dialog only
-    // ever returns a path inside an existing, user-picked directory, so we
-    // never create directories on the webview's behalf — a compromised
-    // webview could otherwise fabricate `~/.ssh`, `~/.config`, etc. out of
-    // thin air. Relative paths with no parent segment write to the cwd.
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        if !parent.is_dir() {
-            return Err(crate::error::ShioriError::Validation(format!(
-                "parent directory does not exist: {}",
-                parent.display()
-            )));
-        }
-    }
-
-    // Defense-in-depth for a compromised webview: refuse paths under
-    // well-known sensitive dot-dirs of the user's home (SSH keys, GPG
-    // keyrings, editor configs). Lexical check — save dialogs only produce
-    // absolute paths, and the parent-exists check above keeps this honest.
-    if is_sensitive_dest(&path) {
-        return Err(crate::error::ShioriError::Validation(
-            "refusing to write into a sensitive directory (~/.ssh, ~/.gnupg, ~/.config)"
-                .to_string(),
-        ));
-    }
+    let path = validate_export_options_path(&file_path)?;
 
     std::fs::write(&path, contents).map_err(crate::error::ShioriError::Io)?;
 
@@ -161,7 +158,7 @@ pub fn write_text_to_file(file_path: String, contents: String) -> Result<()> {
 /// True when `path` resolves into one of the well-known sensitive
 /// dot-directories of the user's home (`~/.ssh`, `~/.gnupg`, `~/.config`).
 /// Case-insensitive so it also catches Windows spellings of those names.
-fn is_sensitive_dest(path: &Path) -> bool {
+pub(crate) fn is_sensitive_dest(path: &Path) -> bool {
     let Some(home) = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -288,5 +285,20 @@ mod validate_export_path_tests {
         // Non-sensitive controls.
         assert!(!is_sensitive_dest(&home.join("Documents").join("x.md")));
         assert!(!is_sensitive_dest(Path::new("/elsewhere/x.md")));
+    }
+
+    #[test]
+    fn export_library_path_validator_rejects_traversal_and_sensitive_dirs() {
+        assert!(validate_export_options_path("../evil.csv").is_err());
+        assert!(validate_export_options_path("/tmp/nonexistent-shiori-parent-xyz/out.json").is_err());
+        if let Some(home) = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+        {
+            assert!(validate_export_options_path(
+                &home.join(".ssh").join("authorized_keys").to_string_lossy()
+            )
+            .is_err());
+        }
     }
 }

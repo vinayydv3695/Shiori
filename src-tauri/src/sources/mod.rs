@@ -35,6 +35,46 @@ pub enum ContentType {
     Book,
 }
 
+/// Shared redirect policy for online source HTTP clients: caps redirects at 10 hops
+/// and validates every redirect target against [`crate::is_safe_url`] (HTTPS + public IP)
+/// to block SSRF redirects onto internal/private addresses or non-HTTPS schemes.
+pub(crate) fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            attempt.stop()
+        } else if !crate::is_safe_url(attempt.url().as_str()) {
+            attempt.error("Redirect blocked to unsafe or non-HTTPS URL")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
+/// Map a source fetch error into a [`SourceHealth`] probe outcome without
+/// duplicating Cloudflare/rate-limit string checks across adapters.
+pub(crate) fn health_from_error(err: &ShioriError) -> SourceHealth {
+    match err {
+        ShioriError::Source(SourceError::CloudflareChallenge) => SourceHealth::Blocked,
+        ShioriError::Source(SourceError::RateLimited) => SourceHealth::RateLimited,
+        _ => {
+            let msg = err.to_string();
+            if msg == SourceError::CloudflareChallenge.user_message()
+                || msg.contains("Cloudflare")
+                || msg.contains("blocking")
+            {
+                SourceHealth::Blocked
+            } else if msg.contains("429")
+                || msg.contains("rate limit")
+                || msg.contains("rate-limit")
+            {
+                SourceHealth::RateLimited
+            } else {
+                SourceHealth::Unavailable
+            }
+        }
+    }
+}
+
 /// Health state of a source, reported by `Source::health_check`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -164,11 +204,12 @@ pub trait Source: Send + Sync {
         Err(ShioriError::UnsupportedFeature("Chapter text is not supported by this source".into()))
     }
 
-    /// Probe whether the source is reachable. Default: assume available.
+    /// Probe whether the source is reachable. Default: `Unknown` when no active
+    /// probe is implemented so unverified/offline sources do not falsely claim `Available`.
     /// Sources with a real probe override this; failures should be mapped to
     /// [`SourceHealth`] via `challenge::detect_challenge` where possible.
     async fn health_check(&self) -> Result<SourceHealth> {
-        Ok(SourceHealth::Available)
+        Ok(SourceHealth::Unknown)
     }
 }
 pub mod manhwaread;

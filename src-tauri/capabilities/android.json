@@ -43,6 +43,8 @@
     "android-saf:allow-check-storage-permission",
     "android-saf:allow-request-storage-permission",
     "android-saf:allow-open-app-settings",
+    "android-saf:allow-set-keep-screen-on",
+    "android-saf:allow-open-url",
     "android-saf:allow-solve-cloudflare",
     "android-saf:allow-ping",
     "http:default"

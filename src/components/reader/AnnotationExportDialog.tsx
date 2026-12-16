@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import * as Dialog from '@radix-ui/react-dialog';
 import { formatForObsidian } from '@/lib/export/obsidianExporter';
 import { formatForAnki } from '@/lib/export/ankiExporter';
+import { getErrorMessage } from '@/lib/errors';
 
 interface AnnotationExportDialogProps {
   open: boolean;
@@ -109,7 +110,7 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to generate export preview',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     } finally {
@@ -144,7 +145,7 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to copy',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -153,7 +154,14 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
   const handleSave = async () => {
     if (!cleanedContent) return;
     try {
-      const defaultExt = format === 'markdown' ? 'md' : format === 'json' ? 'json' : 'txt';
+      const defaultExt =
+        format === 'markdown' || format === 'obsidian'
+          ? 'md'
+          : format === 'json'
+            ? 'json'
+            : format === 'anki'
+              ? 'tsv'
+              : 'txt';
       const defaultName = `shiori_annotations_${new Date().toISOString().slice(0, 10)}.${defaultExt}`;
       const filePath = await api.saveFileDialog(defaultName);
       
@@ -169,7 +177,7 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to save',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }

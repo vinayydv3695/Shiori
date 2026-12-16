@@ -1,7 +1,7 @@
 use std::{ffi::OsString, path::Path, sync::Mutex};
 
 pub fn enqueue(queue: &Mutex<Vec<String>>, args: impl IntoIterator<Item = OsString>, cwd: &Path) {
-    let mut pending = queue.lock().unwrap();
+    let mut pending = queue.lock().unwrap_or_else(|e| e.into_inner());
     for arg in args.into_iter().skip(1) {
         if arg.to_string_lossy().starts_with('-') {
             continue;

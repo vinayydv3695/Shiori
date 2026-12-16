@@ -221,8 +221,10 @@ impl Source for ScribbleHub {
         Err(h::unsupported())
     }
     async fn health_check(&self) -> Result<super::SourceHealth> {
-        self.transport.fetch_path("/series-finder/", None).await?;
-        Ok(super::SourceHealth::Available)
+        match self.transport.fetch_path("/series-finder/", None).await {
+            Ok(_) => Ok(super::SourceHealth::Available),
+            Err(e) => Ok(super::health_from_error(&e)),
+        }
     }
 }
 #[cfg(test)]
@@ -266,6 +268,22 @@ mod tests {
         assert!(chapter_url(&chapter).is_err());
         chapter.url = "file:///read/1-snow/chapter/10/".into();
         assert!(chapter_url(&chapter).is_err());
+    }
+
+    #[test]
+    fn health_from_error_maps_cf_and_rate_limit() {
+        assert_eq!(
+            crate::sources::health_from_error(&crate::error::ShioriError::Source(
+                SourceError::CloudflareChallenge
+            )),
+            crate::sources::SourceHealth::Blocked
+        );
+        assert_eq!(
+            crate::sources::health_from_error(&crate::error::ShioriError::Source(
+                SourceError::RateLimited
+            )),
+            crate::sources::SourceHealth::RateLimited
+        );
     }
     #[cfg(not(target_os = "android"))]
     #[test]

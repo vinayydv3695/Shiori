@@ -155,15 +155,16 @@ impl ToonGodSource {
         self.config.read().await.clone()
     }
 
-    fn absolute_url(href: &str) -> String {
+    fn absolute_url(&self, href: &str) -> String {
+        let base = self.base_url.trim_end_matches('/');
         if href.starts_with("http://") || href.starts_with("https://") {
             href.to_string()
         } else if href.starts_with("//") {
             format!("https:{}", href)
         } else if href.starts_with('/') {
-            format!("{}{}", BASE_URL, href)
+            format!("{}{}", base, href)
         } else {
-            format!("{}/{}", BASE_URL, href)
+            format!("{}/{}", base, href)
         }
     }
 
@@ -534,7 +535,7 @@ impl Source for ToonGodSource {
                 };
 
                 let href = match title_link.value().attr("href") {
-                    Some(h) => Self::absolute_url(h),
+                    Some(h) => self.absolute_url(h),
                     None => continue,
                 };
 
@@ -560,7 +561,7 @@ impl Source for ToonGodSource {
                     })
                     .map(|s| s.split_whitespace().next().unwrap_or(s))
                     .filter(|s| !s.contains("data:image"))
-                    .map(|s| Self::absolute_url(s));
+                    .map(|s| self.absolute_url(s));
 
                 results.push(SearchResult {
                     id,
@@ -659,7 +660,7 @@ impl Source for ToonGodSource {
             };
 
             let href = match title_link.value().attr("href") {
-                Some(h) => Self::absolute_url(h),
+                Some(h) => self.absolute_url(h),
                 None => continue,
             };
 
@@ -685,7 +686,7 @@ impl Source for ToonGodSource {
                 })
                 .map(|s| s.split_whitespace().next().unwrap_or(s))
                 .filter(|s| !s.contains("data:image"))
-                .map(|s| Self::absolute_url(s));
+                .map(|s| self.absolute_url(s));
 
             results.push(SearchResult {
                 id,
@@ -823,7 +824,7 @@ impl Source for ToonGodSource {
                 format!("{}?style=list", chapter_id.trim_end_matches('/'))
             }
         } else {
-            Self::absolute_url(chapter_id)
+            self.absolute_url(chapter_id)
         };
 
         let (status, html) = match self.fetch_with_referer(&chapter_url, Some(BASE_URL)).await {

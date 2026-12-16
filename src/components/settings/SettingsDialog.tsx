@@ -66,6 +66,7 @@ import { IS_STORE_BUILD } from '@/lib/storeConfig'
 import { check } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { getVersion } from '@tauri-apps/api/app'
+import { invoke } from '@tauri-apps/api/core'
 import { DesktopCompanionSettings } from './DesktopCompanionSettings'
 import { CompanionDiscovery } from '../companion/CompanionDiscovery'
 import { useIsMobile } from '@/hooks/useIsMobile'
@@ -214,7 +215,6 @@ const ALL_SETTINGS: SettingDefinition[] = [
   { label: 'Send Analytics', description: 'Anonymous usage statistics', tab: 'advanced', section: 'Privacy' },
   { label: 'Send Crash Reports', description: 'Automatic crash reporting', tab: 'advanced', section: 'Privacy' },
   { label: 'Reading History Retention', description: 'How long to keep reading history', tab: 'advanced', section: 'Privacy' },
-  { label: 'Clear Reading History', description: 'Delete all reading history', tab: 'advanced', section: 'Privacy' },
   { label: 'Action Log', description: 'Record a rolling 10-minute trail of actions and app responses', tab: 'advanced', section: 'Privacy' },
   { label: 'Download Action Log', description: 'Download the recorded action log as a text file', tab: 'advanced', section: 'Privacy' },
   { label: 'AniList Token', description: 'API Token for AniList two-way sync', tab: 'general', section: 'Integrations' },
@@ -1877,38 +1877,22 @@ const AdvancedSettings = ({
   const handleExport = async () => {
     try {
       setIsExporting(true)
-      
-      let finalUri: string | null = null;
-      let rustSavePath: string | null = null;
-      const fileName = 'shiori_export.json';
-
-      if (isAndroid) {
-        finalUri = await api.saveFileDialog(fileName);
-        if (!finalUri) return;
-        const { appCacheDir, join } = await import('@tauri-apps/api/path');
-        const cacheDir = await appCacheDir();
-        rustSavePath = await join(cacheDir, fileName);
-      } else {
-        rustSavePath = await api.saveFileDialog(fileName);
-        if (!rustSavePath) return;
-      }
+      const fileName = 'shiori_export.json'
+      const savePath = await api.saveFileDialog(fileName)
+      if (!savePath) return
 
       await api.exportLibrary({
         format: 'json',
         include_metadata: true,
         include_shelves: true,
         include_reading_progress: true,
-        file_path: rustSavePath,
+        file_path: savePath,
       })
-
-      if (isAndroid && finalUri && rustSavePath) {
-        await api.writeDocument(finalUri, rustSavePath);
-      }
 
       toast.success('Database exported successfully')
     } catch (err) {
       logger.error('Export failed:', err)
-      toast.error('Failed to export database')
+      toast.error('Failed to export database', getErrorMessage(err))
     } finally {
       setIsExporting(false)
     }
@@ -1924,7 +1908,7 @@ const AdvancedSettings = ({
         await useLibraryStore.getState().loadInitialBooks()
       } catch (err) {
         logger.error('Cleanup failed:', err)
-        toast.error('Failed to clean up database')
+        toast.error('Failed to clean up database', getErrorMessage(err))
       } finally {
         setIsCleaningUp(false)
       }
@@ -1940,7 +1924,7 @@ const AdvancedSettings = ({
         setTimeout(() => window.location.reload(), 1000)
       } catch (err) {
         logger.error('Reset failed:', err)
-        toast.error('Failed to reset database')
+        toast.error('Failed to reset database', getErrorMessage(err))
       } finally {
         setIsResetting(false)
       }
@@ -1955,7 +1939,7 @@ const AdvancedSettings = ({
         setTimeout(() => window.location.reload(), 1000)
       } catch (err) {
         logger.error('Onboarding reset failed:', err)
-        toast.error('Failed to reset onboarding state')
+        toast.error('Failed to reset onboarding state', getErrorMessage(err))
       }
     }
   }
@@ -1969,11 +1953,10 @@ const AdvancedSettings = ({
     setBackupResult(null)
     setBackupProgress(null)
     let unlisten: (() => void) | null = null
+    let finalUri: string | null = null
+    let rustSavePath: string | null = null
     try {
       const defaultName = `shiori-backup-${new Date().toISOString().slice(0, 10)}.shiori`
-      
-      let finalUri: string | null = null;
-      let rustSavePath: string | null = null;
 
       if (isAndroid) {
         finalUri = await api.saveFileDialog(defaultName);
@@ -2012,6 +1995,14 @@ const AdvancedSettings = ({
       setError(`Backup failed: ${getErrorMessage(err)}`)
     } finally {
       if (unlisten) unlisten()
+      if (isAndroid && finalUri && rustSavePath) {
+        try {
+          const { remove } = await import('@tauri-apps/plugin-fs')
+          await remove(rustSavePath)
+        } catch {
+          // Best-effort cleanup of temp cache file
+        }
+      }
       setIsBackingUp(false)
     }
   }
@@ -2120,7 +2111,7 @@ const AdvancedSettings = ({
       }
     } catch (err) {
       logger.error('Migration to SAF failed:', err)
-      setLibraryError(`Migration failed: ${err instanceof Error ? err.message : String(err)}`)
+      setLibraryError(`Migration failed: ${getErrorMessage(err)}`)
     } finally {
       setIsMigrating(false)
     }
@@ -2136,7 +2127,7 @@ const AdvancedSettings = ({
       toast.info('App-private storage active', 'Managed books live in the Shiori private folder')
     } catch (err) {
       logger.error('Failed to switch to app storage:', err)
-      setLibraryError(`Failed to switch storage: ${err instanceof Error ? err.message : String(err)}`)
+      setLibraryError(`Failed to switch storage: ${getErrorMessage(err)}`)
     }
   }
 
@@ -2147,7 +2138,7 @@ const AdvancedSettings = ({
       toast.success('Cache cleared')
     } catch (err) {
       logger.error('Failed to clear cache:', err)
-      toast.error('Failed to clear cache')
+      toast.error('Failed to clear cache', getErrorMessage(err))
     }
   }
 
@@ -2646,7 +2637,7 @@ const AdvancedSettings = ({
         </SettingSection>
       )}
 
-      {isSectionVisible('Privacy', ['Send Analytics', 'Send Crash Reports', 'Reading History Retention', 'Clear Reading History', 'Action Log', 'Download Action Log']) && (
+      {isSectionVisible('Privacy', ['Send Analytics', 'Send Crash Reports', 'Reading History Retention', 'Action Log', 'Download Action Log']) && (
         <SettingSection title="Privacy & Data" description="Control your data and privacy">
           {isSettingVisible('Send Analytics', 'Anonymous usage statistics', 'Privacy') && (
             <SettingItem labelId="setting-switch-send-analytics" label="Send Anonymous Usage Statistics" description="Help improve Shiori by sending anonymous usage data">
@@ -2678,17 +2669,6 @@ const AdvancedSettings = ({
                 </SelectContent>
               </Select>
             </SettingItem>
-          )}
-
-          {isSettingVisible('Clear Reading History', 'Delete all reading history', 'Privacy') && (
-            <div className="flex gap-2 pt-2 flex-wrap">
-              <Button
-                variant="outline"
-                onClick={() => toast.info('Reading history clearing is not yet implemented')}
-              >
-                Clear Reading History
-              </Button>
-            </div>
           )}
 
           {(isSettingVisible('Action Log', 'Record a rolling 10-minute trail of actions and app responses', 'Privacy') ||
@@ -2729,7 +2709,10 @@ const CommunityPluginsSettings = ({
 const AboutSettings = () => {
   const [appVersion, setAppVersion] = useState('Loading...')
   const [isChecking, setIsChecking] = useState(false)
+  const [checkStatus, setCheckStatus] = useState<'idle' | 'latest' | 'error'>('idle')
   const [updateData, setUpdateData] = useState<{ version: string; notes: string; url: string; tauriUpdate?: any } | null>(null)
+  const storeUpdateInfo = useUpdateStore((s) => s.updateInfo)
+  const storeIsChecking = useUpdateStore((s) => s.isChecking)
   const toast = useToast()
 
   useEffect(() => {
@@ -2739,6 +2722,7 @@ const AboutSettings = () => {
   const handleCheckUpdate = async () => {
     try {
       setIsChecking(true)
+      setCheckStatus('idle')
       
       // In development mode or browser, open the rich update preview dialog with real GitHub release info
       if (import.meta.env.DEV || !isTauri) {
@@ -2764,32 +2748,58 @@ const AboutSettings = () => {
         return
       }
 
+      const isNewer = (v1: string, v2: string) => {
+        const parts1 = v1.replace(/^v/, '').split('.').map(Number);
+        const parts2 = v2.replace(/^v/, '').split('.').map(Number);
+        for (let i = 0; i < Math.max(parts1.length, parts2.length); i++) {
+          if ((parts1[i] || 0) > (parts2[i] || 0)) return true;
+          if ((parts1[i] || 0) < (parts2[i] || 0)) return false;
+        }
+        return false;
+      };
+
       if (isAndroid) {
-        const res = await fetch("https://api.github.com/repos/vinayydv3695/Shiori-releases/releases/latest");
+        const res = await fetch("https://api.github.com/repos/vinayydv3695/Shiori-releases/releases/latest", {
+          signal: AbortSignal.timeout(15_000),
+        });
         if (!res.ok) throw new Error("Failed to fetch releases");
         const data = await res.json();
         const latestVersion = data.tag_name.replace(/^v/, '');
+        const currentVersion = await getVersion().catch(() => appVersion);
         
-        const isNewer = (v1: string, v2: string) => {
-          const parts1 = v1.split('.').map(Number);
-          const parts2 = v2.split('.').map(Number);
-          for (let i = 0; i < 3; i++) {
-            if ((parts1[i] || 0) > (parts2[i] || 0)) return true;
-            if ((parts1[i] || 0) < (parts2[i] || 0)) return false;
+        if (isNewer(latestVersion, currentVersion)) {
+          const arch = await invoke<string>('device_arch');
+          const abiKeywordsMap: Record<string, string[]> = {
+            aarch64: ['arm64-v8a', 'arm64', 'aarch64'],
+            arm: ['armeabi-v7a', 'armv7', 'arm32', 'arm'],
+            x86_64: ['x86_64'],
+            x86: ['x86', 'i686'],
+          };
+          const wantKeywords = abiKeywordsMap[arch] || [arch];
+          const apkAsset = (data.assets as Array<{ name?: string; browser_download_url?: string; digest?: string }> | undefined)?.find((a) => {
+            if (!a.name?.endsWith('.apk')) return false;
+            const lowerName = a.name.toLowerCase();
+            if (arch === 'arm' && (lowerName.includes('arm64') || lowerName.includes('aarch64'))) {
+              return false;
+            }
+            return wantKeywords.some((kw) => lowerName.includes(kw.toLowerCase()));
+          });
+          if (!apkAsset) {
+            toast.error(`No compatible APK found for device architecture (${arch}).`);
+            setCheckStatus('error');
+            return;
           }
-          return false;
-        };
-        
-        if (isNewer(latestVersion, appVersion)) {
+          const digest: string | undefined = apkAsset.digest;
           const updateStore = useUpdateStore.getState()
-          const apkAsset = data.assets?.find((a: any) => a.name.endsWith('.apk'));
           updateStore.setUpdateInfo({
-            version: latestVersion,
+            version: data.tag_name,
             notes: data.body || 'No release notes available.',
-            apkUrl: apkAsset?.browser_download_url
+            apkUrl: apkAsset.browser_download_url,
+            apkSha256: digest ? digest.replace(/^sha256:/i, '').trim() : undefined,
           })
           updateStore.setIsUpdateDialogOpen(true)
         } else {
+          setCheckStatus('latest');
           toast.success("You are on the latest version.");
         }
       } else {
@@ -2807,6 +2817,7 @@ const AboutSettings = () => {
             updateStore.setIsUpdateDialogOpen(true)
             updated = true;
           } else {
+            setCheckStatus('latest');
             toast.success("You are on the latest version.")
             updated = true;
           }
@@ -2814,20 +2825,14 @@ const AboutSettings = () => {
           // Tauri updater failed — fall back to GitHub API
           console.warn('[Update] Tauri updater failed, falling back to GitHub API:', pluginErr)
           try {
-            const res = await fetch("https://api.github.com/repos/vinayydv3695/Shiori-releases/releases/latest");
+            const res = await fetch("https://api.github.com/repos/vinayydv3695/Shiori-releases/releases/latest", {
+              signal: AbortSignal.timeout(15_000),
+            });
             if (!res.ok) throw new Error("GitHub API request failed");
             const data = await res.json();
             const latestVersion = data.tag_name.replace(/^v/, '');
-            const isNewer = (v1: string, v2: string) => {
-              const p1 = v1.split('.').map(Number);
-              const p2 = v2.split('.').map(Number);
-              for (let i = 0; i < 3; i++) {
-                if ((p1[i] || 0) > (p2[i] || 0)) return true;
-                if ((p1[i] || 0) < (p2[i] || 0)) return false;
-              }
-              return false;
-            };
-            if (isNewer(latestVersion, appVersion)) {
+            const currentVersion = await getVersion().catch(() => appVersion);
+            if (isNewer(latestVersion, currentVersion)) {
               const updateStore = useUpdateStore.getState()
               updateStore.setUpdateInfo({
                 version: latestVersion,
@@ -2835,6 +2840,7 @@ const AboutSettings = () => {
               })
               updateStore.setIsUpdateDialogOpen(true)
             } else {
+              setCheckStatus('latest');
               toast.success("You are on the latest version.")
             }
             updated = true;
@@ -2843,12 +2849,14 @@ const AboutSettings = () => {
           }
         }
         if (!updated) {
+          setCheckStatus('error');
           toast.error("Failed to check for updates. Make sure you are connected to the internet.")
         }
       }
     } catch (error) {
       console.error(error)
-      toast.error("Failed to check for updates. Make sure you are connected to the internet.")
+      setCheckStatus('error');
+      toast.error("Failed to check for updates", getErrorMessage(error))
     } finally {
       setIsChecking(false)
     }
@@ -2874,7 +2882,17 @@ const AboutSettings = () => {
         <div className="space-y-1">
           <div className="text-[15px] font-medium tracking-tight">Version {appVersion}</div>
           <div className="text-[13px] text-muted-foreground">
-            {IS_STORE_BUILD ? "Updates are managed automatically by the Microsoft Store" : "You are running the latest version"}
+            {IS_STORE_BUILD
+              ? "Updates are managed automatically by the Microsoft Store"
+              : isChecking || storeIsChecking
+                ? "Checking for updates..."
+                : storeUpdateInfo
+                  ? `Update available: v${storeUpdateInfo.version.replace(/^v/, '')}`
+                  : checkStatus === 'latest'
+                    ? "You are running the latest version"
+                    : checkStatus === 'error'
+                      ? "Could not check for updates"
+                      : "Check for the latest release"}
           </div>
         </div>
         {!IS_STORE_BUILD ? (

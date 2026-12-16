@@ -14,8 +14,11 @@ interface UIState {
   isTopBarVisible: boolean;
   isTopBarShortcutOnly: boolean;
   isSidebarOpen: boolean;
+  isSidebarDocked: boolean;
   sidebarTab: 'toc' | 'highlights' | 'notes' | 'bookmarks' | 'search' | 'characters' | 'ai';
   isFocusMode: boolean;
+  isQuickFindOpen: boolean;
+  isQuickSettingsOpen: boolean;
   scrollProgress: number; // 0-100
   lastMouseMovement: number;
   pendingAnnotationId: number | null; // Set to scroll-to a specific annotation after DOM render
@@ -27,7 +30,11 @@ interface UIState {
   toggleSidebar: (tab?: 'toc' | 'highlights' | 'notes' | 'bookmarks' | 'search' | 'characters' | 'ai') => void;
   closeSidebar: () => void;
   setSidebarTab: (tab: 'toc' | 'highlights' | 'notes' | 'bookmarks' | 'search' | 'characters' | 'ai') => void;
+  toggleSidebarDocked: () => void;
+  setSidebarDocked: (docked: boolean) => void;
   toggleFocusMode: () => void;
+  setQuickFindOpen: (open: boolean) => void;
+  setQuickSettingsOpen: (open: boolean) => void;
   setScrollProgress: (progress: number) => void;
   updateMouseMovement: () => void;
   setPendingAnnotationId: (id: number | null) => void;
@@ -38,8 +45,11 @@ export const useReaderUIStore = create<UIState>((set) => ({
   isTopBarVisible: false,
   isTopBarShortcutOnly: true,
   isSidebarOpen: false,
+  isSidebarDocked: false,
   sidebarTab: 'toc',
   isFocusMode: false,
+  isQuickFindOpen: false,
+  isQuickSettingsOpen: false,
   scrollProgress: 0,
   lastMouseMovement: Date.now(),
   pendingAnnotationId: null,
@@ -62,7 +72,15 @@ export const useReaderUIStore = create<UIState>((set) => ({
 
   setSidebarTab: (tab) => set({ sidebarTab: tab, isSidebarOpen: true }),
 
+  toggleSidebarDocked: () => set((state) => ({ isSidebarDocked: !state.isSidebarDocked })),
+
+  setSidebarDocked: (docked) => set({ isSidebarDocked: docked }),
+
   toggleFocusMode: () => set((state) => ({ isFocusMode: !state.isFocusMode })),
+
+  setQuickFindOpen: (open) => set({ isQuickFindOpen: open }),
+
+  setQuickSettingsOpen: (open) => set({ isQuickSettingsOpen: open }),
 
   setScrollProgress: (progress) => set({ scrollProgress: progress }),
 
@@ -78,6 +96,7 @@ export const useReaderUIStore = create<UIState>((set) => ({
 // ────────────────────────────────────────────────────────────
 export type ReaderTheme = 'light' | 'black' | 'paper' | 'paper-dark' | 'sepia' | 'dark';
 export type CollectorFrameStyle = 'none' | 'victorian' | 'deboss' | 'minimal';
+export type ReadingProfile = 'day-study' | 'night-focus' | 'speed-scroll';
 
 interface ReadingSettings {
   // Theme
@@ -162,6 +181,7 @@ interface ReadingSettings {
   setCollectorFrame: (style: CollectorFrameStyle) => void;
   setFocusVignette: (enabled: boolean) => void;
   setRhythmBeads: (enabled: boolean) => void;
+  applyReadingProfile: (profile: ReadingProfile) => void;
   resetToDefaults: () => void;
 }
 
@@ -244,6 +264,7 @@ const normalizeReadingSettingsState = (raw: unknown): Omit<ReadingSettings, keyo
   setCollectorFrame: 0;
   setFocusVignette: 0;
   setRhythmBeads: 0;
+  applyReadingProfile: 0;
   resetToDefaults: 0;
 }> => {
   const source = (raw && typeof raw === 'object') ? (raw as Partial<typeof defaultSettings>) : {};
@@ -447,6 +468,52 @@ export const useReadingSettings = create<ReadingSettings>()(
       setFocusVignette: (enabled) => set({ focusVignette: enabled }),
 
       setRhythmBeads: (enabled) => set({ rhythmBeads: enabled }),
+
+      applyReadingProfile: (profile) => {
+        if (profile === 'day-study') {
+          set({
+            theme: 'light',
+            backgroundColor: 'default',
+            textColor: 'default',
+            width: 'narrow',
+            continuousFlow: false,
+            isPaginated: false,
+            twoPageView: false,
+            marginaliaEnabled: !isAndroid,
+            focusVignette: false,
+            brightness: 1.0,
+          });
+          applyBrightnessToDOM(1.0);
+        } else if (profile === 'night-focus') {
+          set({
+            theme: 'black',
+            backgroundColor: 'default',
+            textColor: 'default',
+            width: 'medium',
+            continuousFlow: false,
+            isPaginated: false,
+            twoPageView: false,
+            marginaliaEnabled: false,
+            focusVignette: !isAndroid,
+            brightness: 0.85,
+          });
+          applyBrightnessToDOM(0.85);
+        } else if (profile === 'speed-scroll') {
+          set({
+            theme: 'sepia',
+            backgroundColor: 'default',
+            textColor: 'default',
+            width: isAndroid ? 'full' : 'wide',
+            continuousFlow: true,
+            isPaginated: false,
+            twoPageView: false,
+            marginaliaEnabled: false,
+            focusVignette: false,
+            brightness: 1.0,
+          });
+          applyBrightnessToDOM(1.0);
+        }
+      },
 
       resetToDefaults: () => set(defaultSettings),
     }),

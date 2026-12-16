@@ -1,3 +1,12 @@
+# Release Notes (v1.0.42)
+
+## EPUB Reader UI Overhaul, Stability Fixes & CI/Packaging Repairs
+
+- **Android & Desktop EPUB Reader UI** — Fixed Android top safe-area insets, stacked double top padding, mobile paginated/two-page column sizing, overflow menu clipping, and mobile touch targets; added a tappable Android chapter/progress TOC pill, auto-hiding bottom scrubber bar, left-edge brightness drag gesture, compact `Aa` bottom sheet with reading profiles (`Daylight`, `Night OLED`, `Speed Scroll`), desktop `Ctrl+F` floating find bar, dockable/pinnable sidebar, hover chapter scrubber, and `1–4` highlight keyboard shortcuts.
+- **Database, Backup, Sync, Share & Conversions** — Fixed `migrate_to_v42` non-constant default SQLite failure on upgraded pre-v40 DBs, Calibre `books.modified_date` column mismatch, `books_authors` auto-metadata query, startup `user_preferences`/`onboarding_state` flags, `FULL_TABLES` backup coverage, LAN Sync/Share bind & delta/URL fixes, `epub_to_txt` chapter 0 and `epub_to_pdf` bookmark pagination, and Edge TTS error propagation & sequential audiobook chunk flushing.
+- **Android Plugins, Updater, Readers & Online Sources** — Fixed `android-saf` `set_keep_screen_on` / `open_url` / `request_storage_permission` ACLs and thread safety, Android `content://` export staging, `download_apk` byte cap + ABI/SHA-256 manual update matching, `ContinuousEpubView` scroll-yank, `GenericHtmlReader` touch chapter loading, `MangaReader` flush lock, PDF search off-by-1 navigation, MangaFire Android JS syntax & ManhwaRead Android UA parity, Anna's Archive IPFS/cookie isolation, SSRF guards across scrapers/downloaders, and `[object Object]` error messages.
+- **CI, Flatpak & AUR Packaging** — Fixed macOS release artifact upload globs and `latest.json` updater publishing, aligned Flatpak `io.github.vinayydv3695.shiori` manifest/D-Bus IDs, updated AUR `GPL-3.0-only` license and `package.json`-based `pkgver()`, and excluded `venv/` from ESLint.
+
 # Release Notes (v1.0.41)
 
 ## PDF Reader IPC Loading & Android Build Fix

@@ -1040,8 +1040,8 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
     if (programmaticScrollTimerRef.current) {
       window.clearTimeout(programmaticScrollTimerRef.current);
     }
-    flushProgressNow();
-  }, [flushProgressNow]);
+    flushProgressNowRef.current();
+  }, []);
 
   const handleClose = useCallback(() => {
     flushProgressNow();
@@ -1213,7 +1213,9 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
       <div
         ref={containerRef}
         {...(isAndroid ? { onTouchStart: handleTouchStart, onTouchEnd: handleTouchEnd } : {})}
-        onDoubleClick={() => {
+        onDoubleClick={(e) => {
+          // Prevent bubbling to readerContainerRef.onDoubleClick which would toggle topBar twice.
+          e.stopPropagation();
           // Android handles double-tap in handleTouchEnd; skip the browser
           // dblclick so the top bar isn't toggled twice (net no-op).
           if (isAndroid) return;
@@ -1340,6 +1342,7 @@ export function PdfReader({ bookPath, bookId, readerContent, onClose }: PdfReade
       <PremiumSidebar
         bookId={bookId}
         currentIndex={pageNumber}
+        format="pdf"
         onNavigate={handleSidebarNavigate}
       />
 

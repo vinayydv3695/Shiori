@@ -397,11 +397,18 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
                     importDir.mkdirs()
                 }
 
-                val sourceFile = File(name)
-                val baseName = sourceFile.nameWithoutExtension
+                // Strip any path separators / traversal segments from the caller-supplied name.
+                val rawName = File(name.replace('\\', '/')).name.replace("\u0000", "")
+                val safeName = if (rawName.isBlank() || rawName == "." || rawName == "..") {
+                    "imported-file"
+                } else {
+                    rawName
+                }
+                val sourceFile = File(safeName)
+                val baseName = sourceFile.nameWithoutExtension.ifBlank { "imported-file" }
                 val extension = sourceFile.extension
 
-                var destFile = File(importDir, name)
+                var destFile = File(importDir, safeName)
                 var duplicateIndex = 1
                 while (destFile.exists()) {
                     val candidateName = if (extension.isNotEmpty()) {
@@ -413,16 +420,24 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
                     duplicateIndex += 1
                 }
 
-                val outputStream = FileOutputStream(destFile)
-                val buffer = ByteArray(8192)
-                var bytesRead: Int
-                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                    outputStream.write(buffer, 0, bytesRead)
+                val importRoot = importDir.canonicalPath
+                val destCanonical = destFile.canonicalPath
+                if (!destCanonical.startsWith(importRoot + File.separator)) {
+                    inputStream.close()
+                    invoke.reject("Invalid destination filename")
+                    return@Thread
                 }
 
-                outputStream.flush()
-                outputStream.close()
-                inputStream.close()
+                inputStream.use { input ->
+                    FileOutputStream(destFile).use { outputStream ->
+                        val buffer = ByteArray(8192)
+                        var bytesRead: Int
+                        while (input.read(buffer).also { bytesRead = it } != -1) {
+                            outputStream.write(buffer, 0, bytesRead)
+                        }
+                        outputStream.flush()
+                    }
+                }
 
                 val ret = JSObject()
                 ret.put("path", destFile.absolutePath)
@@ -480,7 +495,19 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
             try {
                 val uri = Uri.parse(uriStr)
                 val srcFile = File(srcPath)
-                if (!srcFile.exists()) {
+                val canonicalSrc = srcFile.canonicalPath
+                val allowedRoots = listOfNotNull(
+                    activity.cacheDir?.canonicalPath,
+                    activity.filesDir?.canonicalPath
+                )
+                val isAllowed = allowedRoots.any { root ->
+                    canonicalSrc == root || canonicalSrc.startsWith(root + File.separator)
+                }
+                if (!isAllowed) {
+                    invoke.reject("Source path must reside inside app cache or files directory")
+                    return@Thread
+                }
+                if (!srcFile.isFile) {
                     invoke.reject("Source file does not exist")
                     return@Thread
                 }
@@ -748,33 +775,39 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
                 webView.settings.userAgentString = userAgent
             }
 
-            var done = false
-            var challengeWarned = false
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            val done = java.util.concurrent.atomic.AtomicBoolean(false)
+            val challengeWarned = java.util.concurrent.atomic.AtomicBoolean(false)
             
             webView.addJavascriptInterface(object : Any() {
                 @android.webkit.JavascriptInterface
                 fun resolve(result: String?) {
-                    if (done) return
-                    done = true
+                    if (!done.compareAndSet(false, true)) return
+                    handler.removeCallbacksAndMessages(null)
                     val ret = JSObject()
                     ret.put("result", result ?: "")
                     invoke.resolve(ret)
-                    activity.runOnUiThread { webView.destroy() }
+                    activity.runOnUiThread { runCatching { webView.destroy() } }
                 }
                 @android.webkit.JavascriptInterface
                 fun reject(error: String?) {
-                    if (done) return
-                    done = true
+                    if (!done.compareAndSet(false, true)) return
+                    handler.removeCallbacksAndMessages(null)
                     invoke.reject(error ?: "Unknown JS error")
-                    activity.runOnUiThread { webView.destroy() }
+                    activity.runOnUiThread { runCatching { webView.destroy() } }
                 }
             }, "ShioriAndroid")
 
             webView.webViewClient = object : android.webkit.WebViewClient() {
                 override fun onPageFinished(view: android.webkit.WebView, loadedUrl: String) {
-                    if (done) return
+                    if (done.get()) return
                     view.evaluateJavascript("document.title") { title ->
-                        if (title != null && !title.contains("Just a moment") && !title.contains("Attention Required")) {
+                        if (done.get()) return@evaluateJavascript
+                        val lowerTitle = title?.lowercase() ?: ""
+                        val isChallenge = lowerTitle.contains("just a moment") ||
+                            lowerTitle.contains("attention required") ||
+                            lowerTitle.contains("verify you are human")
+                        if (title != null && !isChallenge) {
                             val wrappedJs = """
                                 (async () => {
                                     try {
@@ -789,15 +822,14 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
                                 })();
                             """.trimIndent()
                             view.evaluateJavascript(wrappedJs, null)
-                        } else if (!challengeWarned) {
+                        } else if (challengeWarned.compareAndSet(false, true)) {
                             // Stuck on a Cloudflare challenge — fail fast with a
                             // clear error rather than a misleading 30s "timed out".
-                            challengeWarned = true
-                            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                                if (!done) {
-                                    done = true
+                            handler.postDelayed({
+                                if (done.compareAndSet(false, true)) {
+                                    handler.removeCallbacksAndMessages(null)
                                     invoke.reject("Cloudflare challenge did not clear on Android WebView")
-                                    webView.destroy()
+                                    runCatching { webView.destroy() }
                                 }
                             }, 15000)
                         }
@@ -806,11 +838,11 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
             }
             webView.loadUrl(url)
 
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                if (!done) {
-                    done = true
+            handler.postDelayed({
+                if (done.compareAndSet(false, true)) {
+                    handler.removeCallbacksAndMessages(null)
                     invoke.reject("evaluateJavascript timed out on Android WebView")
-                    webView.destroy()
+                    runCatching { webView.destroy() }
                 }
             }, 30000)
         }
@@ -819,17 +851,17 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
     @Command
     fun setKeepScreenOn(invoke: Invoke) {
         val enabled = invoke.getArgs().getBoolean("enabled", false)
-        try {
-            activity.runOnUiThread {
+        activity.runOnUiThread {
+            try {
                 if (enabled) {
                     activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 }
+                invoke.resolve(JSObject())
+            } catch (e: Exception) {
+                invoke.reject(e.message ?: "setKeepScreenOn failed")
             }
-            invoke.resolve(JSObject())
-        } catch (e: Exception) {
-            invoke.reject(e.message ?: "setKeepScreenOn failed")
         }
     }
 
@@ -841,7 +873,17 @@ class SafPlugin(private val activity: Activity): Plugin(activity) {
             return
         }
         try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            if (url == "intent:#Intent;action=com.android.settings.TTS_SETTINGS;end") {
+                activity.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+            } else {
+                val parsed = Uri.parse(url)
+                val scheme = parsed.scheme?.lowercase()
+                if (scheme !in listOf("http", "https", "mailto")) {
+                    invoke.reject("Unsupported URL scheme")
+                    return
+                }
+                activity.startActivity(Intent(Intent.ACTION_VIEW, parsed))
+            }
             invoke.resolve(JSObject())
         } catch (e: Exception) {
             invoke.reject(e.message ?: "openUrl failed")

@@ -99,7 +99,7 @@ fn set_background_paused(app: &tauri::AppHandle, paused: bool) {
 }
 
 pub struct ActiveDownloads {
-    pub count: std::sync::atomic::AtomicUsize,
+    pub count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// Cooperative cancel flags for in-flight chapter downloads, keyed by
     /// chapter id (slice F9). `cancel_manga_chapter_download` sets a flag;
     /// the download loop checks it between pages and keeps its partial
@@ -109,14 +109,12 @@ pub struct ActiveDownloads {
 }
 
 pub struct ActiveDownloadGuard {
-    count: tauri::State<'static, ActiveDownloads>,
+    count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Drop for ActiveDownloadGuard {
     fn drop(&mut self) {
-        self.count
-            .count
-            .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        self.count.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -126,9 +124,7 @@ impl ActiveDownloads {
             .count
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         ActiveDownloadGuard {
-            // Unsafely extend the lifetime of the state for the guard.
-            // This is safe because the state is managed by Tauri and lives for the 'static app duration.
-            count: unsafe { std::mem::transmute(state) },
+            count: std::sync::Arc::clone(&state.count),
         }
     }
 
@@ -162,6 +158,28 @@ impl ActiveDownloads {
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod external_open;
+
+/// Read initial window transparency and onboarding first-time flags from persisted DB tables.
+pub(crate) fn read_startup_window_flags(conn: &rusqlite::Connection) -> (bool, bool) {
+    let is_transparent = conn
+        .query_row(
+            "SELECT COALESCE(linux_transparent_window, 0) FROM user_preferences WHERE id = 1",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap_or(false);
+
+    let is_first_time = conn
+        .query_row(
+            "SELECT COALESCE(completed, 0) FROM onboarding_state WHERE id = 1",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map(|completed| !completed)
+        .unwrap_or(true);
+
+    (is_transparent, is_first_time)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -605,31 +623,10 @@ pub fn run() {
             let database = db::Database::new(&db_path)?;
 
             #[allow(unused_assignments, unused_variables)]
-            let mut is_transparent = false;
-            let mut is_first_time = true;
-            if let Ok(conn) = database.get_connection() {
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT value FROM user_preferences WHERE key = 'linuxTransparentWindow'",
-                ) {
-                    if let Ok(mut rows) = stmt.query([]) {
-                        if let Ok(Some(row)) = rows.next() {
-                            let value: String = row.get(0).unwrap_or_default();
-                            is_transparent = value == "true" || value == "1";
-                        }
-                    }
-                }
-
-                if let Ok(mut stmt) = conn.prepare(
-                    "SELECT value FROM user_preferences WHERE key = '_cachedOnboardingCompleted'",
-                ) {
-                    if let Ok(mut rows) = stmt.query([]) {
-                        if let Ok(Some(row)) = rows.next() {
-                            let value: String = row.get(0).unwrap_or_default();
-                            is_first_time = value != "true" && value != "1";
-                        }
-                    }
-                }
-            }
+            let (is_transparent, is_first_time) = match database.get_connection() {
+                Ok(conn) => read_startup_window_flags(&conn),
+                Err(_) => (false, true),
+            };
 
             #[allow(unused_mut)]
             let mut builder = tauri::WebviewWindowBuilder::new(
@@ -698,7 +695,9 @@ pub fn run() {
             registry.register(manhwaread_source.clone() as Arc<dyn sources::Source>);
             app.manage(manhwaread_source.clone());
             // Anna's Archive for book search and download
-            registry.register(Arc::new(sources::annas_archive::AnnasArchiveSource::new()?));
+            let annas_archive_source =
+                Arc::new(sources::annas_archive::AnnasArchiveSource::new()?);
+            registry.register(annas_archive_source.clone() as Arc<dyn sources::Source>);
             // LibGen for book search and download
             let libgen_source = Arc::new(sources::libgen::LibgenSource::new()?);
             registry.register(libgen_source.clone() as Arc<dyn sources::Source>);
@@ -711,6 +710,7 @@ pub fn run() {
             // appears immediately. Sources use defaults until async hydration completes.
             let app_handle_for_sources = app.handle().clone();
             let toongod_for_config = toongod_source.clone();
+            let annas_archive_for_config = annas_archive_source.clone();
             tauri::async_runtime::spawn(async move {
                 // Load ToonGod Cloudflare bypass config
                 {
@@ -731,6 +731,13 @@ pub fn run() {
                             })
                             .await;
                     }
+                }
+
+                if let Err(e) = annas_archive_for_config
+                    .load_config_from_store(&app_handle_for_sources)
+                    .await
+                {
+                    log::warn!("Anna's Archive: failed to load config from store: {}", e);
                 }
 
                 log::info!("Source plugin configs loaded from store");
@@ -1027,7 +1034,7 @@ pub fn run() {
             );
 
             app.manage(ActiveDownloads {
-                count: std::sync::atomic::AtomicUsize::new(0),
+                count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
                 cancel_flags: dashmap::DashMap::new(),
             });
 
@@ -1281,7 +1288,10 @@ pub fn run() {
                         url_strings.len(),
                         url_strings
                     );
-                    event_opened_urls.lock().unwrap().extend(url_strings.clone());
+                    event_opened_urls
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend(url_strings.clone());
                     let _ = app_handle.emit("opened", url_strings);
                 }
                 _ => {
@@ -1751,5 +1761,48 @@ mod tests {
         assert!(!is_public_ip(&"::1".parse::<IpAddr>().unwrap()));
         assert!(!is_public_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
         assert!(!is_public_ip(&"::ffff:127.0.0.1".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn test_read_startup_window_flags_reads_persisted_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::Database::new(dir.path().join("startup.db")).unwrap();
+        let conn = db.get_connection().unwrap();
+
+        // Fresh DB: not transparent, first time = true
+        assert_eq!(read_startup_window_flags(&conn), (false, true));
+
+        // Enable window transparency & mark onboarding completed
+        conn.execute(
+            "UPDATE user_preferences SET linux_transparent_window = 1 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE onboarding_state SET completed = 1 WHERE id = 1", [])
+            .unwrap();
+        assert_eq!(read_startup_window_flags(&conn), (true, false));
+
+        // Reset onboarding & disable transparency
+        conn.execute(
+            "UPDATE user_preferences SET linux_transparent_window = 0 WHERE id = 1",
+            [],
+        )
+        .unwrap();
+        conn.execute("UPDATE onboarding_state SET completed = 0 WHERE id = 1", [])
+            .unwrap();
+        assert_eq!(read_startup_window_flags(&conn), (false, true));
+    }
+
+    #[test]
+    fn test_active_download_guard_decrements_safely() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _guard = ActiveDownloadGuard {
+                count: Arc::clone(&count),
+            };
+            assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        }
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }

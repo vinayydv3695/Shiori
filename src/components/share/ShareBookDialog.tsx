@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { sanitizeSVG } from '@/lib/sanitize';
 import { useShareStore, Share, ShareResponse } from '../../store/shareStore';
+import { getErrorMessage } from '@/lib/errors';
 import { Share2, Copy, X, Lock, Clock, Download, Trash2, Power, CheckCircle, AlertCircle } from 'lucide-react';
 import {
   Select,
@@ -81,7 +82,7 @@ const ShareBookDialog: React.FC<ShareBookDialogProps> = ({ isOpen, onClose, book
       setUseMaxDownloads(false);
       setMaxDownloads(undefined);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create share');
+      setError(getErrorMessage(err));
     } finally {
       setIsCreating(false);
     }
@@ -103,7 +104,7 @@ const ShareBookDialog: React.FC<ShareBookDialogProps> = ({ isOpen, onClose, book
         setActiveShare(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not revoke share');
+      setError(getErrorMessage(err));
     }
   };
 
@@ -121,7 +122,7 @@ const ShareBookDialog: React.FC<ShareBookDialogProps> = ({ isOpen, onClose, book
         await startServer();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to toggle server');
+      setError(getErrorMessage(err));
     }
   };
 

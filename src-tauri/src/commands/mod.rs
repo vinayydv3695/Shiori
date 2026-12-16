@@ -49,7 +49,6 @@ macro_rules! generate_shiori_handlers {
             commands::library::get_book_summaries_by_domain,
             commands::library::find_duplicate_books,
             commands::library::get_total_books,
-            commands::library::get_books,
             commands::library::get_books_by_paths,
             commands::library::get_library_stats,
             commands::library::check_library_health,

@@ -6,6 +6,7 @@ import { api, isAndroid } from '@/lib/tauri';
 import type { AnnotationCategory, DictionaryResponse, TranslationResponse } from '@/lib/tauri';
 import { notifyAnnotationsChanged } from '@/lib/annotationEvents';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useToastStore } from '@/store/toastStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { ttsEngine, TTSEngine } from '@/lib/ttsEngine';
@@ -587,7 +588,7 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to save highlight',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
         duration: 3000,
       });
@@ -595,6 +596,45 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
     hideToolbar();
     window.getSelection()?.removeAllRanges();
   }, [bookId, getResolvedLocation, getResolvedRangeAnchor, selectedText, hideToolbar, selectedCategoryId, categories]);
+
+  // Keyboard shortcuts when selection toolbar is visible (1-4 apply highlight presets, Escape closes)
+  useEffect(() => {
+    if (!isVisible || showNoteInput) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        window.getSelection()?.removeAllRanges();
+        hideToolbar();
+        return;
+      }
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4')) {
+        const idx = Number(e.key) - 1;
+        const preset = DEFAULT_HIGHLIGHT_PRESETS[idx];
+        if (preset) {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleHighlight(preset.value);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    return () => window.removeEventListener('keydown', handleKeyDown, { capture: true });
+  }, [isVisible, showNoteInput, handleHighlight, hideToolbar]);
 
   const handleAddNote = useCallback(async () => {
     try {
@@ -619,7 +659,7 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to save note',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -676,12 +716,8 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
       }
       translationClientCache.set(cacheKey, result);
       setTranslationResult(result);
-    } catch (err: any) {
-      setTranslationError(
-        typeof err === 'object' && err !== null && 'userMessage' in err
-          ? String(err.userMessage)
-          : String(err?.message || err)
-      );
+    } catch (err: unknown) {
+      setTranslationError(getErrorMessage(err));
     } finally {
       setTranslationLoading(false);
     }
@@ -731,12 +767,8 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
       const result = await api.dictionaryLookup(word, isJapanese ? 'ja' : 'en');
       dictionaryClientCache.set(wordKey, result);
       setDictionaryResult(result);
-    } catch (err: any) {
-      setTranslationError(
-        typeof err === 'object' && err !== null && 'userMessage' in err
-          ? String(err.userMessage)
-          : String(err)
-      );
+    } catch (err: unknown) {
+      setTranslationError(getErrorMessage(err));
     } finally {
       setTranslationLoading(false);
     }
@@ -758,9 +790,10 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
         try {
           vocabCategory = await api.createAnnotationCategory('Vocabulary', '#8b5cf6', 'BookmarkPlus');
           setCategories(prev => [...prev, vocabCategory!]);
-        } catch (catErr: any) {
+        } catch (catErr: unknown) {
           // If creation fails due to unique constraint, try fetching again
-          if (String(catErr?.userMessage || catErr).includes('UNIQUE constraint')) {
+          const catMsg = `${getErrorMessage(catErr)} ${String((catErr as { message?: unknown })?.message ?? '')}`;
+          if (catMsg.includes('UNIQUE constraint')) {
             currentCategories = await api.getAnnotationCategories();
             setCategories(currentCategories);
             vocabCategory = currentCategories.find(c => c.name.toLowerCase() === 'vocabulary');
@@ -841,7 +874,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
       console.error('Failed to add vocabulary annotation:', err);
       useToastStore.getState().addToast({
         title: 'Failed to add vocabulary',
-        description: err && typeof err === 'object' ? JSON.stringify(err) : String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }

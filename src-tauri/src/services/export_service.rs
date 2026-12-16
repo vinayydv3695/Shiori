@@ -204,7 +204,8 @@ pub fn export_library(db: &Database, options: ExportOptions) -> Result<String> {
     let query = String::from(
         "SELECT b.title, b.isbn, b.publisher, b.pubdate, b.series, b.series_index, 
                 b.rating, b.file_format, b.file_path, b.language, b.added_date, b.id
-         FROM books b",
+         FROM books b
+         WHERE b.in_trash = 0",
     );
 
     let mut stmt = conn.prepare(&query)?;
@@ -458,4 +459,48 @@ fn export_as_markdown(books: &[ExportedBook], file_path: &str) -> Result<()> {
     let mut file = File::create(file_path)?;
     file.write_all(content.as_bytes())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_library_excludes_trashed_books() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(dir.path().join("export.db")).unwrap();
+        {
+            let conn = db.get_connection().unwrap();
+            conn.execute(
+                "INSERT INTO books (uuid, title, file_path, file_format, in_trash)
+                 VALUES ('u1', 'Active Book', '/tmp/active.epub', 'epub', 0)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO books (uuid, title, file_path, file_format, in_trash)
+                 VALUES ('u2', 'Trashed Book', '/tmp/trashed.epub', 'epub', 1)",
+                [],
+            )
+            .unwrap();
+        }
+
+        let out_path = dir.path().join("out.json").to_string_lossy().to_string();
+        export_library(
+            &db,
+            ExportOptions {
+                format: ExportFormat::Json,
+                include_metadata: true,
+                include_shelves: false,
+                include_reading_progress: false,
+                file_path: out_path.clone(),
+            },
+        )
+        .unwrap();
+
+        let contents = std::fs::read_to_string(&out_path).unwrap();
+        let exported: Vec<ExportedBook> = serde_json::from_str(&contents).unwrap();
+        assert_eq!(exported.len(), 1);
+        assert_eq!(exported[0].title, "Active Book");
+    }
 }

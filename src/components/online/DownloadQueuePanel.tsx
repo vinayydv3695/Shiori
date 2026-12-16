@@ -362,7 +362,11 @@ export function DownloadQueuePanel() {
                     ? () => void updateSourceJob(entry.target_id, 'pause') : undefined}
                   onResume={entry.jobType === 'serialEpub' && ['paused', 'error'].includes(entry.status)
                     ? () => void updateSourceJob(entry.target_id, 'resume') : undefined}
-                  onVerify={entry.jobType === 'serialEpub' && entry.status === 'paused' && entry.verificationUrl
+                  onVerify={
+                    entry.jobType === 'serialEpub' &&
+                    entry.status === 'paused' &&
+                    entry.verificationUrl &&
+                    /cloudflare|verification|verify|challenge|403/i.test(entry.reason ?? '')
                     ? () => void solveCfChallenge(entry.verificationUrl!, 'visible').catch((error) => {
                       console.error('Source verification failed:', error);
                       useToastStore.getState().addToast({

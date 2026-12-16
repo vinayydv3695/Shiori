@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { api, type OfflineDictionary, type DictionaryResponse } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import { useToastStore } from './toastStore';
 
 interface DictionaryState {
@@ -25,7 +26,7 @@ export const useDictionaryStore = create<DictionaryState>((set, get) => ({
       const list = await api.getOfflineDictionaries();
       set({ dictionaries: list, loading: false });
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getErrorMessage(err);
       set({ error: msg, loading: false });
     }
   },
@@ -49,7 +50,7 @@ export const useDictionaryStore = create<DictionaryState>((set, get) => ({
       }));
       useToastStore.getState().addToast({
         title: 'Failed to update dictionary status',
-        description: err instanceof Error ? err.message : String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -71,7 +72,7 @@ export const useDictionaryStore = create<DictionaryState>((set, get) => ({
       set({ dictionaries: prev });
       useToastStore.getState().addToast({
         title: 'Failed to delete dictionary',
-        description: err instanceof Error ? err.message : String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -92,7 +93,7 @@ export const useDictionaryStore = create<DictionaryState>((set, get) => ({
       });
       return imported;
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = getErrorMessage(err);
       set({ error: msg, loading: false });
       useToastStore.getState().addToast({
         title: 'Failed to import dictionary',

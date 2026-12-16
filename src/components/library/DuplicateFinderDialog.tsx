@@ -34,6 +34,7 @@ import { api } from '@/lib/tauri';
 import type { Book } from '@/lib/tauri';
 import { cn } from '@/lib/utils';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useCoverImage } from '../common/hooks/useCoverImage';
 
 type Step = 'criteria' | 'results' | 'review';
@@ -136,7 +137,7 @@ export function DuplicateFinderDialog({
       }
     } catch (error) {
       logger.error('Failed to find duplicates:', error);
-      toast.error('Scan failed', String(error));
+      toast.error('Scan failed', getErrorMessage(error));
     } finally {
       setScanning(false);
     }
@@ -176,7 +177,7 @@ export function DuplicateFinderDialog({
       onOpenChange(false);
     } catch (error) {
       logger.error('Failed to merge duplicates:', error);
-      toast.error('Merge failed', String(error));
+      toast.error('Merge failed', getErrorMessage(error));
     } finally {
       setMerging(false);
       setConfirmDeleteOpen(false);

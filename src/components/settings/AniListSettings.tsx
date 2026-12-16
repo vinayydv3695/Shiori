@@ -5,6 +5,7 @@ import { anilistAuth, ViewerInfo } from '@/auth';
 import { isAndroid } from '@/lib/tauri';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { toast } from '@/store/toastStore';
+import { getErrorMessage } from '@/lib/errors';
 
 export function AniListSettings() {
     const preferences = usePreferencesStore((state) => state.preferences);
@@ -13,6 +14,8 @@ export function AniListSettings() {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
     const [viewerInfo, setViewerInfo] = useState<ViewerInfo | null>(null);
     const [loading, setLoading] = useState(true);
+    const [tokenDraft, setTokenDraft] = useState('');
+    const [savingToken, setSavingToken] = useState(false);
 
     useEffect(() => {
         const checkAuth = async () => {
@@ -44,6 +47,25 @@ export function AniListSettings() {
 
     const handleLogout = async () => {
         await anilistAuth.logout();
+        setTokenDraft('');
+    };
+
+    const handleSaveManualToken = async () => {
+        const trimmed = tokenDraft.trim();
+        if (!trimmed) {
+            toast.error('Please enter an AniList token');
+            return;
+        }
+        try {
+            setSavingToken(true);
+            await updateGeneralSettings({ anilistToken: trimmed });
+            setTokenDraft('');
+            toast.success('AniList token saved');
+        } catch (err) {
+            toast.error('Failed to save AniList token', getErrorMessage(err));
+        } finally {
+            setSavingToken(false);
+        }
     };
 
     if (loading) return <div>Loading AniList status...</div>;
@@ -107,14 +129,24 @@ export function AniListSettings() {
                         <Input
                             type="password"
                             placeholder="Or manually paste token..."
-                            value={preferences?.anilistToken || ''}
-                            onChange={(e) => {
-                                updateGeneralSettings({ anilistToken: e.target.value });
-                                if (e.target.value) {
-                                    toast.success('AniList token saved');
+                            value={tokenDraft}
+                            onChange={(e) => setTokenDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' && tokenDraft.trim()) {
+                                    void handleSaveManualToken();
                                 }
                             }}
+                            disabled={savingToken}
                         />
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void handleSaveManualToken()}
+                            disabled={savingToken || !tokenDraft.trim()}
+                            className="shrink-0"
+                        >
+                            {savingToken ? 'Saving...' : 'Save Token'}
+                        </Button>
                     </div>
                 </div>
             )}

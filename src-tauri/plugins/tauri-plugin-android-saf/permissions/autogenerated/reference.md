@@ -13,6 +13,8 @@ Default permissions for the plugin
 - `allow-check-storage-permission`
 - `allow-request-storage-permission`
 - `allow-open-app-settings`
+- `allow-set-keep-screen-on`
+- `allow-open-url`
 - `allow-create-document`
 - `allow-write-document`
 - `allow-create-file-in-tree`
@@ -212,6 +214,32 @@ Denies the open_app_settings command without any pre-configured scope.
 <tr>
 <td>
 
+`android-saf:allow-open-url`
+
+</td>
+<td>
+
+Enables the open_url command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-saf:deny-open-url`
+
+</td>
+<td>
+
+Denies the open_url command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `android-saf:allow-ping`
 
 </td>
@@ -309,6 +337,32 @@ Enables the select_folder command without any pre-configured scope.
 <td>
 
 Denies the select_folder command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-saf:allow-set-keep-screen-on`
+
+</td>
+<td>
+
+Enables the set_keep_screen_on command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`android-saf:deny-set-keep-screen-on`
+
+</td>
+<td>
+
+Denies the set_keep_screen_on command without any pre-configured scope.
 
 </td>
 </tr>

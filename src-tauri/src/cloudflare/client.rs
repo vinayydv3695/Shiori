@@ -124,7 +124,7 @@ impl CfClient {
 
     /// Get the active User-Agent from the session (if any).
     pub async fn user_agent(&self) -> Option<String> {
-        self.store.get(&self.host).map(|s| s.user_agent)
+        self.get_session().map(|s| s.user_agent)
     }
 
     /// The base URL this client was created for.
@@ -134,7 +134,13 @@ impl CfClient {
 
     /// Whether a stored session (cf_clearance cookies) exists for this host.
     pub fn has_session(&self) -> bool {
-        self.store.get(&self.host).is_some()
+        self.get_session().is_some()
+    }
+
+    fn get_session(&self) -> Option<CfSession> {
+        self.store.get(&self.host).or_else(|| {
+            www_alias_host(&self.host).and_then(|alias| self.store.get(&alias))
+        })
     }
 
     /// Fetch a URL and return the raw response bytes (images, binary files).
@@ -260,7 +266,7 @@ impl CfClient {
                 log::debug!("[CfClient] retry {attempt} for {url}");
             }
 
-            let sent_captured_at = self.store.get(&self.host).map(|s| s.captured_at);
+            let sent_captured_at = self.get_session().map(|s| s.captured_at);
             // Build request with current session cookies.
             let req = self.build_request(method.clone(), url, accept_val, body.clone()).await?;
 
@@ -283,7 +289,7 @@ impl CfClient {
 
             if is_cf_blocked_response(status, cf_mitigated, &bytes) {
                 if sent_captured_at.is_some()
-                    && self.store.get(&self.host).map(|s| s.captured_at) == sent_captured_at
+                    && self.get_session().map(|s| s.captured_at) == sent_captured_at
                 {
                     self.invalidate_session();
                 }
@@ -328,12 +334,11 @@ impl CfClient {
     /// solver.  Returns the session.
     #[allow(dead_code)]
     pub async fn ensure_session(&self) -> Result<CfSession> {
-        if let Some(sess) = self.store.get(&self.host) {
+        if let Some(sess) = self.get_session() {
             return Ok(sess);
         }
         self.refresh_session(&self.base_url).await?;
-        self.store
-            .get(&self.host)
+        self.get_session()
             .ok_or_else(|| ShioriError::Other("Session was not saved after solving".to_string()))
     }
 
@@ -347,7 +352,7 @@ impl CfClient {
         let _lock = self.solve_lock.lock().await;
 
         // Double-check: another task may have refreshed while we were waiting.
-        if let Some(sess) = self.store.get(&self.host) {
+        if let Some(sess) = self.get_session() {
             if sess.has_valid_clearance() {
                 log::info!(
                     "[CfClient] Session already refreshed by another task — skipping"
@@ -366,6 +371,9 @@ impl CfClient {
     #[allow(dead_code)]
     pub fn invalidate_session(&self) {
         self.store.invalidate(&self.host);
+        if let Some(alias) = www_alias_host(&self.host) {
+            self.store.invalidate(&alias);
+        }
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
@@ -401,7 +409,7 @@ impl CfClient {
         }
 
         // Inject session cookies + User-Agent if we have a session.
-        if let Some(session) = self.store.get(&self.host) {
+        if let Some(session) = self.get_session() {
             req = req
                 .header(header::USER_AGENT, &session.user_agent)
                 .header(header::COOKIE, session.cookie_header())
@@ -434,7 +442,7 @@ impl CfClient {
             .header("sec-fetch-mode", "cors")
             .header("sec-fetch-site", "same-origin");
 
-        if let Some(session) = self.store.get(&self.host) {
+        if let Some(session) = self.get_session() {
             req = req
                 .header(header::USER_AGENT, &session.user_agent)
                 .header(header::COOKIE, session.cookie_header())
@@ -460,7 +468,7 @@ impl CfClient {
                 sleep(Duration::from_millis(delay_ms)).await;
             }
 
-            let sent_captured_at = self.store.get(&self.host).map(|s| s.captured_at);
+            let sent_captured_at = self.get_session().map(|s| s.captured_at);
             let req = self.build_xhr_request(url, accept).await?;
             let resp = match req.send().await {
                 Ok(r) => r,
@@ -479,7 +487,7 @@ impl CfClient {
 
             if is_cf_blocked_response(status, cf_mitigated, &bytes) {
                 if sent_captured_at.is_some()
-                    && self.store.get(&self.host).map(|s| s.captured_at) == sent_captured_at
+                    && self.get_session().map(|s| s.captured_at) == sent_captured_at
                 {
                     self.invalidate_session();
                 }
@@ -514,6 +522,17 @@ impl CfClient {
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+fn www_alias_host(host: &str) -> Option<String> {
+    let lower = host.to_ascii_lowercase();
+    if let Some(stripped) = lower.strip_prefix("www.") {
+        Some(stripped.to_string())
+    } else if !lower.is_empty() {
+        Some(format!("www.{lower}"))
+    } else {
+        None
+    }
+}
 
 fn extract_host(url: &str) -> String {
     url::Url::parse(url)
@@ -663,6 +682,35 @@ mod tests {
 
         let err = client.get_html(&server.uri()).await.unwrap_err().to_string();
         assert!(err.contains("404"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn cf_client_resolves_and_invalidates_www_alias_sessions() {
+        use crate::cloudflare::session::{CfSession, SessionStore, StoredCookie};
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(dir.path().to_path_buf()).unwrap();
+        store
+            .save(CfSession::new(
+                "toongod.org",
+                vec![StoredCookie {
+                    name: "cf_clearance".into(),
+                    value: "abc".into(),
+                    domain: ".toongod.org".into(),
+                    path: "/".into(),
+                    expires: 0,
+                    http_only: true,
+                    secure: true,
+                    same_site: None,
+                }],
+                "Mozilla/5.0 Android",
+            ))
+            .unwrap();
+
+        let client = super::CfClient::new("https://www.toongod.org", store.clone()).unwrap();
+        assert!(client.has_session());
+        client.invalidate_session();
+        assert!(!client.has_session());
+        assert!(store.get("toongod.org").is_none());
     }
 }
 

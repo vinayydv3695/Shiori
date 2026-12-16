@@ -171,13 +171,20 @@ fn words_to_lines(words: &[Word]) -> Vec<Line> {
     if words.is_empty() {
         return Vec::new();
     }
-    let mut heights: Vec<f32> = words.iter().map(|w| (w.y1 - w.y0).abs().max(1.0)).collect();
-    heights.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut heights: Vec<f32> = words
+        .iter()
+        .map(|w| (w.y1 - w.y0).abs().max(1.0))
+        .filter(|h| h.is_finite())
+        .collect();
+    if heights.is_empty() {
+        heights.push(10.0);
+    }
+    heights.sort_by(f32::total_cmp);
     let tol = (heights[heights.len() / 2] / 2.0).max(2.0);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut sorted: Vec<&Word> = words.iter().collect();
-    sorted.sort_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap());
+    sorted.sort_by(|a, b| a.y0.total_cmp(&b.y0));
     let median_w = heights[heights.len() / 2].max(6.0);
     for w in sorted {
         let mut placed = false;
@@ -203,15 +210,18 @@ fn words_to_lines(words: &[Word]) -> Vec<Line> {
             });
         }
     }
-    lines.sort_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap());
+    lines.sort_by(|a, b| a.y0.total_cmp(&b.y0));
     lines
 }
 
 /// 1-D clustering of line x0 into columns (min separation = 25% width).
 #[allow(dead_code)]
 fn assign_columns(lines: &mut [Line], page_width: f32) -> Vec<usize> {
-    let mut xs: Vec<f32> = lines.iter().map(|l| l.x0).collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mut xs: Vec<f32> = lines.iter().map(|l| l.x0).filter(|x| x.is_finite()).collect();
+    if xs.is_empty() {
+        return vec![0];
+    }
+    xs.sort_by(f32::total_cmp);
     let mut centers = vec![xs[0]];
     let min_gap = page_width * 0.11;
     for x in xs {
@@ -219,7 +229,7 @@ fn assign_columns(lines: &mut [Line], page_width: f32) -> Vec<usize> {
             centers.push(x);
         }
     }
-    centers.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    centers.sort_by(f32::total_cmp);
     for line in lines.iter_mut() {
         let mut best = 0usize;
         let mut best_d = f32::MAX;
@@ -255,12 +265,16 @@ fn cells_at_centers(line: &Line, centers: &[f32], tol: f32) -> Vec<String> {
     let mut cells: Vec<String> = vec![String::new(); centers.len()];
     for w in &line.words {
         let cx = (w.x0 + w.x1) / 2.0;
-        let col = centers
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| (*a - cx).abs().partial_cmp(&(*b - cx).abs()).unwrap())
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+        let col = if !cx.is_finite() {
+            0
+        } else {
+            centers
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - cx).abs().total_cmp(&(*b - cx).abs()))
+                .map(|(i, _)| i)
+                .unwrap_or(0)
+        };
         if !cells[col].is_empty() {
             cells[col].push(' ');
         }
@@ -285,7 +299,7 @@ fn cluster_columns(words: &[Word], page_width: f32) -> (Vec<usize>, Vec<f32>) {
         .map(|w| (w.x0 + w.x1) / 2.0)
         .filter(|x| x.is_finite())
         .collect();
-    xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    xs.sort_by(f32::total_cmp);
     let mut centers: Vec<f32> = Vec::new();
     let min_gap = (page_width * 0.12).max(4.0);
     for x in xs {
@@ -298,19 +312,20 @@ fn cluster_columns(words: &[Word], page_width: f32) -> (Vec<usize>, Vec<f32>) {
         }
     }
     if centers.is_empty() {
-        centers = vec![page_width / 2.0];
+        centers = vec![if page_width.is_finite() { page_width / 2.0 } else { 0.0 }];
     }
-    centers.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    centers.sort_by(f32::total_cmp);
     let cols = words
         .iter()
         .map(|w| {
             let cx = (w.x0 + w.x1) / 2.0;
+            if !cx.is_finite() {
+                return 0;
+            }
             centers
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| {
-                    (*a - cx).abs().partial_cmp(&(*b - cx).abs()).unwrap()
-                })
+                .min_by(|(_, a), (_, b)| (*a - cx).abs().total_cmp(&(*b - cx).abs()))
                 .map(|(i, _)| i)
                 .unwrap_or(0)
         })
@@ -518,5 +533,35 @@ mod geometry_tests {
         let (pages, tables) = geometry_pages(&p).unwrap();
         assert!(tables >= 1, "expected at least one table, pages={}", pages.len());
         assert!(pages.iter().any(|pg| pg.contains("<table>")), "table markup missing");
+    }
+
+    #[test]
+    fn nan_coordinates_do_not_panic_cluster_columns_or_reflow() {
+        let page = PageGeom {
+            width: 600.0,
+            height: 800.0,
+            words: vec![
+                Word {
+                    x0: f32::NAN,
+                    y0: 10.0,
+                    x1: 50.0,
+                    y1: 20.0,
+                    text: "NaNWord".to_string(),
+                },
+                Word {
+                    x0: 100.0,
+                    y0: f32::INFINITY,
+                    x1: 150.0,
+                    y1: 20.0,
+                    text: "NormalWord".to_string(),
+                },
+            ],
+        };
+        let (cols, centers) = cluster_columns(&page.words, page.width);
+        assert_eq!(cols.len(), 2);
+        assert!(!centers.is_empty());
+        let (reflowed, _) = reflow_page(&page);
+        assert!(reflowed.contains("NaNWord"));
+        assert!(reflowed.contains("NormalWord"));
     }
 }

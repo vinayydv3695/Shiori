@@ -8,15 +8,14 @@
 
 import { create } from 'zustand';
 import { api, isTauri } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import { useToastStore } from '@/store/toastStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useElevenLabsStore } from '@/store/elevenLabsStore';
-import { cleanChapterContent, isPlaceholderChapter } from '@/lib/audiobookTextCleaner';
+import { cleanChapterContent } from '@/lib/audiobookTextCleaner';
 import { synthesizeElevenLabsAudio, isQuotaExceededError } from '@/lib/elevenLabs';
 import { synthesizeEdgeSpeech } from '@/lib/edgeTTS';
-import { save } from '@tauri-apps/plugin-dialog';
-import { writeFile } from '@tauri-apps/plugin-fs';
 
 export type AudioEngine = 'elevenlabs' | 'edge';
 export type OutputFormat = 'chapters' | 'merged';
@@ -70,7 +69,7 @@ interface AudiobookConversionState {
 
   // Quota fallback prompt
   showQuotaPrompt: boolean;
-  quotaResolveCallback: ((fallbackToEdge: boolean) => void) | null;
+  quotaResolveCallback: ((fallbackToEdge: boolean | 'cancel') => void) | null;
 
   // Actions
   openDialog: (props: {
@@ -155,12 +154,16 @@ export const useAudiobookConversionStore = create<AudiobookConversionState>((set
 
   cancelConversion: () => {
     globalAbort = true;
+    const cb = get().quotaResolveCallback;
     set({
       isConverting: false,
       isMinimized: false,
+      showQuotaPrompt: false,
+      quotaResolveCallback: null,
       statusDetail: 'Conversion cancelled.',
       progressPercent: 0,
     });
+    cb?.('cancel');
     useToastStore.getState().addToast({
       title: 'Audiobook Conversion Cancelled',
       description: 'Background narration was stopped.',
@@ -255,6 +258,27 @@ export const useAudiobookConversionStore = create<AudiobookConversionState>((set
         // High-Speed Concurrency: 3 parallel streams for Edge TTS, 1 for ElevenLabs
         const concurrency = activeEngine === 'edge' ? 3 : 1;
         let nextChunkIdx = 0;
+        let nextFlushIdx = 0;
+        let flushChain: Promise<void> = Promise.resolve();
+
+        const flushReadyChunksInOrder = () => {
+          if (!targetDestPath || !isTauri) return Promise.resolve();
+          flushChain = flushChain.then(async () => {
+            while (nextFlushIdx < textChunks.length && chunkBuffers[nextFlushIdx] !== null && !globalAbort) {
+              const readyBuffer = chunkBuffers[nextFlushIdx]!;
+              const CHUNK_FLUSH_SIZE = 1024 * 1024;
+              const totalBytes = readyBuffer.byteLength;
+              for (let offset = 0; offset < totalBytes; offset += CHUNK_FLUSH_SIZE) {
+                if (globalAbort) return;
+                const end = Math.min(offset + CHUNK_FLUSH_SIZE, totalBytes);
+                const slice = new Uint8Array(readyBuffer.slice(offset, end));
+                await api.appendAudiobookChunk(targetDestPath, Array.from(slice));
+              }
+              nextFlushIdx += 1;
+            }
+          });
+          return flushChain;
+        };
 
         const elevenLabs = useElevenLabsStore.getState();
 
@@ -306,11 +330,11 @@ export const useAudiobookConversionStore = create<AudiobookConversionState>((set
                     continue;
                   }
 
-                  const proceedWithEdge = await new Promise<boolean>((resolve) => {
+                  const proceedWithEdge = await new Promise<boolean | 'cancel'>((resolve) => {
                     set({ showQuotaPrompt: true, quotaResolveCallback: resolve });
                   });
 
-                  if (proceedWithEdge) {
+                  if (proceedWithEdge === true) {
                     activeEngine = 'edge';
                     useToastStore.getState().addToast({
                       title: 'Switched to Free Edge Neural TTS',
@@ -351,22 +375,15 @@ export const useAudiobookConversionStore = create<AudiobookConversionState>((set
                 estimatedRemainingSecs: remainingSecs,
               });
 
-              // Disk Streaming: Flush 1MB slices incrementally to disk
-              if (targetDestPath && isTauri) {
-                const CHUNK_FLUSH_SIZE = 1024 * 1024;
-                const totalBytes = audioBuffer.byteLength;
-                for (let offset = 0; offset < totalBytes; offset += CHUNK_FLUSH_SIZE) {
-                  const end = Math.min(offset + CHUNK_FLUSH_SIZE, totalBytes);
-                  const slice = new Uint8Array(audioBuffer.slice(offset, end));
-                  await api.appendAudiobookChunk(targetDestPath, Array.from(slice));
-                }
-              }
+              // Disk Streaming: Flush consecutive ready chunks in strict index order
+              await flushReadyChunksInOrder();
             }
           }
         };
 
         const workers = Array.from({ length: concurrency }, () => runWorker());
         await Promise.all(workers);
+        await flushChain;
 
         if (globalAbort) break;
 
@@ -448,7 +465,7 @@ export const useAudiobookConversionStore = create<AudiobookConversionState>((set
       logger.error('[Audiobook] Conversion failed:', err);
       useToastStore.getState().addToast({
         title: 'Conversion Failed',
-        description: err instanceof Error ? err.message : 'Unknown error during synthesis.',
+        description: getErrorMessage(err),
         variant: 'error',
       });
     } finally {
@@ -530,13 +547,12 @@ export function concatenateAudioBuffers(buffers: ArrayBuffer[]): ArrayBuffer {
 async function saveSingleFile(defaultFilename: string, buffer: ArrayBuffer): Promise<void> {
   if (isTauri) {
     try {
-      const filePath = await save({
-        defaultPath: defaultFilename,
-        filters: [{ name: 'Audiobook MP3', extensions: ['mp3'] }],
-      });
+      const filePath = await api.saveFileDialog(defaultFilename, [
+        { name: 'Audiobook MP3', extensions: ['mp3'] },
+      ]);
 
       if (filePath) {
-        await writeFile(filePath, new Uint8Array(buffer));
+        await api.writeBinaryToFile(filePath, new Uint8Array(buffer));
       }
       return;
     } catch (e) {

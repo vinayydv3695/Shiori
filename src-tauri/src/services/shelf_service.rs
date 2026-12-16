@@ -610,28 +610,68 @@ impl ShelfService {
     }
 
     pub fn get_nested_shelves(conn: &Connection) -> Result<Vec<Shelf>> {
-        // Get all shelves
-        let all_shelves = Self::get_shelves(conn)?;
+        use std::collections::{HashMap, HashSet};
 
-        // Build tree structure
-        let mut root_shelves = Vec::new();
-        let mut shelf_map: std::collections::HashMap<i64, Shelf> = all_shelves
+        // Already ordered by sort_order ASC, name ASC.
+        let all_shelves = Self::get_shelves(conn)?;
+        let ordered_ids: Vec<i64> = all_shelves.iter().filter_map(|s| s.id).collect();
+        let id_set: HashSet<i64> = ordered_ids.iter().copied().collect();
+
+        let mut shelf_map: HashMap<i64, Shelf> = all_shelves
             .into_iter()
-            .map(|c| (c.id.unwrap(), c))
+            .filter_map(|s| s.id.map(|id| (id, s)))
             .collect();
 
-        let ids: Vec<i64> = shelf_map.keys().cloned().collect();
+        let mut children_map: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut root_ids: Vec<i64> = Vec::new();
 
-        for id in ids {
-            let shelf = shelf_map.remove(&id).unwrap();
-            if let Some(parent_id) = shelf.parent_id {
-                if let Some(parent) = shelf_map.get_mut(&parent_id) {
-                    parent.children.push(shelf);
-                } else {
+        for &id in &ordered_ids {
+            let parent_id = shelf_map.get(&id).and_then(|s| s.parent_id);
+            match parent_id {
+                Some(pid) if pid != id && id_set.contains(&pid) => {
+                    children_map.entry(pid).or_default().push(id);
+                }
+                _ => root_ids.push(id),
+            }
+        }
+
+        fn build_subtree(
+            id: i64,
+            shelf_map: &mut HashMap<i64, Shelf>,
+            children_map: &HashMap<i64, Vec<i64>>,
+            visiting: &mut HashSet<i64>,
+        ) -> Option<Shelf> {
+            if !visiting.insert(id) {
+                return None;
+            }
+            let mut shelf = shelf_map.remove(&id)?;
+            if let Some(child_ids) = children_map.get(&id) {
+                for &cid in child_ids {
+                    if let Some(child) = build_subtree(cid, shelf_map, children_map, visiting) {
+                        shelf.children.push(child);
+                    }
+                }
+            }
+            visiting.remove(&id);
+            Some(shelf)
+        }
+
+        let mut visiting = HashSet::new();
+        let mut root_shelves = Vec::with_capacity(root_ids.len());
+        for root_id in root_ids {
+            if let Some(shelf) = build_subtree(root_id, &mut shelf_map, &children_map, &mut visiting)
+            {
+                root_shelves.push(shelf);
+            }
+        }
+
+        // Break any remaining multi-node parent_id cycles safely so no shelf is lost.
+        for id in ordered_ids {
+            if shelf_map.contains_key(&id) {
+                if let Some(shelf) = build_subtree(id, &mut shelf_map, &children_map, &mut visiting)
+                {
                     root_shelves.push(shelf);
                 }
-            } else {
-                root_shelves.push(shelf);
             }
         }
 
@@ -782,5 +822,106 @@ mod tests {
         assert_eq!(escape_like("日本語"), "日本語");
         check(&format!("%{}%", escape_like("plain")));
         check(&format!("%{}%", escape_like("日本語")));
+    }
+
+    #[test]
+    fn test_get_nested_shelves_is_order_independent_and_preserves_hierarchy() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::new(dir.path().join("shelves.db")).unwrap();
+        let conn = db.get_connection().unwrap();
+
+        // Create child BEFORE parent or across arbitrary IDs to test order independence.
+        for trial in 0..20 {
+            let root = ShelfService::create_shelf(
+                &conn,
+                &format!("Root-{trial}"),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let child = ShelfService::create_shelf(
+                &conn,
+                &format!("Child-{trial}"),
+                None,
+                root.id,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let grandchild = ShelfService::create_shelf(
+                &conn,
+                &format!("Grandchild-{trial}"),
+                None,
+                child.id,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert!(grandchild.id.is_some());
+        }
+
+        // Also test a parent whose ID is larger than its child's ID.
+        let orphan_first = ShelfService::create_shelf(
+            &conn,
+            "EarlyChild",
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let later_parent = ShelfService::create_shelf(
+            &conn,
+            "LaterParent",
+            None,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        ShelfService::update_shelf(
+            &conn,
+            orphan_first.id.unwrap(),
+            "EarlyChild",
+            None,
+            later_parent.id,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let nested = ShelfService::get_nested_shelves(&conn).unwrap();
+        assert_eq!(
+            nested.len(),
+            21,
+            "only the 20 Roots + LaterParent should be at top level"
+        );
+        let lp = nested.iter().find(|s| s.name == "LaterParent").unwrap();
+        assert_eq!(lp.children.len(), 1);
+        assert_eq!(lp.children[0].name, "EarlyChild");
+
+        let r0 = nested.iter().find(|s| s.name == "Root-0").unwrap();
+        assert_eq!(r0.children.len(), 1);
+        assert_eq!(r0.children[0].name, "Child-0");
+        assert_eq!(r0.children[0].children.len(), 1);
+        assert_eq!(r0.children[0].children[0].name, "Grandchild-0");
     }
 }

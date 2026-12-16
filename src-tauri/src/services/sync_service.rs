@@ -5,10 +5,12 @@ use axum::{
     routing::{get, post},
     Router,
 };
+use chrono::{DateTime, NaiveDateTime, Utc};
 use log::{info, warn};
 use rand::{distributions::Alphanumeric, Rng};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use tokio::task::JoinHandle;
 use tower_http::trace::TraceLayer;
@@ -159,10 +161,11 @@ impl SyncService {
     }
 
     pub async fn start_server(&mut self) -> Result<()> {
-        if self.server_handle.is_some() {
+        if self.is_running() {
             warn!("Sync server already running");
             return Ok(());
         }
+        self.server_handle = None;
 
         // Ensure pairing token is generated before listening
         let _ = self.ensure_pairing_token();
@@ -182,14 +185,17 @@ impl SyncService {
         let addr = SocketAddr::from(([0, 0, 0, 0], self.port));
         info!("Sync server starting on {}", addr);
 
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let bound_addr = listener.local_addr()?;
+        self.port = bound_addr.port();
+
         let handle = tokio::spawn(async move {
-            let listener = tokio::net::TcpListener::bind(addr).await?;
             axum::serve(listener, app).await?;
             Ok::<(), anyhow::Error>(())
         });
 
         self.server_handle = Some(handle);
-        info!("Sync server started successfully on port {}", self.port);
+        info!("Sync server started successfully on {}", bound_addr);
 
         Ok(())
     }
@@ -203,8 +209,77 @@ impl SyncService {
     }
 
     pub fn is_running(&self) -> bool {
-        self.server_handle.is_some()
+        self.server_handle
+            .as_ref()
+            .is_some_and(|h| !h.is_finished())
     }
+}
+
+fn parse_sync_timestamp(s: &str) -> Option<DateTime<Utc>> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S%.f") {
+        return Some(DateTime::from_naive_utc_and_offset(naive, Utc));
+    }
+    if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M:%S") {
+        return Some(DateTime::from_naive_utc_and_offset(naive, Utc));
+    }
+    None
+}
+
+fn sync_timestamp_ge(a: &str, b: &str) -> bool {
+    match (parse_sync_timestamp(a), parse_sync_timestamp(b)) {
+        (Some(da), Some(db)) => da >= db,
+        _ => a >= b,
+    }
+}
+
+fn sync_timestamp_gt(a: &str, b: &str) -> bool {
+    match (parse_sync_timestamp(a), parse_sync_timestamp(b)) {
+        (Some(da), Some(db)) => da > db,
+        _ => a > b,
+    }
+}
+
+fn find_existing_annotation(
+    conn: &Connection,
+    book_id: i64,
+    ann_type: &str,
+    location: &str,
+    cfi_range: Option<&str>,
+) -> rusqlite::Result<Option<(i64, String)>> {
+    if let Some(cfi) = cfi_range.map(str::trim).filter(|c| !c.is_empty()) {
+        return conn
+            .query_row(
+                "SELECT id, updated_at FROM annotations
+                 WHERE book_id = ?1 AND type = ?2 AND cfi_range = ?3
+                 LIMIT 1",
+                params![book_id, ann_type, cfi],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional();
+    }
+
+    if !location.trim().is_empty() {
+        return conn
+            .query_row(
+                "SELECT id, updated_at FROM annotations
+                 WHERE book_id = ?1 AND type = ?2
+                   AND (cfi_range IS NULL OR TRIM(cfi_range) = '')
+                   AND location != '' AND location = ?3
+                 LIMIT 1",
+                params![book_id, ann_type, location],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional();
+    }
+
+    Ok(None)
 }
 
 // --- Matching & Sync Logic ---
@@ -296,7 +371,7 @@ pub fn apply_incoming_sync_data(
                     .optional()?;
 
                 let should_update = match existing_last_read {
-                    Some(ref local_lr) => prog.last_read >= *local_lr,
+                    Some(ref local_lr) => sync_timestamp_ge(&prog.last_read, local_lr),
                     None => true,
                 };
 
@@ -336,19 +411,25 @@ pub fn apply_incoming_sync_data(
 
                     book_changed = true;
                 }
+            } else if let Some(ref status) = book_sync.reading_status {
+                let changed = tx.execute(
+                    "UPDATE books SET reading_status = ?1 WHERE id = ?2 AND reading_status != ?1",
+                    params![status, book_id],
+                )?;
+                if changed > 0 {
+                    book_changed = true;
+                }
             }
 
             // Sync bookmarks and annotations
             for bm in &book_sync.bookmarks {
-                let existing: Option<(i64, String)> = tx
-                    .query_row(
-                        "SELECT id, updated_at FROM annotations
-                         WHERE book_id = ?1 AND type = ?2 AND (location = ?3 OR (cfi_range IS NOT NULL AND cfi_range = ?4))
-                         LIMIT 1",
-                        params![book_id, bm.annotation_type, bm.location, bm.cfi_range],
-                        |r| Ok((r.get(0)?, r.get(1)?)),
-                    )
-                    .optional()?;
+                let existing = find_existing_annotation(
+                    &tx,
+                    book_id,
+                    &bm.annotation_type,
+                    &bm.location,
+                    bm.cfi_range.as_deref(),
+                )?;
 
                 match existing {
                     None => {
@@ -370,7 +451,7 @@ pub fn apply_incoming_sync_data(
                         book_changed = true;
                     }
                     Some((ann_id, local_updated)) => {
-                        if bm.updated_at > local_updated {
+                        if sync_timestamp_gt(&bm.updated_at, &local_updated) {
                             tx.execute(
                                 "UPDATE annotations SET location = ?1, cfi_range = ?2, selected_text = ?3, note_content = ?4, color = ?5, updated_at = ?6
                                  WHERE id = ?7",
@@ -442,29 +523,31 @@ pub fn extract_local_sync_data(
         .to_string_lossy()
         .to_string();
 
+    let since_filter = since.map(str::trim).filter(|s| !s.is_empty());
     let mut books = Vec::new();
 
-    let (sql, filter_param): (&str, Option<String>) = match since {
-        Some(s) if !s.is_empty() => (
-            "SELECT b.id, b.uuid, b.title, b.isbn, b.file_hash, b.reading_status,
-                    p.current_location, p.progress_percent, p.current_page, p.total_pages, p.cfi_location, p.last_read
-             FROM books b
-             JOIN reading_progress p ON b.id = p.book_id
-             WHERE b.in_trash = 0 AND (p.last_read >= ?1 OR b.modified_date >= ?1)",
-            Some(s.to_string()),
-        ),
-        _ => (
-            "SELECT b.id, b.uuid, b.title, b.isbn, b.file_hash, b.reading_status,
-                    p.current_location, p.progress_percent, p.current_page, p.total_pages, p.cfi_location, p.last_read
-             FROM books b
-             JOIN reading_progress p ON b.id = p.book_id
-             WHERE b.in_trash = 0",
-            None,
-        ),
-    };
+    let mut stmt = conn.prepare(
+        "SELECT b.id, b.uuid, b.title, b.isbn, b.file_hash, b.reading_status, b.modified_date,
+                p.current_location, p.progress_percent, p.current_page, p.total_pages, p.cfi_location, p.last_read
+         FROM books b
+         LEFT JOIN reading_progress p ON b.id = p.book_id
+         WHERE b.in_trash = 0",
+    )?;
 
-    let mut stmt = conn.prepare(sql)?;
-    let book_mapper = |row: &rusqlite::Row| {
+    let book_rows = stmt.query_map([], |row| {
+        let current_location: Option<String> = row.get(7)?;
+        let last_read: Option<String> = row.get(12)?;
+        let progress = match (current_location, last_read) {
+            (Some(loc), Some(lr)) => Some(PeerReadingProgress {
+                current_location: loc,
+                progress_percent: row.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+                current_page: row.get(9)?,
+                total_pages: row.get(10)?,
+                cfi_location: row.get(11)?,
+                last_read: lr,
+            }),
+            _ => None,
+        };
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
@@ -472,30 +555,22 @@ pub fn extract_local_sync_data(
             row.get::<_, Option<String>>(3)?,
             row.get::<_, Option<String>>(4)?,
             row.get::<_, Option<String>>(5)?,
-            PeerReadingProgress {
-                current_location: row.get(6)?,
-                progress_percent: row.get(7)?,
-                current_page: row.get(8)?,
-                total_pages: row.get(9)?,
-                cfi_location: row.get(10)?,
-                last_read: row.get(11)?,
-            },
+            row.get::<_, String>(6)?,
+            progress,
         ))
-    };
-
-    let book_rows: Vec<_> = match filter_param {
-        Some(ref p) => stmt.query_map(params![p], book_mapper)?.collect(),
-        None => stmt.query_map([], book_mapper)?.collect(),
-    };
+    })?;
 
     for row_res in book_rows {
-        if let Ok((book_id, book_uuid, title, isbn, file_hash, reading_status, prog)) = row_res {
-            let mut ann_stmt = conn.prepare(
-                "SELECT type, location, cfi_range, selected_text, note_content, color, created_at, updated_at
-                 FROM annotations WHERE book_id = ?1",
-            )?;
+        let (book_id, book_uuid, title, isbn, file_hash, reading_status, modified_date, prog) =
+            row_res?;
 
-            let ann_rows = ann_stmt.query_map(params![book_id], |r| {
+        let mut ann_stmt = conn.prepare(
+            "SELECT type, location, cfi_range, selected_text, note_content, color, created_at, updated_at
+             FROM annotations WHERE book_id = ?1",
+        )?;
+
+        let bookmarks: Vec<PeerBookmark> = ann_stmt
+            .query_map(params![book_id], |r| {
                 Ok(PeerBookmark {
                     annotation_type: r.get(0)?,
                     location: r.get(1)?,
@@ -506,46 +581,42 @@ pub fn extract_local_sync_data(
                     created_at: r.get(6)?,
                     updated_at: r.get(7)?,
                 })
-            })?;
+            })?
+            .flatten()
+            .collect();
 
-            let mut bookmarks = Vec::new();
-            for a in ann_rows.flatten() {
-                bookmarks.push(a);
+        if let Some(since_ts) = since_filter {
+            let prog_match = prog
+                .as_ref()
+                .is_some_and(|p| sync_timestamp_ge(&p.last_read, since_ts));
+            let book_match = sync_timestamp_ge(&modified_date, since_ts);
+            let ann_match = bookmarks
+                .iter()
+                .any(|bm| sync_timestamp_ge(&bm.updated_at, since_ts));
+            if !prog_match && !book_match && !ann_match {
+                continue;
             }
-
-            books.push(PeerBookSync {
-                book_uuid,
-                title,
-                file_hash,
-                isbn,
-                reading_status,
-                progress: Some(prog),
-                bookmarks,
-            });
         }
+
+        books.push(PeerBookSync {
+            book_uuid,
+            title,
+            file_hash,
+            isbn,
+            reading_status,
+            progress: prog,
+            bookmarks,
+        });
     }
 
     // Reading sessions (last 200 or since)
-    let (sess_sql, sess_param) = match since {
-        Some(s) if !s.is_empty() => (
-            "SELECT s.id, b.uuid, b.title, s.started_at, s.ended_at, s.duration_seconds, s.pages_start, s.pages_end
-             FROM reading_sessions s
-             JOIN books b ON s.book_id = b.id
-             WHERE s.started_at >= ?1
-             ORDER BY s.started_at DESC LIMIT 200",
-            Some(s.to_string()),
-        ),
-        _ => (
-            "SELECT s.id, b.uuid, b.title, s.started_at, s.ended_at, s.duration_seconds, s.pages_start, s.pages_end
-             FROM reading_sessions s
-             JOIN books b ON s.book_id = b.id
-             ORDER BY s.started_at DESC LIMIT 200",
-            None,
-        ),
-    };
-
-    let mut sess_stmt = conn.prepare(sess_sql)?;
-    let session_mapper = |row: &rusqlite::Row| {
+    let mut sess_stmt = conn.prepare(
+        "SELECT s.id, b.uuid, b.title, s.started_at, s.ended_at, s.duration_seconds, s.pages_start, s.pages_end
+         FROM reading_sessions s
+         JOIN books b ON s.book_id = b.id
+         ORDER BY s.started_at DESC",
+    )?;
+    let sess_rows = sess_stmt.query_map([], |row| {
         Ok(PeerReadingSession {
             id: row.get(0)?,
             book_uuid: row.get(1)?,
@@ -556,17 +627,15 @@ pub fn extract_local_sync_data(
             pages_start: row.get(6)?,
             pages_end: row.get(7)?,
         })
-    };
+    })?;
 
-    let sess_rows: Vec<_> = match sess_param {
-        Some(ref p) => sess_stmt.query_map(params![p], session_mapper)?.collect(),
-        None => sess_stmt.query_map([], session_mapper)?.collect(),
-    };
-
-    let mut sessions = Vec::new();
-    for s in sess_rows.into_iter().flatten() {
-        sessions.push(s);
-    }
+    let sessions: Vec<PeerReadingSession> = sess_rows
+        .flatten()
+        .filter(|s| {
+            since_filter.map_or(true, |since_ts| sync_timestamp_ge(&s.started_at, since_ts))
+        })
+        .take(200)
+        .collect();
 
     Ok(PeerSyncPayload {
         device_name: hostname,
@@ -687,31 +756,15 @@ struct SyncQuery {
     since: String,
 }
 
-async fn handle_get_delta(
-    headers: HeaderMap,
-    State(state): State<AppState>,
-    Query(query): Query<SyncQuery>,
-) -> Result<Json<SyncDelta>, (StatusCode, String)> {
-    verify_token(&state, &headers)?;
+pub fn build_sync_delta(conn: &Connection, since: &str) -> Result<SyncDelta> {
+    let since_filter = Some(since.trim()).filter(|s| !s.is_empty());
 
-    let books = vec![];
-    let mut progress = vec![];
-    let mut annotations = vec![];
-
-    let conn = state
-        .db
-        .get_connection()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let mut prog_stmt = conn
-        .prepare(
-            "SELECT id, book_id, current_location, progress_percent, current_page, total_pages, cfi_location, last_read 
-             FROM reading_progress WHERE last_read > ?1",
-        )
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let prog_iter = prog_stmt
-        .query_map(params![query.since], |row| {
+    let mut prog_stmt = conn.prepare(
+        "SELECT id, book_id, current_location, progress_percent, current_page, total_pages, cfi_location, last_read
+         FROM reading_progress",
+    )?;
+    let progress: Vec<ReadingProgress> = prog_stmt
+        .query_map([], |row| {
             Ok(ReadingProgress {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
@@ -722,22 +775,17 @@ async fn handle_get_delta(
                 cfi_location: row.get(6)?,
                 last_read: row.get(7)?,
             })
-        })
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        })?
+        .flatten()
+        .filter(|p| since_filter.map_or(true, |s| sync_timestamp_gt(&p.last_read, s)))
+        .collect();
 
-    for p in prog_iter.flatten() {
-        progress.push(p);
-    }
-
-    let mut ann_stmt = conn
-        .prepare(
-            "SELECT id, book_id, type, location, cfi_range, selected_text, note_content, color, created_at, updated_at 
-             FROM annotations WHERE updated_at > ?1",
-        )
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    let ann_iter = ann_stmt
-        .query_map(params![query.since], |row| {
+    let mut ann_stmt = conn.prepare(
+        "SELECT id, book_id, type, location, cfi_range, selected_text, note_content, color, created_at, updated_at
+         FROM annotations",
+    )?;
+    let annotations: Vec<Annotation> = ann_stmt
+        .query_map([], |row| {
             Ok(Annotation {
                 id: row.get(0)?,
                 book_id: row.get(1)?,
@@ -752,18 +800,217 @@ async fn handle_get_delta(
                 created_at: row.get(8)?,
                 updated_at: row.get(9)?,
             })
+        })?
+        .flatten()
+        .filter(|a| since_filter.map_or(true, |s| sync_timestamp_gt(&a.updated_at, s)))
+        .collect();
+
+    let mut referenced_book_ids: HashSet<i64> = progress.iter().map(|p| p.book_id).collect();
+    referenced_book_ids.extend(annotations.iter().map(|a| a.book_id));
+
+    let mut book_stmt = conn.prepare(
+        "SELECT id, uuid, title, sort_title, isbn, isbn13, publisher, pubdate,
+                series, series_index, rating, file_path, file_format, file_size,
+                file_hash, cover_path, page_count, word_count, language,
+                added_date, modified_date, last_opened, notes,
+                online_metadata_fetched, metadata_source, metadata_last_sync, anilist_id,
+                is_favorite, is_wishlist, in_trash, deleted_at, reading_status, domain
+         FROM books
+         WHERE in_trash = 0",
+    )?;
+    let books: Vec<Book> = book_stmt
+        .query_map([], |row| {
+            Ok(Book {
+                id: row.get(0)?,
+                uuid: row.get(1)?,
+                title: row.get(2)?,
+                sort_title: row.get(3)?,
+                isbn: row.get(4)?,
+                isbn13: row.get(5)?,
+                publisher: row.get(6)?,
+                pubdate: row.get(7)?,
+                series: row.get(8)?,
+                series_index: row.get(9)?,
+                rating: row.get(10)?,
+                file_path: row.get(11)?,
+                file_format: row.get(12)?,
+                file_size: row.get(13)?,
+                file_hash: row.get(14)?,
+                cover_path: row.get(15)?,
+                page_count: row.get(16)?,
+                word_count: row.get(17)?,
+                language: row.get::<_, Option<String>>(18)?.unwrap_or_else(|| "eng".to_string()),
+                added_date: row.get(19)?,
+                modified_date: row.get(20)?,
+                last_opened: row.get(21)?,
+                notes: row.get(22)?,
+                online_metadata_fetched: row.get::<_, i64>(23).unwrap_or(0) != 0,
+                metadata_source: row.get(24)?,
+                metadata_last_sync: row.get(25)?,
+                anilist_id: row.get(26)?,
+                is_favorite: row.get::<_, i64>(27).unwrap_or(0) != 0,
+                is_wishlist: row.get::<_, i64>(28).unwrap_or(0) != 0,
+                in_trash: row.get::<_, i64>(29).unwrap_or(0) != 0,
+                deleted_at: row.get(30)?,
+                reading_status: row.get(31)?,
+                domain: row.get(32)?,
+                metadata_locked: None,
+                is_managed: false,
+                origin: None,
+                managed_relpath: None,
+                authors: Vec::new(),
+                tags: Vec::new(),
+            })
+        })?
+        .flatten()
+        .filter(|b| {
+            b.id.is_some_and(|id| referenced_book_ids.contains(&id))
+                || since_filter.map_or(true, |s| sync_timestamp_gt(&b.modified_date, s))
         })
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        .collect();
 
-    for a in ann_iter.flatten() {
-        annotations.push(a);
-    }
-
-    let delta = SyncDelta {
+    Ok(SyncDelta {
         books,
         progress,
         annotations,
-    };
+    })
+}
+
+pub fn apply_sync_delta(conn: &mut Connection, payload: &SyncDelta) -> Result<(usize, usize)> {
+    let tx = conn.transaction()?;
+
+    let mut peer_to_local: HashMap<i64, i64> = HashMap::new();
+    for peer_book in &payload.books {
+        let Some(peer_id) = peer_book.id else {
+            continue;
+        };
+        if let Some(local_id) = find_local_book_id(
+            &tx,
+            &peer_book.uuid,
+            &peer_book.title,
+            peer_book.isbn.as_deref().or(peer_book.isbn13.as_deref()),
+            peer_book.file_hash.as_deref(),
+        ) {
+            peer_to_local.insert(peer_id, local_id);
+        }
+    }
+
+    let mut applied_progress = 0usize;
+    for prog in &payload.progress {
+        let Some(&local_book_id) = peer_to_local.get(&prog.book_id) else {
+            continue;
+        };
+
+        let existing_last_read: Option<String> = tx
+            .query_row(
+                "SELECT last_read FROM reading_progress WHERE book_id = ?1",
+                params![local_book_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        let should_update = match existing_last_read {
+            Some(ref local_lr) => sync_timestamp_gt(&prog.last_read, local_lr),
+            None => true,
+        };
+
+        if should_update {
+            tx.execute(
+                "INSERT INTO reading_progress (book_id, current_location, progress_percent, current_page, total_pages, cfi_location, last_read)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(book_id) DO UPDATE SET
+                 current_location = excluded.current_location,
+                 progress_percent = excluded.progress_percent,
+                 current_page = excluded.current_page,
+                 total_pages = excluded.total_pages,
+                 cfi_location = excluded.cfi_location,
+                 last_read = excluded.last_read",
+                params![
+                    local_book_id,
+                    prog.current_location,
+                    prog.progress_percent,
+                    prog.current_page,
+                    prog.total_pages,
+                    prog.cfi_location,
+                    prog.last_read
+                ],
+            )?;
+            applied_progress += 1;
+        }
+    }
+
+    let mut applied_annotations = 0usize;
+    for ann in &payload.annotations {
+        let Some(&local_book_id) = peer_to_local.get(&ann.book_id) else {
+            continue;
+        };
+
+        let existing = find_existing_annotation(
+            &tx,
+            local_book_id,
+            &ann.annotation_type,
+            &ann.location,
+            ann.cfi_range.as_deref(),
+        )?;
+
+        match existing {
+            None => {
+                tx.execute(
+                    "INSERT INTO annotations (book_id, type, location, cfi_range, selected_text, note_content, color, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        local_book_id,
+                        ann.annotation_type,
+                        ann.location,
+                        ann.cfi_range,
+                        ann.selected_text,
+                        ann.note_content,
+                        ann.color,
+                        ann.created_at,
+                        ann.updated_at
+                    ],
+                )?;
+                applied_annotations += 1;
+            }
+            Some((ann_id, local_updated)) => {
+                if sync_timestamp_gt(&ann.updated_at, &local_updated) {
+                    tx.execute(
+                        "UPDATE annotations SET location = ?1, cfi_range = ?2, selected_text = ?3, note_content = ?4, color = ?5, updated_at = ?6
+                         WHERE id = ?7",
+                        params![
+                            ann.location,
+                            ann.cfi_range,
+                            ann.selected_text,
+                            ann.note_content,
+                            ann.color,
+                            ann.updated_at,
+                            ann_id
+                        ],
+                    )?;
+                    applied_annotations += 1;
+                }
+            }
+        }
+    }
+
+    tx.commit()?;
+    Ok((applied_progress, applied_annotations))
+}
+
+async fn handle_get_delta(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Query(query): Query<SyncQuery>,
+) -> Result<Json<SyncDelta>, (StatusCode, String)> {
+    verify_token(&state, &headers)?;
+
+    let conn = state
+        .db
+        .get_connection()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    let delta = build_sync_delta(&conn, &query.since)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(delta))
 }
@@ -780,39 +1027,15 @@ async fn handle_push_delta(
         .get_connection()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    let tx = conn
-        .transaction()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
-    for prog in payload.progress {
-        tx.execute(
-            "INSERT INTO reading_progress (book_id, current_location, progress_percent, current_page, total_pages, cfi_location, last_read) 
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(book_id) DO UPDATE SET 
-             current_location = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.current_location ELSE reading_progress.current_location END,
-             progress_percent = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.progress_percent ELSE reading_progress.progress_percent END,
-             current_page = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.current_page ELSE reading_progress.current_page END,
-             total_pages = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.total_pages ELSE reading_progress.total_pages END,
-             cfi_location = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.cfi_location ELSE reading_progress.cfi_location END,
-             last_read = CASE WHEN excluded.last_read > reading_progress.last_read THEN excluded.last_read ELSE reading_progress.last_read END",
-            params![
-                prog.book_id,
-                prog.current_location,
-                prog.progress_percent,
-                prog.current_page,
-                prog.total_pages,
-                prog.cfi_location,
-                prog.last_read
-            ]
-        ).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    }
-
-    tx.commit()
+    let (applied_progress, applied_annotations) = apply_sync_delta(&mut conn, &payload)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(PairResponse {
         status: "ok".to_string(),
-        message: "Pushed successfully".to_string(),
+        message: format!(
+            "Pushed successfully ({} progress, {} annotations)",
+            applied_progress, applied_annotations
+        ),
     }))
 }
 
@@ -944,5 +1167,158 @@ mod tests {
             |r| r.get(0),
         ).unwrap();
         assert_eq!(sess_book_id, 1);
+    }
+
+    #[test]
+    fn test_extract_includes_books_without_progress_and_dedups_by_cfi_without_empty_location_collision() {
+        let mut host = setup_test_db();
+        let client = setup_test_db();
+
+        host.execute(
+            "INSERT INTO books (id, uuid, title, reading_status) VALUES (10, 'u-no-prog', 'Annotations Only', 'planning')",
+            [],
+        )
+        .unwrap();
+
+        client
+            .execute(
+                "INSERT INTO books (id, uuid, title, reading_status, modified_date) VALUES (20, 'u-no-prog', 'Annotations Only', 'reading', '2026-11-02T12:00:00Z')",
+                [],
+            )
+            .unwrap();
+        // Two distinct highlights that both have empty `location = ''` and distinct `cfi_range`s.
+        client
+            .execute(
+                "INSERT INTO annotations (book_id, type, location, cfi_range, selected_text, updated_at)
+                 VALUES (20, 'highlight', '', 'epubcfi(/6/2)', 'First', '2026-11-02T12:01:00Z')",
+                [],
+            )
+            .unwrap();
+        client
+            .execute(
+                "INSERT INTO annotations (book_id, type, location, cfi_range, selected_text, updated_at)
+                 VALUES (20, 'highlight', '', 'epubcfi(/6/4)', 'Second', '2026-11-02T12:02:00Z')",
+                [],
+            )
+            .unwrap();
+
+        let payload = extract_local_sync_data(&client, Some("2026-11-02 10:00:00")).unwrap();
+        assert_eq!(payload.books.len(), 1);
+        assert!(payload.books[0].progress.is_none());
+        assert_eq!(payload.books[0].bookmarks.len(), 2);
+
+        let (updated, _) = apply_incoming_sync_data(&mut host, &payload).unwrap();
+        assert_eq!(updated, 1);
+
+        let status: String = host
+            .query_row("SELECT reading_status FROM books WHERE id = 10", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(status, "reading");
+
+        let ann_count: i64 = host
+            .query_row("SELECT COUNT(*) FROM annotations WHERE book_id = 10", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ann_count, 2, "two highlights with empty location must not overwrite each other");
+    }
+
+    #[test]
+    fn test_delta_build_and_push_remaps_book_ids_and_skips_unmatched() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer_db = Database::new(dir.path().join("peer.db")).unwrap();
+        let local_db = Database::new(dir.path().join("local.db")).unwrap();
+
+        {
+            let pconn = peer_db.get_connection().unwrap();
+            pconn
+                .execute(
+                    "INSERT INTO books (id, uuid, title, file_path, file_format, modified_date)
+                     VALUES (99, 'shared-uuid', 'Shared Book', '/peer/book.epub', 'epub', '2026-11-05T10:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            pconn
+                .execute(
+                    "INSERT INTO books (id, uuid, title, file_path, file_format, modified_date)
+                     VALUES (100, 'unmatched-uuid', 'Peer Only Book', '/peer/only.epub', 'epub', '2026-11-05T10:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            pconn
+                .execute(
+                    "INSERT INTO reading_progress (book_id, current_location, progress_percent, last_read)
+                     VALUES (99, 'ch5', 50.0, '2026-11-05T10:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            pconn
+                .execute(
+                    "INSERT INTO reading_progress (book_id, current_location, progress_percent, last_read)
+                     VALUES (100, 'ch1', 10.0, '2026-11-05T10:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            pconn
+                .execute(
+                    "INSERT INTO annotations (book_id, type, location, cfi_range, note_content, updated_at)
+                     VALUES (99, 'note', 'ch5', 'epubcfi(/6/10)', 'Great part', '2026-11-05T10:05:00Z')",
+                    [],
+                )
+                .unwrap();
+        }
+        {
+            let lconn = local_db.get_connection().unwrap();
+            lconn
+                .execute(
+                    "INSERT INTO books (id, uuid, title, file_path, file_format)
+                     VALUES (7, 'shared-uuid', 'Shared Book', '/local/book.epub', 'epub')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let pconn = peer_db.get_connection().unwrap();
+        let delta = build_sync_delta(&pconn, "2026-11-01T00:00:00Z").unwrap();
+        assert_eq!(delta.books.len(), 2);
+        assert_eq!(delta.progress.len(), 2);
+        assert_eq!(delta.annotations.len(), 1);
+
+        let mut lconn = local_db.get_connection().unwrap();
+        let (applied_prog, applied_ann) = apply_sync_delta(&mut lconn, &delta).unwrap();
+        assert_eq!(applied_prog, 1);
+        assert_eq!(applied_ann, 1);
+
+        // Matched progress landed on local book_id=7, unmatched peer id=100 was skipped.
+        let prog_count: i64 = lconn
+            .query_row("SELECT COUNT(*) FROM reading_progress", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(prog_count, 1);
+        let loc: String = lconn
+            .query_row("SELECT current_location FROM reading_progress WHERE book_id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(loc, "ch5");
+
+        let note: String = lconn
+            .query_row("SELECT note_content FROM annotations WHERE book_id = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(note, "Great part");
+    }
+
+    #[tokio::test]
+    async fn test_sync_start_server_reports_bind_errors_and_is_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let db1 = Database::new(dir.path().join("s1.db")).unwrap();
+        let db2 = Database::new(dir.path().join("s2.db")).unwrap();
+
+        let mut s1 = SyncService::new(db1, Some(0));
+        s1.start_server().await.unwrap();
+        assert!(s1.is_running());
+
+        let mut s2 = SyncService::new(db2, Some(s1.port));
+        let err = s2.start_server().await.unwrap_err();
+        assert!(!s2.is_running(), "failed bind must not mark server running");
+        let _ = err;
+
+        s1.stop_server().await.unwrap();
+        assert!(!s1.is_running());
     }
 }

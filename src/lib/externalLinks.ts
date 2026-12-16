@@ -12,8 +12,8 @@
  * system browser instead.
  *
  * On Android the shell plugin's open() is a no-op (it spawns xdg-open/gio
- * binaries that don't exist there), so we route through the backend's
- * `open_url` command instead, which fires an ACTION_VIEW intent.
+ * binaries that don't exist there), so we route through the android-saf
+ * plugin's `open_url` command instead, which fires an ACTION_VIEW intent.
  */
 import { invoke } from '@tauri-apps/api/core';
 import { open as shellOpen } from '@tauri-apps/plugin-shell';
@@ -34,8 +34,8 @@ export function isExternalHref(href: string): boolean {
 /**
  * Shared opener for external URLs (browser links, update pages, etc.).
  *
- * On Android Tauri, fires an ACTION_VIEW intent via the backend `open_url`
- * command (the shell plugin's open() spawns xdg-open/gio binaries that don't
+ * On Android Tauri, fires an ACTION_VIEW intent via the `android-saf` plugin's
+ * `open_url` command (the shell plugin's open() spawns xdg-open/gio binaries that don't
  * exist on Android, so it's a no-op there). On desktop Tauri, hands the URL
  * to the system browser via the shell plugin. Either way the app WebView is
  * never navigated (window.open() returns null on Android). In a plain
@@ -44,8 +44,8 @@ export function isExternalHref(href: string): boolean {
  */
 export function openExternal(url: string): void | Promise<void> {
   if (isTauri && isAndroid) {
-    // Android: ACTION_VIEW intent via the backend command.
-    return invoke('open_url', { url }).then(() => {}).catch(() => {});
+    // Android: ACTION_VIEW intent via the android-saf plugin command.
+    return invoke('plugin:android-saf|open_url', { url }).then(() => {}).catch(() => {});
   }
   if (isTauri) {
     // Desktop Tauri: system browser via the shell plugin — never navigate the app.

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getErrorMessage } from '@/lib/errors';
 import { pluginApi, type Chapter, type Page } from '@/lib/pluginSources';
 
 // Monotonic token for chapter page loads, mirroring libraryStore.ts's requestId
@@ -108,7 +109,7 @@ export const useOnlineMangaReaderStore = create<OnlineMangaReaderState>((set, ge
       set({ pages: sortedPages, currentPageIndex: 0, isLoading: false });
     } catch (err) {
       if (gen !== chapterLoadGen) return; // stale: don't clear the newer chapter's loading state
-      const message = err instanceof Error ? err.message : 'Failed to load chapter pages';
+      const message = getErrorMessage(err) || 'Failed to load chapter pages';
       set({ isLoading: false, error: message, pages: [] });
     }
   },

@@ -3,6 +3,7 @@ import { api, isAndroid } from '@/lib/tauri';
 import type { BookMetadata, Chapter } from '@/lib/tauri';
 import { ChevronLeft, ChevronRight, Loader2, AlertCircle } from '@/components/icons';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useReaderUIStore, useReadingSettings } from '@/store/premiumReaderStore';
 import { useDoodleStore } from '@/store/doodleStore';
 import { useToastStore } from '@/store/toastStore';
@@ -196,7 +197,7 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
             setActivePage(`mobi-${bookId}`);
         } catch (err) {
             logger.error('[MobiReader] Error loading chapter:', err);
-            setError(err instanceof Error ? err.message : 'Failed to load chapter');
+            setError(getErrorMessage(err) || 'Failed to load chapter');
             setIsLoading(false);
         }
     }, [bookId, metadata, setActivePage]);
@@ -283,7 +284,7 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
             }
         } catch (err) {
             logger.error('[MobiReader] Error loading book:', err);
-            setError(err instanceof Error ? err.message : 'Failed to load MOBI file');
+            setError(getErrorMessage(err) || 'Failed to load MOBI file');
             setIsLoading(false);
         }
     }, [bookId, bookPath, loadChapter]);
@@ -502,35 +503,9 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
         return ((currentIndex + chapterProgress) / metadata.total_chapters) * 100;
     }, [currentIndex, metadata, progressPercentage]);
 
-    // ── Error State ──
-    if (error) {
-        return (
-            <div className="premium-reader premium-reader--error">
-                <div className="premium-error-container">
-                    <AlertCircle className="premium-error-icon" />
-                    <p className="premium-error-title">{error}</p>
-                    <p className="premium-error-subtitle">Try opening a different book or check the file format.</p>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setError(null);
-                            void loadBook();
-                        }}
-                        className="premium-error-button"
-                    >
-                        Retry
-                    </button>
-                </div>
-            </div>
-        );
-    }
-
-    // ── Loading State ──
-    if (!currentChapter) {
-        return null;
-    }
-
+    // IMPORTANT: Keep touch/click refs and callbacks above early returns (Rules of Hooks).
     const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+    const lastTapTimeRef = useRef<number>(0);
     const lastTouchNavigationRef = useRef<number>(0);
 
     const handleTouchStart = useCallback((e: React.TouchEvent) => {
@@ -589,11 +564,14 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
 
         // Double Tap detection (< 320ms apart) -> Toggle top bar
         const now = Date.now();
-        const timeSinceLastTap = now - (touchStartRef.current as any)?.lastTapTime || 0;
-        (touchStartRef.current as any) = { ...(touchStartRef.current ?? {}), lastTapTime: now };
+        const timeSinceLastTap = now - lastTapTimeRef.current;
+        if (dt < 300 && Math.abs(dx) < 20 && Math.abs(dy) < 20) {
+            lastTapTimeRef.current = now;
+        }
 
         if (dt < 300 && Math.abs(dx) < 20 && Math.abs(dy) < 20 && timeSinceLastTap < 320 && timeSinceLastTap > 30) {
             lastTouchNavigationRef.current = now;
+            lastTapTimeRef.current = 0;
             triggerHaptic(15);
             const uiStore = useReaderUIStore.getState();
             if (uiStore.isSidebarOpen) {
@@ -648,6 +626,34 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
             uiStore.setTopBarVisible(!uiStore.isTopBarVisible);
         }
     }, [isDoodleMode]);
+
+    // ── Error State ──
+    if (error) {
+        return (
+            <div className="premium-reader premium-reader--error">
+                <div className="premium-error-container">
+                    <AlertCircle className="premium-error-icon" />
+                    <p className="premium-error-title">{error}</p>
+                    <p className="premium-error-subtitle">Try opening a different book or check the file format.</p>
+                    <button
+                        type="button"
+                        onClick={() => {
+                            setError(null);
+                            void loadBook();
+                        }}
+                        className="premium-error-button"
+                    >
+                        Retry
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
+    // ── Loading State ──
+    if (!currentChapter) {
+        return null;
+    }
 
     // ── Main Reader ──
     return (
@@ -780,6 +786,7 @@ export function MobiReader({ bookPath, bookId, onClose }: MobiReaderProps) {
             <PremiumSidebar
                 bookId={bookId}
                 currentIndex={currentIndex}
+                format="mobi"
                 onNavigate={handleSidebarNavigate}
             />
 

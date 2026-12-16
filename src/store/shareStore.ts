@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface Share {
   id: number;
@@ -57,7 +58,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       set({ shares, isLoading: false });
     } catch (error) {
       logger.error('Failed to load shares:', error);
-      set({ error: String(error), isLoading: false });
+      set({ error: getErrorMessage(error), isLoading: false });
     }
   },
 
@@ -83,7 +84,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       return response;
     } catch (error) {
       logger.error('Failed to create share:', error);
-      set({ error: String(error), isLoading: false });
+      set({ error: getErrorMessage(error), isLoading: false });
       throw error;
     }
   },
@@ -100,7 +101,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       }));
     } catch (error) {
       logger.error('Failed to revoke share:', error);
-      set({ error: String(error) });
+      set({ error: getErrorMessage(error) });
       throw error;
     }
   },
@@ -111,7 +112,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       set({ serverRunning: running });
     } catch (error) {
       logger.error('Failed to check server status:', error);
-      set({ error: String(error) });
+      set({ error: getErrorMessage(error) });
     }
   },
 
@@ -122,7 +123,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       set({ serverRunning: true, isLoading: false });
     } catch (error) {
       logger.error('Failed to start share server:', error);
-      set({ error: String(error), isLoading: false });
+      set({ error: getErrorMessage(error), isLoading: false });
       throw error;
     }
   },
@@ -134,7 +135,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       set({ serverRunning: false, isLoading: false });
     } catch (error) {
       logger.error('Failed to stop share server:', error);
-      set({ error: String(error), isLoading: false });
+      set({ error: getErrorMessage(error), isLoading: false });
       throw error;
     }
   },
@@ -149,7 +150,7 @@ export const useShareStore = create<ShareState>((set, get) => ({
       return count;
     } catch (error) {
       logger.error('Failed to cleanup expired shares:', error);
-      set({ error: String(error) });
+      set({ error: getErrorMessage(error) });
       return 0;
     }
   },

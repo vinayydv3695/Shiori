@@ -1,7 +1,7 @@
-import { useEffect, useState, useMemo, useCallback } from 'react';
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { api, isAndroid } from '@/lib/tauri';
-import { Clock, BookOpen, Timer, Hourglass, Percent } from 'lucide-react';
+import { Clock, BookOpen, Timer, Hourglass, Percent, ChevronUp } from 'lucide-react';
 import type { BookReadingStats } from '@/lib/tauri';
 import { 
   type ReadoutMode, 
@@ -25,6 +25,8 @@ interface ReadingProgressIndicatorProps {
   totalChapters?: number;
   currentChapterIndex?: number;
   totalBookWords?: number;
+  onNavigateToChapter?: (chapterIndex: number) => void;
+  chapterTitles?: string[];
 }
 
 export function ReadingProgressIndicator({
@@ -36,11 +38,58 @@ export function ReadingProgressIndicator({
   totalChapters = 1,
   currentChapterIndex = 0,
   totalBookWords = 0,
+  onNavigateToChapter,
+  chapterTitles,
 }: ReadingProgressIndicatorProps) {
   const [initialStats, setInitialStats] = useState<BookReadingStats | null>(null);
   const [sessionMinutes, setSessionMinutes] = useState(0);
   const [mode, setMode] = useState<ReadoutMode>(getStoredReadoutMode);
   const [wpm, setWpm] = useState<number>(getStoredWpm);
+  const [isScrubberOpen, setIsScrubberOpen] = useState(false);
+  const [scrubIndex, setScrubIndex] = useState(currentChapterIndex);
+  const closeScrubberTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!isScrubberOpen) {
+      setScrubIndex(currentChapterIndex);
+    }
+  }, [currentChapterIndex, isScrubberOpen]);
+
+  useEffect(() => () => {
+    if (closeScrubberTimerRef.current !== null) {
+      window.clearTimeout(closeScrubberTimerRef.current);
+    }
+  }, []);
+
+  const canScrub = !isAndroid && Boolean(onNavigateToChapter) && totalChapters > 1;
+
+  const openScrubber = useCallback(() => {
+    if (!canScrub) return;
+    if (closeScrubberTimerRef.current !== null) {
+      window.clearTimeout(closeScrubberTimerRef.current);
+      closeScrubberTimerRef.current = null;
+    }
+    setScrubberOpenSafe(true);
+  }, [canScrub]);
+
+  function setScrubberOpenSafe(next: boolean) {
+    setIsScrubberOpen(next);
+  }
+
+  const scheduleCloseScrubber = useCallback(() => {
+    if (closeScrubberTimerRef.current !== null) {
+      window.clearTimeout(closeScrubberTimerRef.current);
+    }
+    closeScrubberTimerRef.current = window.setTimeout(() => {
+      setIsScrubberOpen(false);
+    }, 180);
+  }, []);
+
+  const commitScrub = useCallback((targetIndex: number) => {
+    if (!onNavigateToChapter) return;
+    const clamped = Math.max(0, Math.min(totalChapters - 1, targetIndex));
+    onNavigateToChapter(clamped);
+  }, [onNavigateToChapter, totalChapters]);
 
   // Fetch initial total reading stats
   useEffect(() => {
@@ -174,7 +223,7 @@ export function ReadingProgressIndicator({
     );
   }
 
-  return (
+  const pillButton = (
     <ReaderTooltip content={tooltipText} side="top">
       <motion.button
         type="button"
@@ -183,6 +232,7 @@ export function ReadingProgressIndicator({
         whileTap={{ scale: 0.95 }}
         transition={{ type: 'spring', stiffness: 420, damping: 25 }}
         className="premium-reading-progress-indicator select-none group"
+        style={canScrub ? { position: 'static' } : undefined}
         aria-label={tooltipText}
       >
         <span className="premium-progress-icon-bubble">
@@ -202,5 +252,85 @@ export function ReadingProgressIndicator({
         </AnimatePresence>
       </motion.button>
     </ReaderTooltip>
+  );
+
+  if (!canScrub) {
+    return pillButton;
+  }
+
+  const scrubTitle = chapterTitles?.[scrubIndex]?.trim() || '';
+
+  return (
+    <div
+      className="pointer-events-auto"
+      style={{
+        position: 'absolute',
+        bottom: 'calc(18px + env(safe-area-inset-bottom, 0px))',
+        left: 'calc(24px + env(safe-area-inset-left, 0px))',
+        zIndex: 45,
+      }}
+      onMouseEnter={openScrubber}
+      onMouseLeave={scheduleCloseScrubber}
+      onFocus={openScrubber}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          scheduleCloseScrubber();
+        }
+      }}
+    >
+      <AnimatePresence>
+        {isScrubberOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 6, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 6, scale: 0.97 }}
+            transition={{ duration: 0.16 }}
+            className="absolute bottom-full left-0 mb-2 w-72 rounded-2xl border border-[var(--ui-border,rgba(0,0,0,0.12))] bg-[var(--bg-elevated,#ffffff)]/95 backdrop-blur-xl p-3 shadow-xl text-[var(--text-primary)]"
+            role="dialog"
+            aria-label="Chapter scrubber"
+          >
+            <div className="flex items-center justify-between gap-2 text-xs font-medium mb-2">
+              <span className="truncate">
+                Ch. {scrubIndex + 1} / {totalChapters}
+                {scrubTitle ? `: ${scrubTitle}` : ''}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={totalChapters - 1}
+              value={scrubIndex}
+              aria-label="Jump to chapter"
+              onChange={(e) => setScrubIndex(Number(e.target.value))}
+              onMouseUp={() => commitScrub(scrubIndex)}
+              onTouchEnd={() => commitScrub(scrubIndex)}
+              onKeyUp={(e) => {
+                if (e.key === 'Enter' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  commitScrub(scrubIndex);
+                }
+              }}
+              className="w-full accent-[var(--ui-focus,#3b82f6)] cursor-pointer"
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <div className="inline-flex items-center gap-1.5">
+        {pillButton}
+        <button
+          type="button"
+          onClick={() => setIsScrubberOpen((prev) => !prev)}
+          aria-label="Toggle chapter scrubber"
+          aria-expanded={isScrubberOpen}
+          className="premium-reading-progress-indicator !p-1.5"
+          style={{ position: 'static' }}
+        >
+          <ChevronUp
+            size={13}
+            className={`transition-transform duration-200 ${isScrubberOpen ? 'rotate-180' : ''}`}
+          />
+        </button>
+      </div>
+    </div>
   );
 }

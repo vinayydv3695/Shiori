@@ -32,7 +32,7 @@ import {
 } from '@/components/ui/select';
 import { isAndroid, isTauri, isLinux, api, VoiceInfo } from '@/lib/tauri';
 import { getErrorMessage } from '@/lib/errors';
-import { open as openUrl } from '@tauri-apps/plugin-shell';
+import { openExternal } from '@/lib/externalLinks';
 import { getVoices as nativeGetVoices } from 'tauri-plugin-tts-api';
 import { useElevenLabsStore } from '@/store/elevenLabsStore';
 import { ELEVENLABS_MODELS, ELEVENLABS_SIGNUP_URL, formatQuotaProgress } from '@/lib/elevenLabs';
@@ -289,11 +289,24 @@ export function VoiceManager() {
 
   const handleManageSystemVoices = async () => {
     if (isAndroid) {
-      // Android intent for TTS settings
-      await openUrl('intent:#Intent;action=com.android.settings.TTS_SETTINGS;end');
+      // Android intent for TTS settings via android-saf plugin
+      await openExternal('intent:#Intent;action=com.android.settings.TTS_SETTINGS;end');
     } else if (isTauri) {
-      // Windows TTS settings ms-settings:easeofaccess-narrator or ms-settings:speech
-      await openUrl('ms-settings:speech');
+      const isWindows =
+        typeof window !== 'undefined' &&
+        ((window as unknown as { __TAURI_OS_PLUGIN_INTERNALS__?: { os_type?: string }; __TAURI_INTERNALS__?: { platform?: string } }).__TAURI_OS_PLUGIN_INTERNALS__?.os_type === 'windows' ||
+          (window as unknown as { __TAURI_INTERNALS__?: { platform?: string } }).__TAURI_INTERNALS__?.platform === 'windows' ||
+          /win/i.test(navigator.platform || '') ||
+          /windows/i.test(navigator.userAgent || ''));
+      if (isWindows) {
+        await openExternal('ms-settings:speech');
+      } else {
+        useToastStore.getState().addToast({
+          title: 'System Voices',
+          description: 'Manage OS speech voices in your system accessibility settings, or use Piper / ElevenLabs voices below.',
+          variant: 'info',
+        });
+      }
     }
   };
 
@@ -470,7 +483,7 @@ export function VoiceManager() {
             variant="outline"
             size="sm"
             className="text-xs font-semibold gap-1.5 shrink-0 self-start sm:self-auto border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 cursor-pointer"
-            onClick={() => openUrl(ELEVENLABS_SIGNUP_URL)}
+            onClick={() => void openExternal(ELEVENLABS_SIGNUP_URL)}
           >
             <span>Get Free Key (10k chars/mo)</span>
             <ArrowUpRight className="w-3.5 h-3.5" />

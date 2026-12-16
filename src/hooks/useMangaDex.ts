@@ -51,7 +51,7 @@ function parsePluginChapters(chapters: PluginChapter[]): MangaDexChapter[] {
     chapter: typeof chapter.number === 'number' && chapter.number >= 0 ? String(chapter.number) : undefined,
     volume: chapter.volume,
     pages: 0,
-    publishAt: chapter.uploaded_at || '',
+    publishAt: chapter.uploadedAt || chapter.uploaded_at || '',
   }));
 }
 

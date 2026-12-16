@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    challenge, Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceError,
-    SourceHealth, SourceMeta,
+    challenge, safe_redirect_policy, Chapter, ContentType, Page, SearchResponse, SearchResult,
+    Source, SourceError, SourceHealth, SourceMeta,
 };
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -68,7 +68,7 @@ impl ManhwahubEngine {
             .user_agent(USER_AGENTS[0])
             .timeout(Duration::from_secs(10))
             .connect_timeout(Duration::from_secs(5))
-            .redirect(reqwest::redirect::Policy::limited(8))
+            .redirect(safe_redirect_policy())
             .cookie_store(true)
             .build()
             .map_err(|e| ShioriError::Other(format!("Failed to build Manhwahub client: {}", e)))?;
@@ -102,7 +102,22 @@ impl ManhwahubEngine {
         h
     }
 
+    fn validate_manhwahub_url(raw: &str) -> Result<reqwest::Url> {
+        crate::validate_fetch_url(raw)?;
+        let parsed = reqwest::Url::parse(raw)
+            .map_err(|e| ShioriError::Validation(format!("Invalid Manhwahub URL: {e}")))?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(host.as_str(), "manhwahub.net" | "www.manhwahub.net") {
+            return Err(ShioriError::Validation(format!(
+                "Blocked URL outside manhwahub.net: {}",
+                host
+            )));
+        }
+        Ok(parsed)
+    }
+
     async fn fetch(&self, url: &str) -> Result<String> {
+        Self::validate_manhwahub_url(url)?;
         let headers = Self::browser_headers(Some(BASE_URL));
         let resp = self
             .client
@@ -286,15 +301,9 @@ impl ManhwahubEngine {
 
     /// Search for manga by title or URL. Uses Madara's built-in WordPress search.
     async fn search(&self, query: &str, page: u32, source_id: &str) -> Result<Vec<SearchResult>> {
-        // Intercept direct URLs
-        if query.starts_with("http") && query.contains("manhwahub.net") {
-            let html = match self.fetch(query).await {
-                Ok(h) => h,
-                Err(e) => {
-                    eprintln!("Manhwahub direct URL fetch error: {}", e);
-                    return Ok(vec![]);
-                }
-            };
+        // Intercept direct URLs only when host is strictly manhwahub.net
+        if let Ok(parsed) = Self::validate_manhwahub_url(query.trim()) {
+            let html = self.fetch(parsed.as_str()).await?;
 
             let doc = Html::parse_document(&html);
             let title_sel = Selector::parse(".post-title h1, .post-title h3").unwrap();
@@ -385,8 +394,9 @@ impl ManhwahubEngine {
                             extra: HashMap::from([("url".to_string(), fallback_url)]),
                         }]);
                     }
-                    Err(_) => {
-                        eprintln!("Manhwahub search error: {}", e);
+                    Err(fb_err @ ShioriError::Source(_)) => return Err(fb_err),
+                    Err(fb_err) => {
+                        log::warn!("[source:manhwahub] search error: {} (fallback: {})", e, fb_err);
                         return Ok(vec![]);
                     }
                 }
@@ -489,10 +499,16 @@ impl ManhwahubEngine {
     /// Fetch chapters for a manga.  `content_id` is either the slug or a full URL.
     async fn get_chapters(&self, content_id: &str, source_id: &str) -> Result<Vec<Chapter>> {
         let manga_url = if content_id.starts_with("http") {
+            Self::validate_manhwahub_url(content_id)?;
             content_id.to_string()
         } else {
-            format!("{}/{}/{}/", BASE_URL, TOON_PATH, content_id)
+            let slug = content_id.trim_matches('/');
+            if slug.is_empty() || slug.contains("..") || slug.contains('@') || slug.contains("://") {
+                return Err(ShioriError::Validation("Invalid Manhwahub content ID".into()));
+            }
+            format!("{}/{}/{}/", BASE_URL, TOON_PATH, slug)
         };
+        Self::validate_manhwahub_url(&manga_url)?;
 
         let html = self.fetch(&manga_url).await?;
 
@@ -576,6 +592,7 @@ impl ManhwahubEngine {
 
         // 1. Try the per-manga /ajax/chapters/ endpoint (newer Madara)
         let ajax_url = format!("{}/ajax/chapters/", manga_url.trim_end_matches('/'));
+        Self::validate_manhwahub_url(&ajax_url)?;
         let ajax_resp = self
             .client
             .post(&ajax_url)
@@ -586,40 +603,47 @@ impl ManhwahubEngine {
                 "application/json, text/javascript, */*; q=0.01",
             )
             .send()
-            .await;
+            .await
+            .map_err(|e| {
+                log::warn!("[source:manhwahub] ajax chapters failed for {}: {}", ajax_url, e);
+                ShioriError::Source(SourceError::Network)
+            })?;
 
-        if let Ok(r) = ajax_resp {
-            if r.status().is_success() {
-                if let Ok(html) = r.text().await {
-                    if html.contains("wp-manga-chapter") {
-                        return Ok(Some(html));
-                    }
-                }
-            }
+        let status = ajax_resp.status();
+        let html = ajax_resp.text().await.map_err(|_| ShioriError::Source(SourceError::Network))?;
+        if let Some(err) = challenge::detect_challenge(status, &html) {
+            return Err(ShioriError::Source(err));
+        }
+        if status.is_success() && html.contains("wp-manga-chapter") {
+            return Ok(Some(html));
         }
 
         // 2. Try the global admin-ajax.php endpoint (older Madara)
         if let Some(ref mid) = manga_id {
             let admin_ajax = format!("{}/wp-admin/admin-ajax.php", BASE_URL);
+            Self::validate_manhwahub_url(&admin_ajax)?;
             let form = [("action", "manga_get_chapters"), ("manga", mid.as_str())];
 
-            let r = self
+            let resp = self
                 .client
                 .post(&admin_ajax)
                 .header("X-Requested-With", "XMLHttpRequest")
                 .header(reqwest::header::REFERER, manga_url)
                 .form(&form)
                 .send()
-                .await;
+                .await
+                .map_err(|e| {
+                    log::warn!("[source:manhwahub] admin-ajax chapters failed: {}", e);
+                    ShioriError::Source(SourceError::Network)
+                })?;
 
-            if let Ok(resp) = r {
-                if resp.status().is_success() {
-                    if let Ok(html) = resp.text().await {
-                        if html.contains("wp-manga-chapter") {
-                            return Ok(Some(html));
-                        }
-                    }
-                }
+            let status = resp.status();
+            let html = resp.text().await.map_err(|_| ShioriError::Source(SourceError::Network))?;
+            if let Some(err) = challenge::detect_challenge(status, &html) {
+                return Err(ShioriError::Source(err));
+            }
+            if status.is_success() && html.contains("wp-manga-chapter") {
+                return Ok(Some(html));
             }
         }
 
@@ -639,6 +663,7 @@ impl ManhwahubEngine {
             Self::absolute_url(chapter_id)
         };
 
+        Self::validate_manhwahub_url(&chapter_url)?;
         let html = self.fetch(&chapter_url).await?;
 
         let doc = Html::parse_document(&html);
@@ -761,5 +786,19 @@ impl Source for ManhwahubSource {
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
         self.engine.get_pages(chapter_id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ManhwahubEngine;
+
+    #[test]
+    fn validate_manhwahub_url_allows_only_manhwahub_hosts() {
+        assert!(ManhwahubEngine::validate_manhwahub_url("https://manhwahub.net/webtoon/test").is_ok());
+        assert!(ManhwahubEngine::validate_manhwahub_url("https://www.manhwahub.net/webtoon/test").is_ok());
+        assert!(ManhwahubEngine::validate_manhwahub_url("https://evil.com/?q=manhwahub.net").is_err());
+        assert!(ManhwahubEngine::validate_manhwahub_url("https://manhwahub.net.evil.com/webtoon/test").is_err());
+        assert!(ManhwahubEngine::validate_manhwahub_url("http://127.0.0.1/manhwahub.net").is_err());
     }
 }

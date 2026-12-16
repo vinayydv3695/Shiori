@@ -37,12 +37,22 @@ impl<R: Runtime> AndroidSaf<R> {
             .map_err(Into::into)
     }
 
+    /// Opens a visible Android WebView dialog for Cloudflare verification.
+    ///
+    /// Note: `PluginHandle::run_mobile_plugin` synchronously blocks the calling thread
+    /// until the Kotlin command resolves or rejects (up to the 180s solver timeout).
+    /// Keep the sync signature for trait/caller parity; async callers should avoid
+    /// holding locks across this call or wrap it in `tokio::task::spawn_blocking`.
     pub fn solve_cloudflare(&self, url: String) -> crate::Result<SolveCloudflareResponse> {
         self.0
             .run_mobile_plugin("solveCloudflare", json!({ "url": url }))
             .map_err(Into::into)
     }
 
+    /// Evaluates JS in a headless Android WebView on `url`.
+    ///
+    /// Note: `PluginHandle::run_mobile_plugin` synchronously blocks the calling thread
+    /// until the JS promise resolves/rejects or times out (30s).
     pub fn evaluate_javascript(&self, url: String, js: String, user_agent: Option<String>) -> crate::Result<String> {
         #[derive(serde::Deserialize)]
         struct EvaluateJavascriptResponse {
@@ -81,23 +91,23 @@ impl<R: Runtime> AndroidSaf<R> {
 
     /// Opens the app's system "App info" Settings screen via ACTION_APPLICATION_DETAILS_SETTINGS.
     pub fn open_app_settings(&self) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin("openAppSettings", json!({}))
-            .map_err(Into::into)
+        let _: WriteDocumentResponse = self.0
+            .run_mobile_plugin("openAppSettings", json!({}))?;
+        Ok(())
     }
 
     /// Keeps the device screen awake while reading (Android only).
     pub fn set_keep_screen_on(&self, enabled: bool) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin("setKeepScreenOn", json!({ "enabled": enabled }))
-            .map_err(Into::into)
+        let _: WriteDocumentResponse = self.0
+            .run_mobile_plugin("setKeepScreenOn", json!({ "enabled": enabled }))?;
+        Ok(())
     }
 
     /// Opens a URL in the system browser via an ACTION_VIEW intent.
     pub fn open_url(&self, url: String) -> crate::Result<()> {
-        self.0
-            .run_mobile_plugin("openUrl", json!({ "url": url }))
-            .map_err(Into::into)
+        let _: WriteDocumentResponse = self.0
+            .run_mobile_plugin("openUrl", json!({ "url": url }))?;
+        Ok(())
     }
 
     pub fn create_document(&self, mime_type: String, file_name: String) -> crate::Result<CreateDocumentResponse> {

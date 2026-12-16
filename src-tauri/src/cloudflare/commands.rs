@@ -65,8 +65,12 @@ pub async fn cf_session_status(
     cf_state: State<'_, CloudflareState>,
     url: String,
 ) -> Result<CfSessionStatus> {
-    let host = host_from_url(&url);
-    let session = cf_state.store.get(&host);
+    let raw_host = host_from_url(&url);
+    let host = canonical_cf_host(&raw_host);
+    let session = cf_state
+        .store
+        .get(&host)
+        .or_else(|| (raw_host != host).then(|| cf_state.store.get(&raw_host)).flatten());
 
     Ok(match session {
         Some(sess) => CfSessionStatus {
@@ -103,7 +107,8 @@ pub async fn cf_solve(
     // Reject non-http(s)/empty-host URLs before any browser work.
     validate_solver_url(&url)?;
 
-    let host = host_from_url(&url);
+    let raw_host = host_from_url(&url);
+    let host = canonical_cf_host(&raw_host);
 
     let cfg = BrowserConfig::default();
 
@@ -153,6 +158,7 @@ pub async fn cf_solve(
 
     cf_state.store.save(session)?;
 
+    #[cfg(not(target_os = "android"))]
     if !used_browser_rpc && matches!(host.as_str(), "toongod.org" | "www.toongod.org") {
         let state = app.try_state::<crate::AppState>()
             .ok_or_else(|| ShioriError::Other("ToonGod source is not ready yet".into()))?;
@@ -160,9 +166,14 @@ pub async fn cf_solve(
             .ok_or_else(|| ShioriError::Other("ToonGod source is unavailable".into()))?;
         if let Err(err) = require_source_acceptance(source.health_check().await?) {
             cf_state.store.invalidate(&host);
+            if raw_host != host {
+                cf_state.store.invalidate(&raw_host);
+            }
             return Err(err);
         }
     }
+    #[cfg(target_os = "android")]
+    let _ = used_browser_rpc;
 
     Ok(SolveResult {
         success: true,
@@ -179,8 +190,12 @@ pub async fn cf_invalidate_session(
     cf_state: State<'_, CloudflareState>,
     url: String,
 ) -> Result<String> {
-    let host = host_from_url(&url);
+    let raw_host = host_from_url(&url);
+    let host = canonical_cf_host(&raw_host);
     cf_state.store.invalidate(&host);
+    if raw_host != host {
+        cf_state.store.invalidate(&raw_host);
+    }
     Ok(format!("Session for {host} invalidated."))
 }
 
@@ -300,6 +315,7 @@ fn build_suggestions(has_ipv6: bool, reachable: bool) -> Vec<String> {
     }
 }
 
+#[cfg(any(not(target_os = "android"), test))]
 fn require_source_acceptance(health: crate::sources::SourceHealth) -> Result<()> {
     match health {
         crate::sources::SourceHealth::Available => Ok(()),
@@ -309,6 +325,20 @@ fn require_source_acceptance(health: crate::sources::SourceHealth) -> Result<()>
         _ => Err(ShioriError::Other(
             "Browser verification finished, but ToonGod did not accept the saved session. Verification is not complete.".into(),
         )),
+    }
+}
+
+pub(crate) fn canonical_cf_host(host: &str) -> String {
+    let lower = host.to_ascii_lowercase();
+    match lower.as_str() {
+        "toongod.org" | "www.toongod.org" => "www.toongod.org".to_string(),
+        "manhwaread.com" | "www.manhwaread.com" => "www.manhwaread.com".to_string(),
+        "royalroad.com" | "www.royalroad.com" => "www.royalroad.com".to_string(),
+        "scribblehub.com" | "www.scribblehub.com" => "www.scribblehub.com".to_string(),
+        "mangafire.to" | "www.mangafire.to" => "mangafire.to".to_string(),
+        "toonily.com" | "www.toonily.com" => "toonily.com".to_string(),
+        "libgen.li" | "www.libgen.li" => "libgen.li".to_string(),
+        _ => lower,
     }
 }
 
@@ -538,5 +568,14 @@ mod tests {
         assert!(super::validate_solver_url("not a url").is_err());
         // Loopback/private hosts stay allowed (local testing); see helper docs.
         assert!(super::validate_solver_url("http://127.0.0.1:8000").is_ok());
+    }
+
+    #[test]
+    fn canonical_cf_host_normalizes_toongod_and_preserves_unknown_hosts() {
+        assert_eq!(super::canonical_cf_host("toongod.org"), "www.toongod.org");
+        assert_eq!(super::canonical_cf_host("WWW.TOONGOD.ORG"), "www.toongod.org");
+        assert_eq!(super::canonical_cf_host("manhwaread.com"), "www.manhwaread.com");
+        assert_eq!(super::canonical_cf_host("www.mangafire.to"), "mangafire.to");
+        assert_eq!(super::canonical_cf_host("example.org"), "example.org");
     }
 }

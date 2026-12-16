@@ -9,8 +9,9 @@ use tokio::sync::RwLock;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, MirrorAttemptDiagnostic, Page, SearchResponse, SearchResult, Source,
-    SourceMeta, SourceSearchDiagnostics,
+    challenge, health_from_error, safe_redirect_policy, Chapter, ContentType,
+    MirrorAttemptDiagnostic, Page, SearchResponse, SearchResult, Source, SourceHealth, SourceMeta,
+    SourceSearchDiagnostics,
 };
 
 const MIRRORS: &[&str] = &[
@@ -119,6 +120,7 @@ impl AnnasArchiveSource {
             .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(safe_redirect_policy())
             .build()
             .map_err(|e| {
                 ShioriError::Other(format!("Failed to create AnnasArchive client: {}", e))
@@ -137,7 +139,7 @@ impl AnnasArchiveSource {
         if let Ok(env) = std::env::var("ANNAS_ARCHIVE_MIRRORS") {
             let parsed: Vec<String> = env
                 .split(',')
-                .map(|s| s.trim().to_string())
+                .map(|s| s.trim().trim_end_matches('/').to_string())
                 .filter(|s| !s.is_empty())
                 .collect();
             if !parsed.is_empty() {
@@ -145,6 +147,45 @@ impl AnnasArchiveSource {
             }
         }
         MIRRORS.iter().map(|m| m.to_string()).collect()
+    }
+
+    async fn effective_mirrors(&self) -> Vec<String> {
+        if std::env::var("ANNAS_ARCHIVE_MIRRORS")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+        {
+            return Self::mirrors();
+        }
+        let mut mirrors = Vec::new();
+        if let Some(custom) = self.config.read().await.base_url.as_deref() {
+            let trimmed = custom.trim().trim_end_matches('/');
+            if !trimmed.is_empty() && crate::is_safe_url(trimmed) {
+                mirrors.push(trimmed.to_string());
+            }
+        }
+        for m in MIRRORS {
+            if !mirrors.iter().any(|existing| existing.eq_ignore_ascii_case(m)) {
+                mirrors.push((*m).to_string());
+            }
+        }
+        mirrors
+    }
+
+    pub(crate) fn is_anna_host(host: &str) -> bool {
+        let lower = host.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return false;
+        }
+        let stripped = lower.strip_prefix("www.").unwrap_or(&lower);
+        MIRRORS.iter().any(|m| {
+            reqwest::Url::parse(m)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .is_some_and(|mh| {
+                    let mh_l = mh.to_ascii_lowercase();
+                    lower == mh_l || stripped == mh_l || lower.ends_with(&format!(".{mh_l}"))
+                })
+        })
     }
 
     pub async fn get_config(&self) -> AnnasArchiveConfig {
@@ -264,8 +305,28 @@ impl AnnasArchiveSource {
     }
 
     // ponytail: best-effort: content must be pinned on a public gateway; AA-hosted IPFS records are frequently unpinned.
-    fn rewrite_ipfs(url: &str) -> String {
-        url.replace("ipfs://", "https://").replace('/', ".ipfs.w3s.link")
+    pub(crate) fn rewrite_ipfs(url: &str) -> String {
+        let trimmed = url.trim();
+        if let Some(rest) = trimmed.strip_prefix("ipfs://") {
+            let rest = rest
+                .strip_prefix("ipfs/")
+                .unwrap_or(rest)
+                .trim_start_matches('/');
+            if rest.is_empty() {
+                return trimmed.to_string();
+            }
+            if let Some((cid, path)) = rest.split_once('/') {
+                if !cid.is_empty() {
+                    return if path.is_empty() {
+                        format!("https://{cid}.ipfs.w3s.link")
+                    } else {
+                        format!("https://{cid}.ipfs.w3s.link/{path}")
+                    };
+                }
+            }
+            return format!("https://{rest}.ipfs.w3s.link");
+        }
+        trimmed.to_string()
     }
 
     fn classify_download_url(href: &str) -> Option<DownloadType> {
@@ -299,11 +360,12 @@ impl AnnasArchiveSource {
 
     /// Fetch a path through the mirror list, returning (html, successful mirror).
     async fn request_with_mirrors(&self, path: &str) -> Result<(String, String)> {
-        for mirror in Self::mirrors() {
+        let cookie = self.auth_cookie().await;
+        for mirror in self.effective_mirrors().await {
             let url = format!("{}{}", mirror, path);
             let mut request = self.client.get(&url);
-            if let Some(cookie) = self.auth_cookie().await {
-                request = request.header(reqwest::header::COOKIE, cookie);
+            if let Some(ref c) = cookie {
+                request = request.header(reqwest::header::COOKIE, c);
             }
             match request.send().await {
                 Ok(resp) if resp.status().is_success() => {
@@ -614,7 +676,7 @@ impl AnnasArchiveSource {
         let mut html = String::new();
         let mut successful_mirror = String::new();
 
-        for mirror in Self::mirrors() {
+        for mirror in self.effective_mirrors().await {
             let url = format!(
                 "{}/search?q={}&lang=en{}",
                 mirror,
@@ -752,5 +814,61 @@ impl Source for AnnasArchiveSource {
         }
 
         Ok(pages)
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let mut last_health = SourceHealth::Unavailable;
+        for mirror in self.effective_mirrors().await {
+            let url = format!("{}/", mirror);
+            match self.client.get(&url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    if let Some(err) = challenge::detect_challenge(status, &body) {
+                        last_health = health_from_error(&ShioriError::Source(err));
+                        continue;
+                    }
+                    if status.is_success() {
+                        return Ok(SourceHealth::Available);
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        Ok(last_health)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AnnasArchiveSource;
+
+    #[test]
+    fn rewrite_ipfs_formats_gateway_urls_cleanly() {
+        assert_eq!(
+            AnnasArchiveSource::rewrite_ipfs("ipfs://bafybeigdyrzt5/path/to/book.epub"),
+            "https://bafybeigdyrzt5.ipfs.w3s.link/path/to/book.epub"
+        );
+        assert_eq!(
+            AnnasArchiveSource::rewrite_ipfs("ipfs://bafybeigdyrzt5"),
+            "https://bafybeigdyrzt5.ipfs.w3s.link"
+        );
+        assert_eq!(
+            AnnasArchiveSource::rewrite_ipfs("ipfs://ipfs/bafybeigdyrzt5/book.epub"),
+            "https://bafybeigdyrzt5.ipfs.w3s.link/book.epub"
+        );
+        assert_eq!(
+            AnnasArchiveSource::rewrite_ipfs("https://libgen.li/ads.php?md5=abc"),
+            "https://libgen.li/ads.php?md5=abc"
+        );
+    }
+
+    #[test]
+    fn is_anna_host_matches_mirrors_and_rejects_foreign_hosts() {
+        assert!(AnnasArchiveSource::is_anna_host("annas-archive.org"));
+        assert!(AnnasArchiveSource::is_anna_host("www.annas-archive.se"));
+        assert!(!AnnasArchiveSource::is_anna_host("libgen.li"));
+        assert!(!AnnasArchiveSource::is_anna_host("annas-archive.org.evil.com"));
+        assert!(!AnnasArchiveSource::is_anna_host("evil.com"));
     }
 }

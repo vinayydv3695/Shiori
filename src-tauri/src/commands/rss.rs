@@ -6,6 +6,27 @@ use crate::services::rss_scheduler::RssScheduler;
 use crate::services::rss_service::{DailyEpubOptions, RssArticle, RssFeed, RssService};
 use crate::utils::validate;
 
+fn validate_interval_hours(check_interval_hours: Option<i32>) -> crate::error::Result<i32> {
+    let hours = check_interval_hours.unwrap_or(24);
+    if !(1..=168).contains(&hours) {
+        return Err(ShioriError::Validation(
+            "check_interval_hours must be between 1 and 168".to_string(),
+        ));
+    }
+    Ok(hours)
+}
+
+fn validate_feed_batch_inputs(
+    urls: &[String],
+    check_interval_hours: Option<i32>,
+) -> crate::error::Result<i32> {
+    let interval = validate_interval_hours(check_interval_hours)?;
+    for url in urls {
+        validate::require_valid_url(url, "feed URL")?;
+    }
+    Ok(interval)
+}
+
 /// Add a new RSS feed
 #[tauri::command]
 pub async fn add_rss_feed(
@@ -14,15 +35,9 @@ pub async fn add_rss_feed(
     check_interval_hours: Option<i32>,
 ) -> crate::error::Result<i64> {
     validate::require_valid_url(&url, "feed URL")?;
-    if let Some(hours) = check_interval_hours {
-        if hours < 1 || hours > 168 {
-            return Err(ShioriError::Validation(
-                "check_interval_hours must be between 1 and 168".to_string(),
-            ));
-        }
-    }
+    let interval = validate_interval_hours(check_interval_hours)?;
     service
-        .add_feed(&url, check_interval_hours.unwrap_or(24))
+        .add_feed(&url, interval)
         .await
         .map_err(|e| ShioriError::Other(e.to_string()))
 }
@@ -34,7 +49,7 @@ pub async fn add_rss_feeds_batch(
     urls: Vec<String>,
     check_interval_hours: Option<i32>,
 ) -> crate::error::Result<Vec<(String, bool, String)>> {
-    let interval = check_interval_hours.unwrap_or(24);
+    let interval = validate_feed_batch_inputs(&urls, check_interval_hours)?;
     let results = service
         .add_feeds_batch(&urls, interval)
         .await
@@ -266,5 +281,42 @@ pub async fn trigger_daily_epub_generation(
                 .map_err(|e| ShioriError::Other(e.to_string()))?;
             Ok(path.to_string_lossy().to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_validation_rejects_bad_urls_and_out_of_range_intervals() {
+        assert!(validate_feed_batch_inputs(
+            &["https://example.com/rss".to_string()],
+            Some(0)
+        )
+        .is_err());
+        assert!(validate_feed_batch_inputs(
+            &["https://example.com/rss".to_string()],
+            Some(200)
+        )
+        .is_err());
+        assert!(validate_feed_batch_inputs(
+            &["file:///etc/passwd".to_string()],
+            Some(24)
+        )
+        .is_err());
+        assert!(validate_feed_batch_inputs(
+            &["not-a-url".to_string()],
+            Some(24)
+        )
+        .is_err());
+        assert_eq!(
+            validate_feed_batch_inputs(
+                &["https://example.com/feed.xml".to_string()],
+                None
+            )
+            .unwrap(),
+            24
+        );
     }
 }

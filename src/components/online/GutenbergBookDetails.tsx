@@ -6,7 +6,6 @@ import { useState } from 'react';
 import { downloadAndImportGutenberg } from '@/online-books/gutenberg/importer';
 import { useToast } from '@/store/toastStore';
 import { getErrorMessage } from '@/lib/errors';
-import { useBookOpen } from '@/hooks/useBookOpen';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { DownloadProgressBar } from './DownloadProgressBar';
 import { isAndroid } from '@/lib/tauri';
@@ -19,7 +18,6 @@ interface Props {
 
 export function GutenbergBookDetails({ book, open, onOpenChange }: Props) {
   const [isDownloading, setIsDownloading] = useState(false);
-  const [isReading, setIsReading] = useState(false);
   const { success: showSuccessToast, error: showErrorToast } = useToast();
   // Per-download subscription: the store replaces the whole downloads object on
   // every progress tick, so a whole-object subscription re-renders this dialog
@@ -51,45 +49,6 @@ export function GutenbergBookDetails({ book, open, onOpenChange }: Props) {
       showErrorToast('Download Failed', getErrorMessage(err));
     } finally {
       setIsDownloading(false);
-    }
-  };
-
-  const handleReadNow = async () => {
-    if (!epubFormatUrl) return;
-    setIsReading(true);
-    try {
-      // 1. Download and import directly
-      useOnlineDownloadStore.getState().registerDownload(epubFormatUrl, book.title);
-      const result = await downloadAndImportGutenberg(epubFormatUrl, book.title);
-      const path = result.success[0] || result.duplicates[0];
-      
-      if (!path) {
-        throw new Error(result.failed[0]?.[1] || "Failed to download book.");
-      }
-
-      // 2. Fetch books to find the newly imported book's ID by its path
-      const { api } = await import('@/lib/tauri');
-      // We assume the newly imported book is among the most recently added (top 100)
-      const recentBooks = await api.getBooks(100, 0);
-      
-      // If it was a duplicate, the 'path' is the new temp path which isn't in the DB.
-      // So we fallback to matching the title.
-      const foundBook = recentBooks.find(b => 
-        b.file_path === path || 
-        (b.title && book.title && b.title.toLowerCase().trim() === book.title.toLowerCase().trim())
-      );
-
-      if (!foundBook?.id) {
-        throw new Error(`Could not find imported book ID to open reader. (Path: ${path})`);
-      }
-
-      // 3. Open it via Reader integration
-      window.dispatchEvent(new CustomEvent('open-book', { detail: { bookId: foundBook.id } }));
-      onOpenChange(false);
-    } catch (err) {
-      showErrorToast('Failed to Open Reader', getErrorMessage(err));
-    } finally {
-      setIsReading(false);
     }
   };
 
@@ -164,7 +123,7 @@ export function GutenbergBookDetails({ book, open, onOpenChange }: Props) {
                 <Button 
                   variant="default" 
                   onClick={handleDownload}
-                  disabled={isDownloading || isReading}
+                  disabled={isDownloading}
                   className="gap-2 rounded-xl sm:rounded-2xl shadow-primary/20 shadow-lg hover:shadow-primary/30 transition-all h-9 sm:h-10 text-xs sm:text-sm"
                 >
                   {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}

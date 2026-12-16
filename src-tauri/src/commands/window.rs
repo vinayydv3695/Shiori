@@ -41,11 +41,19 @@ pub async fn toggle_fullscreen<R: Runtime>(_app: AppHandle<R>) -> Result<bool, S
 }
 
 #[tauri::command]
-pub fn get_fullscreen_state<R: Runtime>(app: AppHandle<R>) -> Result<bool, String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "Main window not found".to_string())?;
-    window.is_fullscreen().map_err(|e| e.to_string())
+pub fn get_fullscreen_state<R: Runtime>(_app: AppHandle<R>) -> Result<bool, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let window = _app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not found".to_string())?;
+        return window.is_fullscreen().map_err(|e| e.to_string());
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -68,7 +76,18 @@ struct DownloadProgress {
 }
 
 /// Maximum allowed APK size (APKs fit comfortably under 600MB).
-const MAX_APK_SIZE: usize = 600 * 1024 * 1024;
+const MAX_APK_SIZE: u64 = 600 * 1024 * 1024;
+
+/// Advance byte counter by `chunk_len`, failing immediately if the APK size cap is exceeded.
+fn checked_next_downloaded(downloaded: u64, chunk_len: usize) -> Result<u64, ShioriError> {
+    let next_downloaded = downloaded.saturating_add(chunk_len as u64);
+    if next_downloaded > MAX_APK_SIZE {
+        return Err(ShioriError::Validation(
+            "APK exceeds the 600 MB size limit — update aborted".to_string(),
+        ));
+    }
+    Ok(next_downloaded)
+}
 
 /// Validate that an APK download URL is a GitHub release asset URL.
 /// Accepts github.com `/releases/download/` URLs (which redirect to
@@ -141,10 +160,10 @@ pub async fn download_apk(
     expected_sha256: Option<String>,
     app_handle: tauri::AppHandle,
 ) -> Result<String, ShioriError> {
-    use std::io::Write;
     use futures::StreamExt;
     use tauri::Emitter;
     use tauri::Manager;
+    use tokio::io::AsyncWriteExt;
 
     // Validate BEFORE downloading anything.
     validate_apk_url(&url)?;
@@ -156,13 +175,13 @@ pub async fn download_apk(
         .map_err(|e| ShioriError::Other(format!("Failed to resolve cache dir: {}", e)))?;
 
     if !cache_dir.exists() {
-        std::fs::create_dir_all(&cache_dir)?;
+        tokio::fs::create_dir_all(&cache_dir).await?;
     }
 
     let apk_path = cache_dir.join("update.apk");
 
     if apk_path.exists() {
-        let _ = std::fs::remove_file(&apk_path);
+        let _ = tokio::fs::remove_file(&apk_path).await;
     }
 
     let response = reqwest::get(&url)
@@ -176,43 +195,58 @@ pub async fn download_apk(
         )));
     }
 
-    let mut file = std::fs::File::create(&apk_path)?;
-
     let total = response.content_length();
+    if let Some(len) = total {
+        if len > MAX_APK_SIZE {
+            return Err(ShioriError::Validation(
+                "APK exceeds the 600 MB size limit — update aborted".to_string(),
+            ));
+        }
+    }
+
+    let mut file = tokio::fs::File::create(&apk_path).await?;
     let mut downloaded: u64 = 0;
-    // Stream chunks instead of loading entire APK into memory
-    let mut stream = std::pin::pin!(response.bytes_stream().take(MAX_APK_SIZE + 1));
+    // Stream chunks and enforce byte cap strictly as each chunk arrives
+    let mut stream = std::pin::pin!(response.bytes_stream());
     while let Some(chunk) = stream
         .next()
         .await
         .transpose()
         .map_err(|e| ShioriError::Other(format!("Failed to read chunk: {}", e)))?
     {
-        file.write_all(&chunk)?;
-        downloaded += chunk.len() as u64;
+        let next_downloaded = match checked_next_downloaded(downloaded, chunk.len()) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&apk_path).await;
+                return Err(e);
+            }
+        };
+        file.write_all(&chunk).await?;
+        downloaded = next_downloaded;
 
         let _ = app_handle.emit("download_progress", DownloadProgress { downloaded, total });
     }
 
-    if downloaded > MAX_APK_SIZE as u64 {
-        let _ = std::fs::remove_file(&apk_path);
-        return Err(ShioriError::Validation(
-            "APK exceeds the 600 MB size limit — update aborted".to_string(),
-        ));
-    }
+    // Flush and close the file handle before computing the SHA-256 digest.
+    file.flush().await?;
+    drop(file);
 
     // Verify against the GitHub release asset digest before install.
     let Some(expected) = expected_sha256 else {
-        let _ = std::fs::remove_file(&apk_path);
+        let _ = tokio::fs::remove_file(&apk_path).await;
         return Err(ShioriError::Validation(
             "Release asset has no sha256 digest — update refused".to_string(),
         ));
     };
 
-    let expected = expected.trim().strip_prefix("sha256:").unwrap_or(&expected);
-    let actual = sha256_hex(&apk_path)?;
-    if !actual.eq_ignore_ascii_case(expected.trim()) {
-        let _ = std::fs::remove_file(&apk_path);
+    let expected = expected.trim().strip_prefix("sha256:").unwrap_or(&expected).trim().to_string();
+    let hash_path = apk_path.clone();
+    let actual = tokio::task::spawn_blocking(move || sha256_hex(&hash_path))
+        .await
+        .map_err(|e| ShioriError::Other(format!("Failed to hash APK: {}", e)))??;
+    if !actual.eq_ignore_ascii_case(&expected) {
+        let _ = tokio::fs::remove_file(&apk_path).await;
         return Err(ShioriError::Validation(
             "APK checksum mismatch — update aborted".to_string(),
         ));
@@ -276,5 +310,16 @@ mod tests {
         assert_ne!(sha256_hex(&path).unwrap(), wrong);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn enforces_apk_byte_size_cap() {
+        assert_eq!(checked_next_downloaded(0, 1024).unwrap(), 1024);
+        assert_eq!(
+            checked_next_downloaded(MAX_APK_SIZE - 10, 10).unwrap(),
+            MAX_APK_SIZE
+        );
+        assert!(checked_next_downloaded(MAX_APK_SIZE, 1).is_err());
+        assert!(checked_next_downloaded(0, (MAX_APK_SIZE as usize) + 1).is_err());
     }
 }

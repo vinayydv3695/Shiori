@@ -6,7 +6,6 @@ import { useState, useEffect } from 'react';
 import { downloadAndImportLibgen } from '@/online-books/libgen/importer';
 import { useToast } from '@/store/toastStore';
 import { getErrorMessage } from '@/lib/errors';
-import { useBookOpen } from '@/hooks/useBookOpen';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { DownloadProgressBar } from './DownloadProgressBar';
 import { pluginApi } from '@/lib/pluginSources';
@@ -22,7 +21,6 @@ interface Props {
 
 export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
   const [isDownloading, setIsDownloading] = useState(false);
-  const [isReading, setIsReading] = useState(false);
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [activeDownloadUrl, setActiveDownloadUrl] = useState<string | null>(null);
   const { success: showSuccessToast, error: showErrorToast } = useToast();
@@ -111,11 +109,6 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
     }
   };
 
-  const resolveEpubUrl = async (): Promise<string | null> => {
-    const urls = await resolveDirectUrls();
-    return urls[0] ?? null;
-  };
-
   /** Mirrors for the backend fallback chain: remaining direct links first,
    *  then the raw mirror links from the search row. */
   const collectMirrors = (directUrls: string[]): string[] => {
@@ -128,12 +121,12 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
   const handleDownload = async () => {
     setIsDownloading(true);
     try {
-      const epubUrl = await resolveEpubUrl();
+      const directUrls = await resolveDirectUrls();
+      const epubUrl = directUrls[0] ?? null;
       if (!epubUrl) {
         throw new Error('No direct download links found for this book on LibGen.');
       }
 
-      const directUrls = await resolveDirectUrls();
       setActiveDownloadUrl(epubUrl);
       // Register the title up-front — backend progress payloads only carry target_id.
       useOnlineDownloadStore.getState().registerDownload(epubUrl, book.title);
@@ -153,52 +146,6 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
       showErrorToast('Download Failed', getErrorMessage(err));
     } finally {
       setIsDownloading(false);
-    }
-  };
-
-  const handleReadNow = async () => {
-    setIsReading(true);
-    try {
-      const epubUrl = await resolveEpubUrl();
-      if (!epubUrl) {
-        throw new Error('No direct download links found for this book on LibGen.');
-      }
-
-      // 1. Download and import directly (all direct links as fallback mirrors)
-      const directUrls = await resolveDirectUrls();
-      useOnlineDownloadStore.getState().registerDownload(epubUrl, book.title);
-      const result = await downloadAndImportLibgen(
-        epubUrl,
-        book.title,
-        collectMirrors(directUrls),
-        format.toLowerCase()
-      );
-      const path = result.success[0] || result.duplicates[0];
-      
-      if (!path) {
-        throw new Error(result.failed[0]?.[1] || "Failed to download book.");
-      }
-
-      // 2. Fetch books to find the newly imported book's ID by its path
-      const { api } = await import('@/lib/tauri');
-      const recentBooks = await api.getBooks(100, 0);
-      
-      const foundBook = recentBooks.find(b => 
-        b.file_path === path || 
-        (b.title && book.title && b.title.toLowerCase().trim() === book.title.toLowerCase().trim())
-      );
-
-      if (!foundBook?.id) {
-        throw new Error(`Could not find imported book ID to open reader.`);
-      }
-
-      // 3. Open it via Reader integration
-      window.dispatchEvent(new CustomEvent('open-book', { detail: { bookId: foundBook.id } }));
-      onOpenChange(false);
-    } catch (err) {
-      showErrorToast('Failed to Open Reader', getErrorMessage(err));
-    } finally {
-      setIsReading(false);
     }
   };
 
@@ -303,7 +250,7 @@ export function LibgenBookDetails({ book, open, onOpenChange }: Props) {
             <Button 
               variant="default" 
               onClick={handleDownload}
-              disabled={isDownloading || isReading}
+              disabled={isDownloading}
               className="gap-2 rounded-xl sm:rounded-2xl shadow-primary/20 shadow-lg hover:shadow-primary/30 transition-all h-9 sm:h-10 text-xs sm:text-sm"
             >
               {isDownloading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}

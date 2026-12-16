@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useCallback } from 'react';
 import { useUIStore } from '@/store/uiStore';
 import { useOnlineSearchStore } from '@/store/onlineSearchStore';
 import {
@@ -48,7 +48,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
   const { token: anilistToken } = useAniListAccessToken();
   const setCurrentView = useUIStore(state => state.setCurrentView);
   const setSearchQuery = useOnlineSearchStore(state => state.setQuery);
-  const { error: showErrorToast } = useToast();
+  const { success: showSuccessToast, error: showErrorToast } = useToast();
 
   const [user, setUser] = useState<AnilistUser | null>(null);
   const [shelf, setShelf] = useState<AnilistMediaListShelf | null>(null);
@@ -70,38 +70,39 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
   
   const [topManga, setTopManga] = useState<AnilistMedia[]>([]);
 
-  useEffect(() => {
-    async function loadAnilist() {
-      if (!anilistToken) {
-        setLoading(false);
-        return;
-      }
+  const loadAnilist = useCallback(async () => {
+    if (!anilistToken) {
+      setLoading(false);
+      return;
+    }
+
+    try {
+      setError(null);
+      setLoading(true);
+      const viewer = await getViewer(anilistToken);
+      setUser(viewer);
+
+      const lists = await getMediaListShelf(viewer.id, anilistToken);
+      setShelf(lists);
 
       try {
-        setLoading(true);
-        const viewer = await getViewer(anilistToken);
-        setUser(viewer);
-
-        const lists = await getMediaListShelf(viewer.id, anilistToken);
-        setShelf(lists);
-        
-        try {
-          const top = await getTopManga(anilistToken);
-          setTopManga(top);
-        } catch (e) {
-          console.warn("Failed to fetch top manga", e);
-        }
-      } catch (err) {
-        const msg = getErrorMessage(err);
-        setError(msg);
-        showErrorToast('AniList Sync Error', msg);
-      } finally {
-        setLoading(false);
+        const top = await getTopManga(anilistToken);
+        setTopManga(top);
+      } catch (e) {
+        console.warn("Failed to fetch top manga", e);
       }
+    } catch (err) {
+      const msg = getErrorMessage(err);
+      setError(msg);
+      showErrorToast('AniList Sync Error', msg);
+    } finally {
+      setLoading(false);
     }
-    loadAnilist();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [anilistToken]);
+  }, [anilistToken, showErrorToast]);
+
+  useEffect(() => {
+    void loadAnilist();
+  }, [loadAnilist]);
 
   const handleSearchOnlineManga = (title: string) => {
     setSearchQuery('online-manga', title);
@@ -236,8 +237,8 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
         setSyncProgress({ current: i + 1, total: allBooks.length });
         await new Promise(resolve => setTimeout(resolve, 1500));
       }
-      showErrorToast('Sync Complete', `Successfully synced ${allBooks.length} manga to AniList.`);
-      window.location.reload();
+      showSuccessToast('Sync Complete', `Successfully synced ${allBooks.length} manga to AniList.`);
+      await handleDetailsUpdate();
     } catch (err) {
       showErrorToast('Sync Error', getErrorMessage(err));
     } finally {
@@ -332,7 +333,7 @@ export function AniListDashboard({ onOpenSettings }: AniListDashboardProps = {})
         </div>
         <h2 className="text-2xl font-semibold">Sync Failed</h2>
         <p className="text-muted-foreground max-w-md">{error}</p>
-        <Button onClick={() => window.location.reload()} variant="outline">
+        <Button onClick={() => void loadAnilist()} variant="outline">
           Retry
         </Button>
       </div>

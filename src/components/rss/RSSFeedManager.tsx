@@ -111,7 +111,7 @@ const AddFeedDialog: React.FC<AddFeedDialogProps> = ({ isOpen, onClose, onAdd })
       await addFeedsBatch(urls, 6);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(formatErrorMessage(err));
     } finally {
       setIsSubmitting(false);
       setAddingAllProgress(null);
@@ -401,7 +401,7 @@ const AddFeedDialog: React.FC<AddFeedDialogProps> = ({ isOpen, onClose, onAdd })
                                 await onAdd(item.url, 6);
                                 onClose();
                               } catch (err) {
-                                setError(err instanceof Error ? err.message : String(err));
+                                setError(formatErrorMessage(err));
                               } finally {
                                 setIsSubmitting(false);
                               }
@@ -454,6 +454,8 @@ const AddFeedDialog: React.FC<AddFeedDialogProps> = ({ isOpen, onClose, onAdd })
                             try {
                               const urls = filteredFeeds.map(f => f.url);
                               await addFeedsBatch(urls, 6);
+                            } catch (err) {
+                              setError(formatErrorMessage(err));
                             } finally {
                               setIsSubmitting(false);
                             }
@@ -480,7 +482,7 @@ const AddFeedDialog: React.FC<AddFeedDialogProps> = ({ isOpen, onClose, onAdd })
                                   await onAdd(feed.url, 6);
                                   onClose();
                                 } catch (err) {
-                                  setError(err instanceof Error ? err.message : String(err));
+                                  setError(formatErrorMessage(err));
                                 } finally {
                                   setIsSubmitting(false);
                                 }
@@ -537,7 +539,7 @@ const EditFeedDialog: React.FC<EditFeedDialogProps> = ({ isOpen, onClose, feed, 
       await onUpdate(feed.id, title, checkInterval);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to update feed');
+      setError(formatErrorMessage(err));
     } finally {
       setIsSubmitting(false);
     }
@@ -720,7 +722,7 @@ const RSSFeedManager: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       });
       toast.success('Daily EPUB generated successfully!');
     } catch (error) {
-      toast.error(`Failed to generate EPUB: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      toast.error(`Failed to generate EPUB: ${formatErrorMessage(error)}`);
     } finally {
       setIsGeneratingEpub(false);
     }

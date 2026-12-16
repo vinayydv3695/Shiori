@@ -9,6 +9,7 @@ import { api, isAndroid } from '@/lib/tauri';
 import { BookSkeletonLoading } from '@/components/reader/BookSkeletonLoading';
 import { triggerHaptic } from '@/lib/haptics';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useToastStore } from '@/store/toastStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { anilistAuth } from '@/auth';
@@ -163,13 +164,14 @@ export function MangaReader(props: MangaReaderProps) {
                 if (cancelled) return;
                 logger.error('[MangaReader] Backend open_manga failed:', err);
                 
-                const errorStr = String(err).toLowerCase();
+                const message = getErrorMessage(err);
+                const errorStr = message.toLowerCase();
                 if (localBookPath?.toLowerCase().endsWith('.cbr') || localBookPath?.toLowerCase().endsWith('.rar')) {
                     setError('CBR/RAR formats are not natively supported by the manga reader. Please convert the book to CBZ format or EPUB.');
                 } else if (errorStr.includes('invalid') || errorStr.includes('unsupported')) {
                     setError('Failed to open manga: The archive may be corrupted or in an unsupported format.');
                 } else {
-                    setError(err instanceof Error ? err.message : String(err));
+                    setError(message);
                 }
                 
                 initCompleteRef.current = true;
@@ -216,7 +218,7 @@ export function MangaReader(props: MangaReaderProps) {
                 initCompleteRef.current = true;
             } catch (err) {
                 if (cancelled) return;
-                setError(err instanceof Error ? err.message : 'Failed to load online manga');
+                setError(err ? getErrorMessage(err) : 'Failed to load online manga');
             }
             
             if (!cancelled) {
@@ -334,7 +336,6 @@ export function MangaReader(props: MangaReaderProps) {
             flushQueuedRef.current = true;
             return;
         }
-        flushInFlightRef.current = true;
 
         if (saveProgressTimerRef.current) {
             window.clearTimeout(saveProgressTimerRef.current);
@@ -342,12 +343,14 @@ export function MangaReader(props: MangaReaderProps) {
         }
 
         if (!initCompleteRef.current) return;
-        
+
         const { currentPage, mangaTotalPages, onlineSource, sourceType, bookId } = progressStateRef.current;
-        
+
         if (currentPage === 0 && mangaTotalPages === 0) {
             return;
         }
+
+        flushInFlightRef.current = true;
 
         try {
             const progressPercent = mangaTotalPages > 0 

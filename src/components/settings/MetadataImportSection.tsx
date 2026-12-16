@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { open as openDialog } from '@tauri-apps/plugin-dialog'
 import { Button } from '@/components/ui/button'
 import { api, type LibraryMetadataImportPreview } from '@/lib/tauri'
+import { getErrorMessage } from '@/lib/errors'
 import { useLibraryStore } from '@/store/libraryStore'
 
 export function MetadataImportSection() {
@@ -18,8 +18,9 @@ export function MetadataImportSection() {
     if (locked.current) return
     locked.current = true
     try {
-      const path = await openDialog({ multiple: false, filters: [{ name: 'JSON', extensions: ['json'] }] })
-      if (typeof path !== 'string') return
+      const selected = await api.openFileDialog({ multiple: false, filters: [{ name: 'JSON', extensions: ['json'] }] })
+      const path = selected?.[0]
+      if (!path) return
       request.current++
       setFilePath(path)
       setPreview(undefined)
@@ -27,7 +28,7 @@ export function MetadataImportSection() {
     } catch (error) {
       request.current++
       setPreview(undefined)
-      setMessage(String(error))
+      setMessage(getErrorMessage(error))
     } finally {
       locked.current = false
     }
@@ -44,7 +45,7 @@ export function MetadataImportSection() {
       const result = await api.previewLibraryMetadataImport(filePath)
       if (request.current === id) setPreview(result)
     } catch (error) {
-      if (request.current === id) setMessage(String(error))
+      if (request.current === id) setMessage(getErrorMessage(error))
     } finally {
       if (request.current === id) setBusy(false)
       locked.current = false
@@ -69,7 +70,7 @@ export function MetadataImportSection() {
     } catch (error) {
       if (request.current === id) {
         setPreview(undefined)
-        setMessage(String(error))
+        setMessage(getErrorMessage(error))
       }
     } finally {
       if (request.current === id) setBusy(false)

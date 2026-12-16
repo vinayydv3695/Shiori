@@ -44,6 +44,11 @@ export function ReaderSettings({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const isMobile = useIsMobile();
   const dragControls = useDragControls();
+  const [showAdvanced, setShowAdvanced] = useState(!isMobile);
+
+  useEffect(() => {
+    setShowAdvanced(!isMobile);
+  }, [isMobile]);
 
   const {
     theme,
@@ -94,9 +99,11 @@ export function ReaderSettings({
     setTextAlign,
     continuousFlow,
     setContinuousFlow,
+    isPaginated,
     setIsPaginated,
     keepScreenOn,
     setKeepScreenOn,
+    applyReadingProfile,
   } = useReadingSettings();
 
   useEffect(() => {
@@ -230,6 +237,27 @@ export function ReaderSettings({
                     <div className="w-12 h-1.5 bg-[var(--text-tertiary)] opacity-40 hover:opacity-70 transition-opacity rounded-full pointer-events-none" />
                   </div>
                 )}
+
+                <div className="premium-settings-section">
+                  <label className="premium-settings-label">Reading Profiles</label>
+                  <div className="premium-settings-segment-group">
+                    {([
+                      { id: 'day-study' as const, label: 'Daylight' },
+                      { id: 'night-focus' as const, label: 'Night OLED' },
+                      { id: 'speed-scroll' as const, label: 'Speed Scroll' },
+                    ]).map((profile) => (
+                      <button
+                        key={profile.id}
+                        type="button"
+                        onClick={() => applyReadingProfile(profile.id)}
+                        className="premium-settings-segment-button"
+                      >
+                        {profile.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <div className="premium-settings-section">
             <label className="premium-settings-label">View Mode</label>
             <div className="premium-settings-width-grid">
@@ -348,6 +376,106 @@ export function ReaderSettings({
             </div>
           )}
 
+          {showTypography && (
+            <div className="premium-settings-section">
+              <label className="premium-settings-label">
+                Line Height
+                <span className="premium-settings-value">{lineHeight.toFixed(1)}</span>
+              </label>
+              <div className="premium-settings-slider-container">
+                <button
+                  onClick={() => setLineHeight(Math.max(1.2, lineHeight - 0.1))}
+                  className="premium-settings-slider-button"
+                  disabled={lineHeight <= 1.2}
+                >
+                  <ChevronDown className="premium-settings-slider-icon" />
+                </button>
+                <input
+                  type="range"
+                  min="1.2"
+                  max="2.0"
+                  step="0.1"
+                  value={lineHeight}
+                  onChange={(e) => setLineHeight(Number(e.target.value))}
+                  className="premium-settings-slider"
+                />
+                <button
+                  onClick={() => setLineHeight(Math.min(2.0, lineHeight + 0.1))}
+                  className="premium-settings-slider-button"
+                  disabled={lineHeight >= 2.0}
+                >
+                  <ChevronUp className="premium-settings-slider-icon" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showLayout && (
+            <div className="premium-settings-section">
+              <label className="premium-settings-label">Reading Mode</label>
+              <div className="premium-settings-segment-group">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPaginated(false);
+                    setContinuousFlow(false);
+                  }}
+                  className={`premium-settings-segment-button ${!isPaginated && !continuousFlow ? 'premium-settings-segment-button--active' : ''}`}
+                >
+                  Scroll
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPaginated(true)}
+                  className={`premium-settings-segment-button ${isPaginated ? 'premium-settings-segment-button--active' : ''}`}
+                >
+                  Paginated
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setContinuousFlow(true)}
+                  className={`premium-settings-segment-button ${continuousFlow && !isPaginated ? 'premium-settings-segment-button--active' : ''}`}
+                >
+                  Continuous
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isAndroid && (
+            <div className="premium-settings-section">
+              <label className="premium-settings-label">Reading</label>
+              <button
+                onClick={() => setKeepScreenOn(!keepScreenOn)}
+                className={`premium-settings-toggle ${keepScreenOn ? 'premium-settings-toggle--active' : ''}`}
+              >
+                <svg className="premium-settings-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+                </svg>
+                <span>Keep Screen On</span>
+              </button>
+            </div>
+          )}
+
+          <div className="premium-settings-section">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced((prev) => !prev)}
+              className="premium-settings-toggle w-full justify-between"
+              aria-expanded={showAdvanced}
+            >
+              <span>More Typography &amp; Effects</span>
+              {showAdvanced ? (
+                <ChevronUp className="premium-settings-icon" />
+              ) : (
+                <ChevronDown className="premium-settings-icon" />
+              )}
+            </button>
+          </div>
+
+          {showAdvanced && (
+            <>
           {showSpacingControls && (
             <div className="premium-settings-section">
               <label className="premium-settings-label">
@@ -398,40 +526,6 @@ export function ReaderSettings({
                     {opt.label}
                   </button>
                 ))}
-              </div>
-            </div>
-          )}
-
-          {showTypography && (
-            <div className="premium-settings-section">
-              <label className="premium-settings-label">
-                Line Height
-                <span className="premium-settings-value">{lineHeight.toFixed(1)}</span>
-              </label>
-              <div className="premium-settings-slider-container">
-                <button
-                  onClick={() => setLineHeight(Math.max(1.2, lineHeight - 0.1))}
-                  className="premium-settings-slider-button"
-                  disabled={lineHeight <= 1.2}
-                >
-                  <ChevronDown className="premium-settings-slider-icon" />
-                </button>
-                <input
-                  type="range"
-                  min="1.2"
-                  max="2.0"
-                  step="0.1"
-                  value={lineHeight}
-                  onChange={(e) => setLineHeight(Number(e.target.value))}
-                  className="premium-settings-slider"
-                />
-                <button
-                  onClick={() => setLineHeight(Math.min(2.0, lineHeight + 0.1))}
-                  className="premium-settings-slider-button"
-                  disabled={lineHeight >= 2.0}
-                >
-                  <ChevronUp className="premium-settings-slider-icon" />
-                </button>
               </div>
             </div>
           )}
@@ -544,21 +638,7 @@ export function ReaderSettings({
             </div>
           )}
 
-          {showLayout && (
-            <div className="premium-settings-section">
-              <label className="premium-settings-label">Layout Mode</label>
-              
-              <button
-                onClick={() => setContinuousFlow(!continuousFlow)}
-                className={`premium-settings-toggle ${continuousFlow ? 'premium-settings-toggle--active' : ''}`}
-              >
-                <svg className="premium-settings-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                  <path d="M12 5v14M19 12l-7 7-7-7" />
-                </svg>
-                <span>Continuous Flow</span>
-              </button>
-            </div>
-          )}
+          {/* Layout Mode (Continuous Flow) is now controlled via Reading Mode above */}
 
           {showPageTransition && (
             <div className="premium-settings-section">
@@ -728,22 +808,6 @@ export function ReaderSettings({
             </div>
           )}
 
-          {isAndroid && (
-            <div className="premium-settings-section">
-              <label className="premium-settings-label">Reading</label>
-              <button
-                onClick={() => setKeepScreenOn(!keepScreenOn)}
-                className={`premium-settings-toggle ${keepScreenOn ? 'premium-settings-toggle--active' : ''}`}
-              >
-                <svg className="premium-settings-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="4" />
-                  <path d="M12 2v2" /><path d="M12 20v2" /><path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" /><path d="M2 12h2" /><path d="M20 12h2" /><path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
-                </svg>
-                <span>Keep Screen On</span>
-              </button>
-            </div>
-          )}
-
           <div className="premium-settings-section">
             <label className="premium-settings-label">
               UI Scale
@@ -761,6 +825,8 @@ export function ReaderSettings({
               />
             </div>
           </div>
+            </>
+          )}
         </motion.div>
         </>
         )}

@@ -21,6 +21,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X, FileOutput, Loader2, CheckCircle2, XCircle, Clock, MinusCircle } from 'lucide-react';
 import type { Book } from '@/lib/tauri';
 import { api } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import { Button } from '@/components/ui/button';
 import { ConversionProgress } from '@/components/reader/ConversionProgress';
@@ -164,7 +165,7 @@ export function BatchConvertDialog({ open, onOpenChange, books }: BatchConvertDi
         done += 1;
         updateItems((prev) => markDone(prev, item.bookId, report));
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = getErrorMessage(err);
         logger.error(`[BatchConvert] Failed to convert book ${item.bookId} (${item.title}):`, err);
         failed.push({ title: item.title, error: message });
         updateItems((prev) => markFailed(prev, item.bookId, message));

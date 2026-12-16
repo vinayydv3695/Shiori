@@ -295,6 +295,37 @@ pub struct MangaFireSource {
     pages_cache: Mutex<HashMap<String, (Instant, Vec<Page>)>>,
 }
 
+#[cfg(any(target_os = "android", test))]
+fn build_android_fetch_js(url: &str) -> Result<String> {
+    let url_json = serde_json::to_string(url)
+        .map_err(|e| ShioriError::Other(format!("Invalid MangaFire URL: {e}")))?;
+    Ok(format!(
+        r#"(async () => {{
+            {bridge}
+            try {{
+                if (window.top !== window.self) return JSON.stringify({{ error: "Not top frame" }});
+                if (document.readyState === 'loading') {{
+                    await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, {{ once: true }}));
+                }}
+                await window.__shioriResolveClient();
+                let attempts = 0;
+                while (!window.myAxios && attempts < 25) {{
+                    await new Promise(r => setTimeout(r, 400));
+                    attempts++;
+                }}
+                if (!window.myAxios) throw new Error("MangaFire API bootstrap unavailable");
+
+                let res = await window.myAxios.get({url_json});
+                return JSON.stringify(res.data);
+            }} catch (e) {{
+                return JSON.stringify({{ error: e?.message || String(e) }});
+            }}
+        }})()"#,
+        bridge = MF_CLIENT_BRIDGE_JS,
+        url_json = url_json
+    ))
+}
+
 impl MangaFireSource {
     pub fn new() -> Self {
         Self {
@@ -561,30 +592,7 @@ impl MangaFireSource {
         {
             let guard = self.app_handle.read().await;
             if let Some(app) = guard.as_ref() {
-                let js = format!(
-                    r#"{}(async () => {{
-                        try {{
-                            if (window.top !== window.self) return;
-                            if (document.readyState === 'loading') {{
-                                await new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve));
-                            }}
-                            await window.__shioriResolveClient();
-                            let attempts = 0;
-                            while (!window.myAxios && attempts < 25) {{
-                                await new Promise(r => setTimeout(r, 400));
-                                attempts++;
-                            }}
-                            if (!window.myAxios) throw new Error("MangaFire API bootstrap unavailable");
-
-
-                            let res = await window.myAxios.get('{}');
-                            return JSON.stringify(res.data);
-                        }} catch (e) {{
-                            return JSON.stringify({{ error: e.message }});
-                        }}
-                    }})()"#,
-                    MF_CLIENT_BRIDGE_JS, url
-                );
+                let js = build_android_fetch_js(url)?;
                 let user_agent = {
                     let guard = self.cf_client.read().await;
                     if let Some(cf) = guard.as_ref() {
@@ -597,7 +605,7 @@ impl MangaFireSource {
                 let res = app
                     .android_saf()
                     .evaluate_javascript(format!("{}/filter", BASE_URL), js, user_agent)
-                    .map_err(|e| ShioriError::Other(e.to_string()))?;
+                    .map_err(|e| map_rpc_error(ShioriError::Other(e.to_string())))?;
 
                 // Check if the response is an error JSON from our catch block
                 if let Ok(v) = serde_json::from_str::<serde_json::Value>(&res) {
@@ -977,36 +985,71 @@ impl Source for MangaFireSource {
     /// against the API root; the 15s command timeout in `source_health`
     /// already wraps this call, so no extra timeout machinery here.
     async fn health_check(&self) -> Result<SourceHealth> {
-        if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
-            if rpc.is_warm() {
-                if let Ok(raw) = rpc.call(
-                    "const res = await window.myAxios.get('/api/v2/titles', {params: {keyword: 'health-check', page: 1, limit: 1, with_total: 1}}); return res.data;"
-                ).await {
-                    if parse_api_response::<MfSearchResponse>(&raw).is_ok() {
-                        return Ok(SourceHealth::Available);
+        #[cfg(target_os = "android")]
+        {
+            let has_session = match self.cf_client.read().await.as_ref() {
+                Some(cf) => cf.has_session().await,
+                None => false,
+            };
+            if !has_session {
+                return Ok(SourceHealth::Unknown);
+            }
+            let probe = "/api/v2/titles?keyword=health-check&page=1&limit=1&with_total=1";
+            return match self.fetch_rpc(probe).await {
+                Ok(body) => match parse_api_response::<MfSearchResponse>(&body) {
+                    Ok(_) => Ok(SourceHealth::Available),
+                    Err(_) => Ok(SourceHealth::Unknown),
+                },
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg == SourceError::CloudflareChallenge.user_message()
+                        || msg.contains("Cloudflare")
+                        || msg.contains("blocking")
+                    {
+                        Ok(SourceHealth::Blocked)
+                    } else if msg.contains("429") || msg.contains("rate limit") {
+                        Ok(SourceHealth::RateLimited)
+                    } else {
+                        Ok(SourceHealth::Unknown)
+                    }
+                }
+            };
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
+                if rpc.is_warm() {
+                    if let Ok(raw) = rpc
+                        .call("const res = await window.myAxios.get('/api/v2/titles', {params: {keyword: 'health-check', page: 1, limit: 1, with_total: 1}}); return res.data;")
+                        .await
+                    {
+                        if parse_api_response::<MfSearchResponse>(&raw).is_ok() {
+                            return Ok(SourceHealth::Available);
+                        }
                     }
                 }
             }
-        }
-        let cf = match self.cf_client.read().await.as_ref() {
-            Some(c) => c.clone(),
-            None => return Ok(SourceHealth::Unknown),
-        };
-        let url = format!("{}/api/v2/titles?keyword=health-check&page=1&limit=1&with_total=1", cf.base_url());
-        match cf.get_xhr(&url, "application/json").await {
-            Ok(body) => match parse_api_response::<MfSearchResponse>(&body) {
-                Ok(_) => Ok(SourceHealth::Available),
-                Err(_) => Ok(SourceHealth::Unknown),
-            },
-            Err(e) => {
-                let msg = e.to_string();
-                if msg.contains("Cloudflare") || msg.contains("blocking") {
-                    Ok(SourceHealth::Blocked)
-                } else if msg.contains("403") || msg.contains("401") {
-                    // Unsigned direct API rejects with 403 missing_token until BrowserRpc signs.
-                    Ok(SourceHealth::Unknown)
-                } else {
-                    Ok(SourceHealth::Unavailable)
+            let cf = match self.cf_client.read().await.as_ref() {
+                Some(c) => c.clone(),
+                None => return Ok(SourceHealth::Unknown),
+            };
+            let url = format!("{}/api/v2/titles?keyword=health-check&page=1&limit=1&with_total=1", cf.base_url());
+            match cf.get_xhr(&url, "application/json").await {
+                Ok(body) => match parse_api_response::<MfSearchResponse>(&body) {
+                    Ok(_) => Ok(SourceHealth::Available),
+                    Err(_) => Ok(SourceHealth::Unknown),
+                },
+                Err(e) => {
+                    let msg = e.to_string();
+                    if msg.contains("Cloudflare") || msg.contains("blocking") {
+                        Ok(SourceHealth::Blocked)
+                    } else if msg.contains("403") || msg.contains("401") {
+                        // Unsigned direct API rejects with 403 missing_token until BrowserRpc signs.
+                        Ok(SourceHealth::Unknown)
+                    } else {
+                        Ok(SourceHealth::Unavailable)
+                    }
                 }
             }
         }
@@ -1625,5 +1668,33 @@ mod tests {
         assert!(!guard.contains_key("k0"), "oldest seeded entry evicted");
         assert!(guard.contains_key("k49"), "newest seeded entry retained");
         assert!(guard.contains_key("fresh"), "newly inserted entry retained");
+    }
+
+    #[test]
+    fn android_fetch_js_puts_bridge_inside_iife_and_escapes_url() {
+        let evil_url = "/api/v2/titles?keyword=it's%20\"quoted\"\\x&page=1";
+        let js = build_android_fetch_js(evil_url).unwrap();
+        let trimmed = js.trim();
+        assert!(
+            trimmed.starts_with("(async () => {"),
+            "Android evaluate_javascript wraps JS in `let res = await ($js);`, so script must start with an IIFE expression: got {}",
+            &trimmed[..trimmed.len().min(80)]
+        );
+        assert!(
+            trimmed.ends_with("})()"),
+            "Android script must end with IIFE invocation"
+        );
+        let bridge_idx = trimmed.find("window.__shioriResolveClient").unwrap();
+        let try_idx = trimmed.find("try {").unwrap();
+        assert!(
+            bridge_idx < try_idx && bridge_idx > "(async () => {".len(),
+            "MF_CLIENT_BRIDGE_JS must live inside the IIFE before try"
+        );
+        let expected_arg = serde_json::to_string(evil_url).unwrap();
+        assert!(
+            trimmed.contains(&format!("window.myAxios.get({})", expected_arg)),
+            "URL must be JSON-escaped rather than raw-quoted"
+        );
+        assert!(!trimmed.contains("window.myAxios.get('"));
     }
 }

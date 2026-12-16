@@ -4,9 +4,12 @@ use serde::Deserialize;
 use tauri::State;
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
 pub struct DiscordPresence {
+    #[serde(default)]
     pub state: String,
+    #[serde(default)]
     pub details: String,
     pub large_image_key: Option<String>,
     pub large_image_text: Option<String>,
@@ -99,5 +102,25 @@ pub async fn discord_resolve_image(url: String) -> Result<String> {
             // Fallback to original if it fails
             Ok(url)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discord_presence_deserializes_camel_case_fields() {
+        let json = r#"{
+            "state": "Chapter 3",
+            "details": "Reading Dune",
+            "largeImageKey": "book_cover",
+            "largeImageText": "Dune"
+        }"#;
+        let presence: DiscordPresence = serde_json::from_str(json).unwrap();
+        assert_eq!(presence.state, "Chapter 3");
+        assert_eq!(presence.details, "Reading Dune");
+        assert_eq!(presence.large_image_key.as_deref(), Some("book_cover"));
+        assert_eq!(presence.large_image_text.as_deref(), Some("Dune"));
     }
 }

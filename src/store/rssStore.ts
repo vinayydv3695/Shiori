@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface RssFeed {
   id: number;
@@ -57,20 +58,21 @@ interface RssState {
   triggerSync: () => Promise<void>;
 }
 
-export function formatErrorMessage(err: any): string {
+export function formatErrorMessage(err: unknown): string {
   if (!err) return 'An unexpected error occurred';
   if (typeof err === 'string') return err;
   if (typeof err === 'object') {
-    if (err.userMessage && typeof err.userMessage === 'string') return err.userMessage;
-    if (err.message && typeof err.message === 'string') return err.message;
-    if (err.technicalDetails && typeof err.technicalDetails === 'string') return err.technicalDetails;
+    const obj = err as { userMessage?: unknown; message?: unknown; technicalDetails?: unknown };
+    if (typeof obj.userMessage === 'string' && obj.userMessage.trim()) return obj.userMessage;
+    if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+    if (typeof obj.technicalDetails === 'string' && obj.technicalDetails.trim()) return obj.technicalDetails;
     try {
       return JSON.stringify(err);
     } catch {
-      return 'An unexpected error occurred';
+      return getErrorMessage(err);
     }
   }
-  return String(err);
+  return getErrorMessage(err);
 }
 
 export const useRssStore = create<RssState>((set, get) => ({
@@ -247,7 +249,7 @@ export const useRssStore = create<RssState>((set, get) => ({
       }));
     } catch (error) {
       logger.error('Failed to mark article as read:', error);
-      set({ error: String(error) });
+      set({ error: formatErrorMessage(error) });
     }
   },
 
@@ -263,7 +265,7 @@ export const useRssStore = create<RssState>((set, get) => ({
       }));
     } catch (error) {
       logger.error('Failed to mark all articles as read:', error);
-      set({ error: String(error) });
+      set({ error: formatErrorMessage(error) });
     }
   },
 
@@ -281,7 +283,7 @@ export const useRssStore = create<RssState>((set, get) => ({
       return path;
     } catch (error) {
       logger.error('Failed to generate daily EPUB:', error);
-      set({ error: String(error), isLoading: false });
+      set({ error: formatErrorMessage(error), isLoading: false });
       throw error;
     }
   },
@@ -295,9 +297,10 @@ export const useRssStore = create<RssState>((set, get) => ({
 
   triggerSync: async () => {
     try {
-      await invoke('trigger_sync');
+      await invoke('trigger_feed_update');
     } catch (error) {
       logger.error('Failed to trigger sync:', error);
+      set({ error: formatErrorMessage(error) });
     }
   },
 }));

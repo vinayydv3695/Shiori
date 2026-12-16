@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react';
 import { api, AnnotationSearchResult, AnnotationCategory } from '@/lib/tauri';
 import { useToastStore } from '@/store/toastStore';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 
 export type AnnotationSortOrder = 'newest' | 'oldest' | 'book_order';
 
@@ -57,7 +58,7 @@ export function useAnnotationsData() {
     } catch (error) {
       useToastStore.getState().addToast({
         title: 'Failed to fetch annotations',
-        description: String(error),
+        description: getErrorMessage(error),
         variant: 'error',
       });
     } finally {

@@ -160,6 +160,9 @@ export function useGlobalSearch() {
         } catch (e) {
           if ((e as Error)?.name === 'AbortError') return;
           console.error("Gutenberg search error:", e);
+          if (!isStale() && source === 'gutenberg') {
+            setError(getErrorMessage(e));
+          }
         }
       };
 
@@ -307,8 +310,8 @@ export function useGlobalSearch() {
         fetchers.push(fetchAnnasArchive());
       }
       for (const sourceId of ['royalroad', 'scribblehub'] as const) {
-        if ((source === 'all' && isEnabled(sourceId)) || source === sourceId) {
-          if (isEnabled(sourceId)) fetchers.push(fetchSerialSource(sourceId));
+        if ((source === 'all' || source === sourceId) && isEnabled(sourceId)) {
+          fetchers.push(fetchSerialSource(sourceId));
         }
       }
       await Promise.allSettled(fetchers);

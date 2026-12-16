@@ -194,7 +194,7 @@ const createDefaultState = (): OnboardingWizardState => ({
   enableNotifications: true,
   preferredContentType: 'both',
   defaultMangaSource: isAndroid ? 'mangafire' : 'mangadex',
-  defaultBookSource: 'libgen',
+  defaultBookSource: 'gutenberg',
   isHydrated: false,
   isInitializing: false,
   onboardingPath: null,
@@ -285,12 +285,18 @@ const pushOnboardingGeneralSettings = async (state: OnboardingWizardState): Prom
   await persistGeneralSettings(
     {
       translationTargetLanguage: sanitizeTranslationLanguage(state.translationLanguage),
+      autoTranslate: state.autoTranslate,
       cacheSizeLimitMB: sanitizeCacheSizeMB(state.cacheSizeMB),
+      librarySizeLimit: sanitizeLibrarySizeLimit(state.librarySizeLimit),
       sendAnalytics: state.sendAnalytics,
       sendCrashReports: state.sendCrashReports,
       debugLogging: state.debugLogging,
       uiScale: sanitizeUiScalePercent(state.uiScale) / 100,
+      enableCloudSync: state.enableCloudSync,
+      enableNotifications: state.enableNotifications,
       preferredContentType: state.preferredContentType,
+      defaultMangaSource: state.defaultMangaSource,
+      defaultBookSource: state.defaultBookSource,
       legacyLibraryMigrationStatus: 'migrated',
     },
     'app settings',
@@ -346,8 +352,17 @@ export const useOnboardingStore = create<OnboardingStore>()(
                   paragraphSpacing: preferences.book.paragraphSpacing,
                   customCSS: preferences.book.customCSS,
                 },
-                enableCloudSync: false,
-                enableNotifications: true,
+                translationLanguage: preferences.translationTargetLanguage ?? state.translationLanguage,
+                autoTranslate: preferences.autoTranslate ?? state.autoTranslate,
+                cacheSizeMB: preferences.cacheSizeLimitMB ?? state.cacheSizeMB,
+                librarySizeLimit: preferences.librarySizeLimit ?? state.librarySizeLimit,
+                sendAnalytics: preferences.sendAnalytics ?? state.sendAnalytics,
+                sendCrashReports: preferences.sendCrashReports ?? state.sendCrashReports,
+                debugLogging: preferences.debugLogging ?? state.debugLogging,
+                uiScale: preferences.uiScale ? Math.round(preferences.uiScale * 100) : state.uiScale,
+                enableCloudSync: preferences.enableCloudSync ?? false,
+                enableNotifications: preferences.enableNotifications ?? true,
+                preferredContentType: preferences.preferredContentType ?? state.preferredContentType,
                 defaultMangaSource: preferences.defaultMangaSource ?? (isAndroid ? 'mangafire' : 'mangadex'),
                 defaultBookSource: preferences.defaultBookSource ?? 'gutenberg',
                 onboardingComplete: true,
@@ -541,11 +556,8 @@ export const useOnboardingStore = create<OnboardingStore>()(
         // Always complete onboarding in local state to unblock the user
         set({ onboardingComplete: true, currentStep: TOTAL_STEPS });
         
-        // Also force-update the preferences store so initialize() doesn't revert it
-        const prefsState = usePreferencesStore.getState();
-        if (prefsState) {
-          prefsState._cachedOnboardingCompleted = true;
-        }
+        // Also update the preferences store via Zustand setState so initialize() doesn't revert it
+        usePreferencesStore.setState({ _cachedOnboardingCompleted: true });
       },
 
       resetOnboarding: () => {
@@ -571,7 +583,10 @@ export const useOnboardingStore = create<OnboardingStore>()(
         uiScale: state.uiScale,
         enableCloudSync: state.enableCloudSync,
         enableNotifications: state.enableNotifications,
-
+        preferredContentType: state.preferredContentType,
+        defaultMangaSource: state.defaultMangaSource,
+        defaultBookSource: state.defaultBookSource,
+        onboardingPath: state.onboardingPath,
       }),
       onRehydrateStorage: () => (state, error) => {
         if (error) {

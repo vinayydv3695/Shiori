@@ -11,6 +11,7 @@ import { Search, Loader2, Plus, Check, BookOpen } from 'lucide-react';
 import { api, type Book, type Shelf } from '@/lib/tauri';
 import { useToast } from '@/store/toastStore';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 
 interface AddBooksToShelfDialogProps {
@@ -54,7 +55,7 @@ export function AddBooksToShelfDialog({
         setSelectedBookIds(new Set(inShelfSet));
       } catch (err) {
         logger.error('Failed to load books for shelf assignment:', err);
-        toast.error('Failed to load books', String(err));
+        toast.error('Failed to load books', getErrorMessage(err));
       } finally {
         setLoading(false);
       }
@@ -129,7 +130,7 @@ export function AddBooksToShelfDialog({
       onOpenChange(false);
     } catch (err) {
       logger.error('Failed to update shelf books:', err);
-      toast.error('Failed to update shelf', String(err));
+      toast.error('Failed to update shelf', getErrorMessage(err));
     } finally {
       setSaving(false);
     }

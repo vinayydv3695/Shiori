@@ -334,6 +334,13 @@ impl RssService {
             .await
             .context("Failed to query Feedly RSS search API")?;
 
+        if !response.status().is_success() {
+            anyhow::bail!(
+                "Feedly RSS search API returned HTTP {}",
+                response.status()
+            );
+        }
+
         let json_val: serde_json::Value = response
             .json()
             .await
@@ -935,7 +942,7 @@ impl RssService {
             is_wishlist: false,
             in_trash: false,
             deleted_at: None,
-            reading_status: "Unread".to_string(),
+            reading_status: "planning".to_string(),
             domain: Some("books".to_string()),
             authors: vec![],
             tags: vec![],
@@ -1224,10 +1231,13 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(linked, 1);
-            let books: i64 = conn
-                .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))
+            let (books, reading_status): (i64, String) = conn
+                .query_row("SELECT COUNT(*), MIN(reading_status) FROM books", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
                 .unwrap();
             assert_eq!(books, 1);
+            assert_eq!(reading_status, "planning");
         }
         assert!(service.generate_daily_epub(options).await.is_err());
         assert_eq!(service.get_unread_articles(None, None).unwrap().len(), 1);

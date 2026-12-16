@@ -288,9 +288,11 @@ export interface SearchResult {
 export interface PluginSearchResult {
   id: string
   title: string
-  cover_url: string | null
+  coverUrl?: string | null
+  cover_url?: string | null
   description: string | null
-  source_id: string
+  sourceId?: string
+  source_id?: string
   extra: Record<string, string>
 }
 
@@ -792,17 +794,6 @@ export interface AnnaArchiveConfig {
   membershipKey?: string | null
   authCookie?: string | null
   apiKey: string | null
-}
-
-export interface RutrackerConfig {
-  baseUrl: string | null
-  cookie: string | null
-}
-
-export interface TorrentNetworkConfig {
-  proxyUrl: string | null
-  timeoutSeconds: number
-  maxRetries: number
 }
 
 export interface VerifyTorboxKeyResult {
@@ -1377,7 +1368,47 @@ export const api = {
   },
 
   async writeTextToFile(filePath: string, contents: string): Promise<void> {
+    if (isAndroid && filePath.startsWith('content://')) {
+      const { appCacheDir, join } = await import('@tauri-apps/api/path')
+      const cacheDir = await appCacheDir()
+      const tmpName = `shiori_text_export_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.tmp`
+      const tmpPath = await join(cacheDir, tmpName)
+      try {
+        await invoke("write_text_to_file", { filePath: tmpPath, contents })
+        await this.writeDocument(filePath, tmpPath)
+      } finally {
+        try {
+          const { remove } = await import('@tauri-apps/plugin-fs')
+          await remove(tmpPath)
+        } catch {
+          // Best-effort cleanup of temp cache file
+        }
+      }
+      return
+    }
     return invoke("write_text_to_file", { filePath, contents })
+  },
+
+  async writeBinaryToFile(filePath: string, data: Uint8Array): Promise<void> {
+    const { writeFile, remove } = await import('@tauri-apps/plugin-fs')
+    if (isAndroid && filePath.startsWith('content://')) {
+      const { appCacheDir, join } = await import('@tauri-apps/api/path')
+      const cacheDir = await appCacheDir()
+      const tmpName = `shiori_bin_export_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.tmp`
+      const tmpPath = await join(cacheDir, tmpName)
+      try {
+        await writeFile(tmpPath, data)
+        await this.writeDocument(filePath, tmpPath)
+      } finally {
+        try {
+          await remove(tmpPath)
+        } catch {
+          // Best-effort cleanup of temp cache file
+        }
+      }
+      return
+    }
+    await writeFile(filePath, data)
   },
 
   // Reader - Settings
@@ -1395,13 +1426,13 @@ export const api = {
     marginSize: number
   ): Promise<ReaderSettings> {
     return invoke("save_reader_settings", {
-      user_id: userId,
-      font_family: fontFamily,
-      font_size: fontSize,
-      line_height: lineHeight,
+      userId,
+      fontFamily,
+      fontSize,
+      lineHeight,
       theme,
-      page_mode: pageMode,
-      margin_size: marginSize,
+      pageMode,
+      marginSize,
     })
   },
 
@@ -1663,11 +1694,35 @@ export const api = {
   },
 
   async exportLibrary(options: ExportOptions): Promise<string> {
+    if (isAndroid && options.file_path.startsWith('content://')) {
+      const { appCacheDir, join } = await import('@tauri-apps/api/path')
+      const cacheDir = await appCacheDir()
+      const fmt = options.format.toLowerCase()
+      const ext = fmt === 'markdown' || fmt === 'md' ? 'md' : fmt === 'json' ? 'json' : 'csv'
+      const tmpName = `shiori_library_export_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`
+      const tmpPath = await join(cacheDir, tmpName)
+      try {
+        await invoke<string>("export_library", { options: { ...options, file_path: tmpPath } })
+        await this.writeDocument(options.file_path, tmpPath)
+        return options.file_path
+      } finally {
+        try {
+          const { remove } = await import('@tauri-apps/plugin-fs')
+          await remove(tmpPath)
+        } catch {
+          // Best-effort cleanup of temp cache file
+        }
+      }
+    }
     return invoke("export_library", { options })
   },
 
   // File dialogs
-  async openFileDialog(): Promise<string[] | null> {
+  async openFileDialog(options?: {
+    multiple?: boolean
+    title?: string
+    filters?: Array<{ name: string; extensions: string[] }>
+  }): Promise<string[] | null> {
     if (!isTauri) {
       logger.warn("File dialogs only work in Tauri environment. Please run: npm run tauri dev")
       return Promise.resolve(null)
@@ -1688,6 +1743,9 @@ export const api = {
             return copied.path
           })
         )
+        if (options?.multiple === false && localPaths.length > 0) {
+          return [localPaths[0]]
+        }
         return localPaths
       } catch (error) {
         logger.error('[API] SAF file selection error:', error)
@@ -1703,16 +1761,18 @@ export const api = {
     try {
       logger.debug('[API] Opening file dialog')
       const result = await open({
-        multiple: true,
-        filters: [
+        multiple: options?.multiple ?? true,
+        ...(options?.title ? { title: options.title } : {}),
+        filters: options?.filters ?? [
           {
             name: "Books",
             extensions: ["epub", "pdf", "mobi", "azw", "azw3", "txt", "cbz", "cbr", "fb2", "docx", "html", "htm", "md"],
           },
         ],
-      }) as string[] | null
+      }) as string[] | string | null
       logger.debug('[API] File dialog result:', result)
-      return result
+      if (result === null) return null
+      return Array.isArray(result) ? result : [result]
     } catch (error) {
       logger.error('[API] File dialog error:', error)
       throw error
@@ -1764,7 +1824,10 @@ export const api = {
     return invoke<SAFCopyDocumentResponse>("plugin:android-saf|copy_document", { uri, name });
   },
 
-  async saveFileDialog(defaultPath?: string): Promise<string | null> {
+  async saveFileDialog(
+    defaultPath?: string,
+    filters?: Array<{ name: string; extensions: string[] }>
+  ): Promise<string | null> {
     if (!isTauri) {
       logger.warn("File dialogs only work in Tauri environment. Please run: npm run tauri dev")
       return Promise.resolve(null)
@@ -1773,11 +1836,22 @@ export const api = {
     if (isAndroid) {
       try {
         const ext = defaultPath ? defaultPath.split('.').pop()?.toLowerCase() : null
-        let mimeType = '*/*'
-        if (ext === 'json') mimeType = 'application/json'
-        else if (ext === 'zip') mimeType = 'application/zip'
-        
-        const fileName = defaultPath ? defaultPath.split('/').pop() || defaultPath.split('\\').pop() : 'export'
+        const mimeMap: Record<string, string> = {
+          json: 'application/json',
+          zip: 'application/zip',
+          shiori: 'application/zip',
+          csv: 'text/csv',
+          md: 'text/markdown',
+          markdown: 'text/markdown',
+          tsv: 'text/tab-separated-values',
+          txt: 'text/plain',
+          epub: 'application/epub+zip',
+          mp3: 'audio/mpeg',
+        }
+        const mimeType = (ext && mimeMap[ext]) || '*/*'
+
+        const rawName = defaultPath ? defaultPath.split('/').pop() || defaultPath.split('\\').pop() : undefined
+        const fileName = rawName || 'export'
         const result = await invoke<{uri: string}>("plugin:android-saf|create_document", { mimeType, fileName })
         return result.uri
       } catch (error) {
@@ -1792,6 +1866,7 @@ export const api = {
 
     return save({
       defaultPath,
+      ...(filters ? { filters } : {}),
     }) as Promise<string | null>
   },
 
@@ -2165,7 +2240,7 @@ export const api = {
     return invoke("torbox_add_magnet", { magnet })
   },
 
-  async torboxGetStatus(torrentId: number): Promise<{ name: string; progress: number; download_state: string; files: { id: number; name: string }[] | null }> {
+  async torboxGetStatus(torrentId: number): Promise<{ id: number; name: string; size: number; progress: number; downloadSpeed: number; status: string; files: { id: number; name: string; size: number }[] | null }> {
     return invoke("torbox_get_status", { torrentId })
   },
 
@@ -2295,22 +2370,6 @@ export const api = {
 
   async annaArchiveSetConfig(config: AnnaArchiveConfig): Promise<void> {
     return invoke("anna_archive_set_config", { config })
-  },
-
-  async rutrackerGetConfig(): Promise<RutrackerConfig> {
-    return invoke("rutracker_get_config")
-  },
-
-  async rutrackerSetConfig(config: RutrackerConfig): Promise<void> {
-    return invoke("rutracker_set_config", { config })
-  },
-
-  async torrentNetworkGetConfig(): Promise<TorrentNetworkConfig> {
-    return invoke("torrent_network_get_config")
-  },
-
-  async torrentNetworkSetConfig(config: TorrentNetworkConfig): Promise<void> {
-    return invoke("torrent_network_set_config", { config })
   },
 
   async debridResolveAndImport(provider: 'auto' | 'torbox', candidateLinks: string[], filenameHint?: string): Promise<DebridResolveResult> {

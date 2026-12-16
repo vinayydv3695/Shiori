@@ -1,4 +1,4 @@
-app-id: com.github.vinayydv3695.shiori
+app-id: io.github.vinayydv3695.shiori
 runtime: org.gnome.Platform
 runtime-version: '47'
 sdk: org.gnome.Sdk
@@ -17,7 +17,7 @@ build-options:
 
 finish-args:
   # Tauri single-instance IPC uses this identifier-derived session bus name.
-  - --own-name=org.io.github.vinayydv3695.shiori.SingleInstance
+  - --own-name=io.github.vinayydv3695.shiori.SingleInstance
   # Network access (needed for reading some book metadata if fetched online)
   - --share=network
   # X11 + Wayland windowing
@@ -69,11 +69,11 @@ modules:
       # Install the built binary
       - install -Dm755 src-tauri/target/release/shiori /app/bin/shiori
       # Install the application icons
-      - install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/com.github.vinayydv3695.shiori.png
-      - install -Dm644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/com.github.vinayydv3695.shiori.png
+      - install -Dm644 src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/${FLATPAK_ID}.png
+      - install -Dm644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
       # Install the desktop file and metainfo
-      - install -Dm644 flatpak/com.github.vinayydv3695.shiori.desktop /app/share/applications/com.github.vinayydv3695.shiori.desktop
-      - install -Dm644 flatpak/com.github.vinayydv3695.shiori.metainfo.xml /app/share/metainfo/com.github.vinayydv3695.shiori.metainfo.xml
+      - install -Dm644 flatpak/io.github.vinayydv3695.shiori.desktop /app/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 flatpak/io.github.vinayydv3695.shiori.metainfo.xml /app/share/metainfo/${FLATPAK_ID}.metainfo.xml
     sources:
       - type: dir
         path: ..

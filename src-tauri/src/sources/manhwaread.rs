@@ -313,10 +313,14 @@ impl ManhwaReadSource {
 
             use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
+            let parsed_url: tauri::Url = url
+                .parse()
+                .map_err(|e| ShioriError::Other(format!("Invalid ManhwaRead URL {url}: {e}")))?;
+
             let _window = WebviewWindowBuilder::new(
                 app,
                 &window_label,
-                WebviewUrl::External(url.parse().unwrap()),
+                WebviewUrl::External(parsed_url),
             )
             .visible(false)
             .initialization_script(&js)
@@ -410,16 +414,21 @@ impl ManhwaReadSource {
 
             let result = app
                 .android_saf()
-                .evaluate_javascript(url.to_string(), js, Some(USER_AGENTS[0].to_string()))
+                .evaluate_javascript(url.to_string(), js, None)
                 .map_err(|e| {
-                    ShioriError::Other(format!("Android evaluateJavascript failed: {}", e))
+                    browser_rpc::map_cf_rpc_error(ShioriError::Other(format!(
+                        "Android evaluateJavascript failed: {}",
+                        e
+                    )))
                 })?;
 
-            if result.starts_with("{\"error\":") {
-                return Err(ShioriError::Other(format!(
-                    "ManhwaRead JS Error: {}",
-                    result
-                )));
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&result) {
+                if let Some(err_msg) = v.get("error").and_then(|e| e.as_str()) {
+                    return Err(browser_rpc::map_cf_rpc_error(ShioriError::Other(format!(
+                        "ManhwaRead JS Error: {}",
+                        err_msg
+                    ))));
+                }
             }
             Ok(result)
         }
@@ -479,6 +488,39 @@ impl Source for ManhwaReadSource {
     }
 
     async fn health_check(&self) -> Result<SourceHealth> {
+        #[cfg(target_os = "android")]
+        {
+            use tauri::Manager;
+            let has_cf_session = {
+                let guard = self.app_handle.read().await;
+                guard.as_ref().is_some_and(|app| {
+                    app.try_state::<crate::cloudflare::commands::CloudflareState>()
+                        .is_some_and(|cf| {
+                            cf.store.get("www.manhwaread.com").is_some()
+                                || cf.store.get("manhwaread.com").is_some()
+                        })
+                })
+            };
+            if has_cf_session {
+                let probe_url = format!("{}/home/?m_orderby=trending", BASE_URL);
+                return match self.fetch_with_referer(&probe_url, Some(BASE_URL)).await {
+                    Ok((_, html)) => {
+                        if crate::sources::challenge::detect_challenge(
+                            reqwest::StatusCode::OK,
+                            &html,
+                        )
+                        .is_some()
+                        {
+                            Ok(SourceHealth::Blocked)
+                        } else {
+                            Ok(SourceHealth::Available)
+                        }
+                    }
+                    Err(e) => Ok(crate::sources::health_from_error(&e)),
+                };
+            }
+        }
+
         if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
             if rpc.is_warm() {
                 if let Ok(raw) = rpc

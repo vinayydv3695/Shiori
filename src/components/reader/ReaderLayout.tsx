@@ -3,6 +3,7 @@ import { useReaderStore } from '@/store/readerStore';
 import { api } from '@/lib/tauri';
 import { invoke } from '@tauri-apps/api/core';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { PremiumEpubReader } from './PremiumEpubReader';
 import { PdfReader } from './PdfReader';
 import { GenericHtmlReader } from './GenericHtmlReader';
@@ -88,7 +89,7 @@ export function ReaderLayout({ bookId, onClose }: ReaderLayoutProps) {
 
         const ext = filePath.split('.').pop()?.toLowerCase() || '';
         let effectiveFormat = ext;
-        if (!['epub', 'pdf', 'cbz', 'cbr', 'zip', 'rar', 'mobi', 'azw3', 'fb2', 'txt', 'docx', 'mp3', 'm4a', 'm4b', 'ogg', 'flac', 'wav', 'audio'].includes(effectiveFormat)) {
+        if (!['epub', 'pdf', 'cbz', 'cbr', 'zip', 'rar', 'mobi', 'azw', 'azw3', 'fb2', 'txt', 'docx', 'html', 'htm', 'xhtml', 'md', 'markdown', 'mp3', 'm4a', 'm4b', 'ogg', 'flac', 'wav', 'audio', 'audiobook'].includes(effectiveFormat)) {
           try {
             effectiveFormat = (await api.detectBookFormat(filePath)).toLowerCase();
           } catch {
@@ -185,7 +186,7 @@ export function ReaderLayout({ bookId, onClose }: ReaderLayoutProps) {
       logger.error('[ReaderLayout] Convert to EPUB failed:', err);
       useToastStore.getState().addToast({
         title: 'Conversion failed',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     } finally {

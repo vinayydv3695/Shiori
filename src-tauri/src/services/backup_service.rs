@@ -188,6 +188,7 @@ fn category_tables(cat: BackupCategory) -> &'static [&'static str] {
 /// (v12 only added TTS columns to user_preferences); it is skipped by the
 /// table-exists check, same as in the baseline.
 pub const FULL_TABLES: &[&str] = &[
+    "manga_series",
     "books",
     "authors",
     "books_authors",
@@ -195,8 +196,8 @@ pub const FULL_TABLES: &[&str] = &[
     "books_tags",
     "book_formats",
     "reading_progress",
-    "annotations",
     "annotation_categories",
+    "annotations",
     "reading_sessions",
     "reading_goals",
     "rss_feeds",
@@ -207,6 +208,8 @@ pub const FULL_TABLES: &[&str] = &[
     "conversion_profiles",
     "cover_cache",
     "user_preferences",
+    "reader_settings",
+    "settings",
     "book_preference_overrides",
     "manga_preference_overrides",
     "library_settings",
@@ -218,6 +221,14 @@ pub const FULL_TABLES: &[&str] = &[
     "tts_preferences",
     "shelves",
     "shelf_books",
+    "recycle_bin",
+    "deleted_books",
+    "ai_keys",
+    "offline_dictionaries",
+    "dictionary_entries",
+    "book_maps",
+    "book_map_pins",
+    "vocabulary_deck",
 ];
 
 // ─── Partial-write guard ──────────────────────────────────────────────────────
@@ -1592,6 +1603,7 @@ fn restore_full_snapshot(
     let db_result: Result<()> = (|| {
         conn.execute_batch(&attach_sql)?;
         let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
 
         for table in FULL_TABLES {
             if !selected_tables.contains(table) {
@@ -3657,4 +3669,118 @@ pub fn validate_restore_selection(backup_path: &Path, selection: &RestoreSelecti
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_backup_and_restore_includes_all_extended_tables() {
+        let src_dir = TempDir::new().unwrap();
+        let dst_dir = TempDir::new().unwrap();
+        let src_db = Database::new(src_dir.path().join("src.db")).unwrap();
+        let dst_db = Database::new(dst_dir.path().join("dst.db")).unwrap();
+        let src_app = src_dir.path().join("app");
+        let dst_app = dst_dir.path().join("app");
+        fs::create_dir_all(&src_app).unwrap();
+        fs::create_dir_all(&dst_app).unwrap();
+        let backup_zip = src_dir.path().join("full.zip");
+
+        {
+            let conn = src_db.get_connection().unwrap();
+            conn.execute(
+                "INSERT INTO manga_series (id, title, sort_title, status) VALUES (1, 'Chainsaw Man', 'Chainsaw Man', 'ongoing')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO books (id, uuid, title, file_path, file_format, manga_series_id) VALUES (1, 'b-uuid-1', 'Vol 1', '/tmp/v1.cbz', 'cbz', 1)",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO reader_settings (user_id, font_family, font_size, theme) VALUES ('custom-user', 'Serif', 22, 'dark')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO settings (key, value, type) VALUES ('sync_pairing_token', 'tok-xyz', 'string')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO recycle_bin (id, book_id, original_path) VALUES (1, 1, '/tmp/orig.cbz')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO deleted_books (id, file_hash, file_path, reason) VALUES (1, 'deadhash', '/tmp/dead.epub', 'user_delete')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO ai_keys (provider, key) VALUES ('openai', 'sk-test-123')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO offline_dictionaries (id, name, lang_src, lang_target, format, entry_count) VALUES (1, 'JMdict', 'ja', 'en', 'json', 1)",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO dictionary_entries (id, dictionary_id, word, clean_word, definitions_json) VALUES (1, 1, '本', '本', '[\"book\"]')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO book_maps (id, book_id, title, image_url) VALUES (1, 1, 'World Map', 'map.png')",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO book_map_pins (id, map_id, book_id, label, x_percent, y_percent) VALUES (1, 1, 1, 'Capital', 50.0, 40.0)",
+                [],
+            ).unwrap();
+            conn.execute(
+                "INSERT INTO vocabulary_deck (id, book_id, word, clean_word, definition) VALUES (1, 1, '栞', '栞', 'bookmark')",
+                [],
+            ).unwrap();
+        }
+
+        let sel = BackupSelection {
+            categories: vec![],
+            include_credentials: true,
+            include_books: false,
+            frontend_settings: false,
+        };
+        create_backup(&src_db, &src_app, &backup_zip, &sel, None).unwrap();
+
+        let restore_sel = RestoreSelection {
+            categories: vec![],
+            conflict_policy: ConflictPolicy::Overwrite,
+            include_credentials: true,
+        };
+        restore_backup(&dst_db, &dst_app, &backup_zip, &restore_sel).unwrap();
+
+        let dst_conn = dst_db.get_connection().unwrap();
+        let expected_tables = [
+            "manga_series",
+            "reader_settings",
+            "settings",
+            "recycle_bin",
+            "deleted_books",
+            "ai_keys",
+            "offline_dictionaries",
+            "dictionary_entries",
+            "book_maps",
+            "book_map_pins",
+            "vocabulary_deck",
+        ];
+        for table in expected_tables {
+            let count: i64 = dst_conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(count, 1, "expected 1 restored row in {table}");
+        }
+        let series_id: Option<i64> = dst_conn
+            .query_row("SELECT manga_series_id FROM books WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(series_id, Some(1));
+        let token: String = dst_conn
+            .query_row("SELECT value FROM settings WHERE key = 'sync_pairing_token'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(token, "tok-xyz");
+    }
 }

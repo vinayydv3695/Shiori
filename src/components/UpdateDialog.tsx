@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { isAndroid } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import {
   Download,
   RefreshCw,
@@ -85,16 +86,24 @@ export function UpdateDialog() {
           
           const perm = await checkPermissions();
           if (perm !== 'granted') {
-            await requestPermissions();
+            const reqPerm = await requestPermissions();
+            if (reqPerm !== 'granted') {
+              setError('Install permission is required to update. Please enable "Install unknown apps" in Android Settings and try again.');
+              return;
+            }
           }
 
           const unlisten = await listen<{ downloaded: number; total: number | null }>('download_progress', (event) => {
             setDownloadProgress(event.payload);
           });
 
-          const fullApkPath = await invoke<string>('download_apk', { url: updateInfo.apkUrl, expectedSha256: updateInfo.apkSha256 });
-          unlisten();
-          
+          let fullApkPath: string;
+          try {
+            fullApkPath = await invoke<string>('download_apk', { url: updateInfo.apkUrl, expectedSha256: updateInfo.apkSha256 });
+          } finally {
+            unlisten();
+          }
+
           await install(fullApkPath);
           setIsUpdateDialogOpen(false);
         } else {
@@ -128,7 +137,7 @@ export function UpdateDialog() {
       }
     } catch (err) {
       logger.error('[UpdateDialog] Failed to update:', err);
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     } finally {
       setIsUpdating(false);
     }

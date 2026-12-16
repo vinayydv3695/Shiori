@@ -186,6 +186,9 @@ impl<'a> MigrationManager<'a> {
         if current_version < 54 {
             self.run_in_savepoint("v54", |mgr| mgr.migrate_to_v54())?;
         }
+        if current_version < 55 {
+            self.run_in_savepoint("v55", |mgr| mgr.migrate_to_v55())?;
+        }
 
         // Always ensure the FTS table has the correct schema.
         // Previous buggy code in initialize_schema would drop and recreate
@@ -2608,8 +2611,16 @@ impl<'a> MigrationManager<'a> {
         log::info!("[Migration] Applying v42: Add updated_at to shelves");
 
         if self.table_exists("shelves")? && !self.column_exists("shelves", "updated_at")? {
+            // SQLite forbids non-constant defaults (like CURRENT_TIMESTAMP) on
+            // ALTER TABLE ADD COLUMN when the table already contains rows (e.g.
+            // 'Favorites' migrated from collections). Add with a constant default
+            // and backfill from created_at.
             self.conn.execute(
-                "ALTER TABLE shelves ADD COLUMN updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+                "ALTER TABLE shelves ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+            self.conn.execute(
+                "UPDATE shelves SET updated_at = COALESCE(NULLIF(created_at, ''), datetime('now')) WHERE updated_at = ''",
                 [],
             )?;
         }
@@ -3129,6 +3140,39 @@ impl<'a> MigrationManager<'a> {
         self.record_migration(54, "cartography_vocabulary_marginalia", &hash)?;
         Ok(())
     }
+
+    /// Migration v55: Persist extended UI, source, cache, and TTS pitch preferences.
+    fn migrate_to_v55(&self) -> Result<()> {
+        log::info!("[Migration] Applying v55: extended user_preferences columns");
+
+        if self.table_exists("user_preferences")? {
+            let columns_to_add = [
+                ("linux_transparent_window", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("transparent_settings", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("cover_size", "TEXT NOT NULL DEFAULT 'medium'"),
+                ("include_nsfw", "BOOLEAN NOT NULL DEFAULT 0"),
+                ("cache_clear_policy", "TEXT NOT NULL DEFAULT 'manual'"),
+                ("history_retention_days", "INTEGER NOT NULL DEFAULT -1"),
+                ("default_manga_source", "TEXT DEFAULT NULL"),
+                ("default_book_source", "TEXT DEFAULT NULL"),
+                ("tts_pitch", "REAL NOT NULL DEFAULT 1.0"),
+            ];
+
+            for (col_name, col_def) in columns_to_add {
+                if !self.column_exists("user_preferences", col_name)? {
+                    let sql = format!(
+                        "ALTER TABLE user_preferences ADD COLUMN {} {}",
+                        col_name, col_def
+                    );
+                    self.conn.execute(&sql, [])?;
+                }
+            }
+        }
+
+        let hash = Self::calculate_checksum("v55_extended_user_preferences");
+        self.record_migration(55, "extended_user_preferences", &hash)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -3303,5 +3347,109 @@ mod tests {
             .unwrap();
         assert!(cols.contains(&"publisher".to_string()));
         assert_eq!(fts_match_count(&conn, "atomic"), 1);
+    }
+
+    #[test]
+    fn upgrade_seeded_pre_v40_db_through_v42_and_latest() {
+        let temp_db = NamedTempFile::new().unwrap();
+        let conn = Connection::open(temp_db.path()).unwrap();
+
+        // Seed a realistic pre-v40 schema (v39): collections seeded with
+        // 'Favorites' (plus a book link) and NO shelves table yet.
+        conn.execute_batch(
+            r#"
+            CREATE TABLE books (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                uuid TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL,
+                publisher TEXT,
+                notes TEXT,
+                isbn TEXT,
+                file_path TEXT NOT NULL UNIQUE,
+                file_format TEXT NOT NULL,
+                language TEXT DEFAULT 'eng',
+                added_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                modified_date TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reading_status TEXT NOT NULL DEFAULT 'planning',
+                domain TEXT DEFAULT NULL,
+                series_index REAL,
+                rating INTEGER,
+                in_trash INTEGER NOT NULL DEFAULT 0,
+                deleted_at TEXT,
+                manga_series_id INTEGER
+            );
+            CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE books_authors (book_id INTEGER NOT NULL, author_id INTEGER NOT NULL, author_order INTEGER DEFAULT 0, PRIMARY KEY (book_id, author_id));
+            CREATE TABLE books_tags (book_id INTEGER NOT NULL, tag_id INTEGER NOT NULL, PRIMARY KEY (book_id, tag_id));
+            CREATE TABLE reading_progress (id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL UNIQUE, current_location TEXT NOT NULL, last_read TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+            CREATE TABLE rss_articles (id INTEGER PRIMARY KEY, feed_id INTEGER NOT NULL, guid TEXT NOT NULL, is_read INTEGER DEFAULT 0, published TEXT);
+            CREATE TABLE conversion_jobs (id TEXT PRIMARY KEY, status TEXT NOT NULL);
+            CREATE TABLE user_preferences (id INTEGER PRIMARY KEY CHECK (id = 1), theme TEXT DEFAULT 'sepia');
+            INSERT INTO user_preferences (id, theme) VALUES (1, 'sepia');
+
+            CREATE TABLE collections (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                description TEXT,
+                parent_id INTEGER,
+                is_smart INTEGER DEFAULT 0,
+                smart_rules TEXT,
+                icon TEXT,
+                color TEXT,
+                collection_type TEXT NOT NULL DEFAULT 'regular',
+                sort_order INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT '2025-01-01 00:00:00'
+            );
+            CREATE TABLE collections_books (
+                collection_id INTEGER NOT NULL,
+                book_id INTEGER NOT NULL,
+                added_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                sort_order INTEGER DEFAULT 0,
+                PRIMARY KEY (collection_id, book_id)
+            );
+            INSERT INTO books (id, uuid, title, file_path, file_format) VALUES (1, 'u1', 'Book', '/tmp/b.epub', 'EPUB');
+            CREATE VIRTUAL TABLE books_fts USING fts5(
+                title,
+                authors,
+                publisher,
+                description,
+                tags,
+                isbn,
+                tokenize='porter unicode61'
+            );
+            INSERT INTO books_fts(rowid, title, authors, publisher, description, tags, isbn)
+                VALUES (1, 'Book', NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO collections (id, name, collection_type, sort_order, created_at)
+                VALUES (1, 'Favorites', 'favorites', -1, '2025-01-01 00:00:00');
+            INSERT INTO collections (id, name, collection_type, sort_order, created_at)
+                VALUES (2, 'Empty Created At', 'regular', 1, '');
+            INSERT INTO collections_books (collection_id, book_id) VALUES (1, 1);
+
+            PRAGMA user_version = 39;
+            "#,
+        )
+        .unwrap();
+
+        let migrator = MigrationManager::new(&conn);
+        migrator.run_migrations().unwrap();
+
+        // Confirm v42 succeeded on non-empty shelves and backfilled updated_at cleanly.
+        let (fav_updated, empty_updated): (String, String) = {
+            let fav: String = conn
+                .query_row("SELECT updated_at FROM shelves WHERE id = 1", [], |r| r.get(0))
+                .unwrap();
+            let emp: String = conn
+                .query_row("SELECT updated_at FROM shelves WHERE id = 2", [], |r| r.get(0))
+                .unwrap();
+            (fav, emp)
+        };
+        assert_eq!(fav_updated, "2025-01-01 00:00:00");
+        assert!(!empty_updated.trim().is_empty());
+
+        // Confirm latest migrations also applied (v55 + schema version synced).
+        assert!(migrator.column_exists("user_preferences", "linux_transparent_window").unwrap());
+        assert!(migrator.column_exists("user_preferences", "tts_pitch").unwrap());
+        assert!(migrator.get_schema_version().unwrap() >= 55);
     }
 }

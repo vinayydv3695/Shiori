@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/store/toastStore';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { CheckCircle2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 
 export function TorboxSettings() {
@@ -55,7 +56,7 @@ export function TorboxSettings() {
       }
     } catch (err) {
       logger.error('Failed to save Torbox API key:', err);
-      toast.error('Failed to save API key');
+      toast.error('Failed to save API key', getErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -86,8 +87,8 @@ export function TorboxSettings() {
     } catch (err) {
       logger.error('Failed to test Torbox API key:', err);
       setTestResult({ 
-        success: false, 
-        message: err instanceof Error ? err.message : 'Failed to connect to Torbox' 
+        success: false,
+        message: getErrorMessage(err)
       });
     } finally {
       setIsTesting(false);
@@ -106,7 +107,7 @@ export function TorboxSettings() {
       toast.success('Torbox API key cleared');
     } catch (err) {
       logger.error('Failed to clear Torbox API key:', err);
-      toast.error('Failed to clear API key');
+      toast.error('Failed to clear API key', getErrorMessage(err));
     } finally {
       setIsLoading(false);
     }

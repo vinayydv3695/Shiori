@@ -340,6 +340,56 @@ pub async fn clear_online_cache(
     Ok(())
 }
 
+fn infer_image_ext(bytes: &[u8], content_type: Option<&str>) -> &'static str {
+    if let Some((_, ext)) = crate::conversion::utils::detect_image_format(bytes) {
+        return ext;
+    }
+    if let Some(ct) = content_type.map(|s| s.to_ascii_lowercase()) {
+        if ct.contains("image/png") {
+            return "png";
+        } else if ct.contains("image/webp") {
+            return "webp";
+        } else if ct.contains("image/gif") {
+            return "gif";
+        } else if ct.contains("image/avif") {
+            return "avif";
+        }
+    }
+    "jpg"
+}
+
+fn clamp_cbz_stem(safe_manga: &str, safe_chap: &str) -> String {
+    const MAX_STEM_BYTES: usize = 200;
+    let raw = format!("{} - {}", safe_manga.trim(), safe_chap.trim());
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "chapter".to_string();
+    }
+    if trimmed.len() <= MAX_STEM_BYTES {
+        return trimmed.to_string();
+    }
+    let mut end = MAX_STEM_BYTES;
+    while end > 0 && !trimmed.is_char_boundary(end) {
+        end -= 1;
+    }
+    let clamped = trimmed[..end].trim_end();
+    if clamped.is_empty() {
+        "chapter".to_string()
+    } else {
+        clamped.to_string()
+    }
+}
+
+fn should_attach_anna_cookie(host: &str, configured_host: Option<&str>) -> bool {
+    AnnasArchiveSource::is_anna_host(host)
+        || configured_host.is_some_and(|ch| host.eq_ignore_ascii_case(ch))
+}
+
+fn should_attach_rapidapi_key(host: &str, configured_host: Option<&str>) -> bool {
+    host.eq_ignore_ascii_case("annas-archive-api.p.rapidapi.com")
+        || should_attach_anna_cookie(host, configured_host)
+}
+
 #[tauri::command]
 pub async fn plugin_download_chapter(
     app_handle: tauri::AppHandle,
@@ -368,11 +418,6 @@ pub async fn plugin_download_chapter(
         _ => None,
     };
 
-    let client = reqwest::Client::builder()
-        .user_agent(user_agent)
-        .build()
-        .map_err(|e| ShioriError::Other(format!("Failed to create download client: {}", e)))?;
-
     let mut written = Vec::new();
     for (idx, page) in pages.iter().enumerate() {
         if idx > 0 && source_id != "mangafire" {
@@ -380,15 +425,22 @@ pub async fn plugin_download_chapter(
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
 
-        let mut req = client.get(&page.url);
-        if let Some(ref_url) = referer {
-            req = req.header("Referer", ref_url);
-        }
+        crate::validate_fetch_url(&page.url)?;
 
-        let response = req
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Failed to download page {}: {}", idx, e)))?;
+        let response = crate::guarded_request_with(
+            reqwest::Method::GET,
+            &page.url,
+            true,
+            |mut req| {
+                req = req.header(reqwest::header::USER_AGENT, user_agent);
+                if let Some(ref_url) = referer {
+                    req = req.header(reqwest::header::REFERER, ref_url);
+                }
+                req
+            },
+        )
+        .await
+        .map_err(|e| ShioriError::Other(format!("Failed to download page {}: {}", idx, e)))?;
 
         if !response.status().is_success() {
             return Err(ShioriError::Other(format!(
@@ -398,12 +450,19 @@ pub async fn plugin_download_chapter(
             )));
         }
 
+        let content_type = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
         let bytes = response
             .bytes()
             .await
             .map_err(|e| ShioriError::Other(format!("Failed reading page {} bytes: {}", idx, e)))?;
 
-        let file_path = dest.join(format!("{:03}.jpg", idx + 1));
+        let ext = infer_image_ext(&bytes, content_type.as_deref());
+        let file_path = dest.join(format!("{:03}.{}", idx + 1, ext));
         tokio::fs::write(&file_path, &bytes).await?;
         written.push(file_path.to_string_lossy().to_string());
     }
@@ -870,12 +929,12 @@ pub async fn download_manga_chapter_as_cbz(
 
     tokio::fs::create_dir_all(&downloads_dir).await?;
 
-    // Sanitize filename
+    // Sanitize and clamp filename so `<stem>.cbz.parts` always fits within filesystem limits.
     let safe_manga =
         manga_title.replace(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-', "_");
     let safe_chap =
         chapter_title.replace(|c: char| !c.is_alphanumeric() && c != ' ' && c != '-', "_");
-    let filename = format!("{} - {}.cbz", safe_manga, safe_chap);
+    let filename = format!("{}.cbz", clamp_cbz_stem(&safe_manga, &safe_chap));
     let cbz_path = downloads_dir.join(&filename);
 
     // Slice F9: pages land in a per-chapter parts directory first
@@ -922,6 +981,7 @@ pub async fn download_manga_chapter_as_cbz(
     static DOWNLOAD_CLIENT: once_cell::sync::Lazy<reqwest::Client> =
         once_cell::sync::Lazy::new(|| {
             reqwest::Client::builder()
+                .redirect(crate::sources::safe_redirect_policy())
                 .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .expect("failed to build shared download client")
@@ -1439,8 +1499,6 @@ pub async fn annas_archive_download(
     content_id: String,
     title_hint: Option<String>,
 ) -> Result<String> {
-    use std::time::Duration;
-
     let registry = state.plugin_registry.read().await;
     let source = anna_source_from_registry(&registry)?;
 
@@ -1478,7 +1536,7 @@ pub async fn annas_archive_download(
         matches!(o.download_type, DownloadType::Magnet | DownloadType::Torrent)
     });
 
-    let download_url = if let Some(opt) = direct_option {
+    let raw_download_url = if let Some(opt) = direct_option {
         opt.url.clone()
     } else if let Some(opt) = external_option {
         opt.url.clone()
@@ -1494,33 +1552,82 @@ pub async fn annas_archive_download(
         ));
     };
 
-    // Download the file
-    let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-        .redirect(reqwest::redirect::Policy::limited(10))
-        .timeout(Duration::from_secs(120))
-        .build()
-        .map_err(|e| ShioriError::Other(format!("Failed to create download client: {}", e)))?;
-
-    let mut request = client.get(&download_url);
-    if let Some(api_key) = anna_config.api_key {
-        request = request
-            .header("x-rapidapi-host", "annas-archive-api.p.rapidapi.com")
-            .header("x-rapidapi-key", api_key);
-    }
-    if let Some(cookie) = anna_config
+    let download_url = AnnasArchiveSource::rewrite_ipfs(&raw_download_url);
+    let configured_anna_host = anna_config
+        .base_url
+        .as_deref()
+        .and_then(|u| reqwest::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase));
+    let auth_cookie = anna_config
         .auth_cookie
         .as_deref()
         .map(str::trim)
         .filter(|c| !c.is_empty())
-    {
-        request = request.header(reqwest::header::COOKIE, cookie);
-    }
+        .map(str::to_string);
+    let api_key = anna_config
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .map(str::to_string);
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| ShioriError::Other(format!("Download request failed: {}", e)))?;
+    let (response, resolved_url) = {
+        let mut current_url = download_url.clone();
+        let mut hop = 0usize;
+        loop {
+            crate::validate_fetch_url(&current_url)?;
+            let parsed = reqwest::Url::parse(&current_url)
+                .map_err(|e| ShioriError::Other(format!("Invalid download URL: {e}")))?;
+            let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+            let send_cookie = should_attach_anna_cookie(&host, configured_anna_host.as_deref());
+            let send_api_key = should_attach_rapidapi_key(&host, configured_anna_host.as_deref());
+
+            let response = crate::guarded_request_stream_with(
+                reqwest::Method::GET,
+                &current_url,
+                false,
+                |mut req| {
+                    req = req.header(
+                        reqwest::header::USER_AGENT,
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                    );
+                    if send_api_key {
+                        if let Some(ref key) = api_key {
+                            req = req
+                                .header("x-rapidapi-host", "annas-archive-api.p.rapidapi.com")
+                                .header("x-rapidapi-key", key);
+                        }
+                    }
+                    if send_cookie {
+                        if let Some(ref cookie) = auth_cookie {
+                            req = req.header(reqwest::header::COOKIE, cookie);
+                        }
+                    }
+                    req
+                },
+            )
+            .await
+            .map_err(|e| ShioriError::Other(format!("Download request failed: {}", e)))?;
+
+            if response.status().is_redirection() {
+                if hop >= 10 {
+                    return Err(ShioriError::Other("Too many download redirects".into()));
+                }
+                let location = response
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| ShioriError::Other("Redirect missing Location header".into()))?;
+                current_url = parsed
+                    .join(location)
+                    .map_err(|e| ShioriError::Other(format!("Invalid redirect URL: {e}")))?
+                    .to_string();
+                hop += 1;
+                continue;
+            }
+            break (response, current_url);
+        }
+    };
 
     if !response.status().is_success() {
         return Err(ShioriError::Other(format!(
@@ -1548,7 +1655,7 @@ pub async fn annas_archive_download(
         .and_then(|v| v.to_str().ok())
         .and_then(parse_content_disposition_filename)
         .or_else(|| {
-            download_url.split('/').next_back().filter(|s| s.contains('.')).and_then(|s| {
+            resolved_url.split('/').next_back().filter(|s| s.contains('.')).and_then(|s| {
                 urlencoding::decode(s)
                     .map(|d| d.to_string())
                     .ok()
@@ -2224,5 +2331,23 @@ mod image_header_tests {
         .build()
         .unwrap();
         assert!(hotlink_req.headers().get("sec-fetch-dest").is_some());
+    }
+
+    #[test]
+    fn anna_credentials_stay_scoped_to_anna_and_rapidapi_hosts() {
+        assert!(super::should_attach_anna_cookie("annas-archive.org", None));
+        assert!(super::should_attach_anna_cookie("custom.mirror.example", Some("custom.mirror.example")));
+        assert!(!super::should_attach_anna_cookie("libgen.li", None));
+        assert!(!super::should_attach_anna_cookie("bafy123.ipfs.w3s.link", None));
+        assert!(!super::should_attach_rapidapi_key("libgen.li", None));
+        assert!(super::should_attach_rapidapi_key("annas-archive-api.p.rapidapi.com", None));
+    }
+
+    #[test]
+    fn clamp_cbz_stem_respects_utf8_boundaries_and_200_byte_cap() {
+        let long_manga = "あ".repeat(120);
+        let stem = super::clamp_cbz_stem(&long_manga, "Chapter 1");
+        assert!(stem.len() <= 200);
+        assert!(std::str::from_utf8(stem.as_bytes()).is_ok());
     }
 }

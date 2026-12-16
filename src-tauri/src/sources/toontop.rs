@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    challenge, health_from_error, safe_redirect_policy, Chapter, ContentType, Page, SearchResponse,
+    SearchResult, Source, SourceHealth, SourceMeta,
 };
 
 const BASE_URL: &str = "https://toontop.io";
@@ -30,23 +31,79 @@ impl ToonTopSource {
     pub fn new() -> Result<Self> {
         let client = Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(safe_redirect_policy())
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
             .build()
             .map_err(|e| ShioriError::Other(e.to_string()))?;
         Ok(Self { client })
     }
 
-    async fn fetch(&self, url: &str) -> Result<Value> {
+    fn validate_toontop_url(url: &str) -> Result<()> {
+        crate::validate_fetch_url(url)?;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|e| ShioriError::Validation(format!("Invalid ToonTop URL: {e}")))?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(host.as_str(), "toontop.io" | "www.toontop.io") {
+            return Err(ShioriError::Validation(format!(
+                "Blocked URL outside toontop.io: {}",
+                host
+            )));
+        }
+        Ok(())
+    }
+
+    fn sanitize_path_id(raw: &str) -> Result<String> {
+        let raw_trimmed = raw.trim();
+        if raw_trimmed.starts_with("//") {
+            return Err(ShioriError::Validation(
+                "Invalid ToonTop content or chapter path".into(),
+            ));
+        }
+        let trimmed = raw_trimmed.strip_prefix('/').unwrap_or(raw_trimmed);
+        if trimmed.is_empty()
+            || trimmed.contains("://")
+            || trimmed.starts_with('/')
+            || trimmed.contains("..")
+            || trimmed.contains('@')
+            || trimmed.contains('\\')
+            || trimmed.contains('?')
+            || trimmed.contains('#')
+            || trimmed.chars().any(char::is_whitespace)
+        {
+            return Err(ShioriError::Validation(
+                "Invalid ToonTop content or chapter path".into(),
+            ));
+        }
+        Ok(trimmed.to_string())
+    }
+
+    async fn fetch_html(&self, url: &str) -> Result<(reqwest::StatusCode, String)> {
+        Self::validate_toontop_url(url)?;
         let res = self
             .client
             .get(url)
             .send()
             .await
             .map_err(|e| ShioriError::Other(e.to_string()))?;
+        let status = res.status();
         let text = res
             .text()
             .await
             .map_err(|e| ShioriError::Other(e.to_string()))?;
+        Ok((status, text))
+    }
+
+    async fn fetch(&self, url: &str) -> Result<Value> {
+        let (status, text) = self.fetch_html(url).await?;
+        if let Some(err) = challenge::detect_challenge(status, &text) {
+            return Err(ShioriError::Source(err));
+        }
+        if !status.is_success() {
+            return Err(ShioriError::Other(format!(
+                "ToonTop returned HTTP {} for {}",
+                status, url
+            )));
+        }
         extract_next_data(&text)
     }
 }
@@ -163,7 +220,8 @@ impl Source for ToonTopSource {
     }
 
     async fn get_chapters(&self, content_id: &str) -> Result<Vec<Chapter>> {
-        let url = format!("{}/{}", BASE_URL, content_id);
+        let safe_id = Self::sanitize_path_id(content_id)?;
+        let url = format!("{}/{}", BASE_URL, safe_id);
         let data = self.fetch(&url).await?;
         let mut chapters = Vec::new();
 
@@ -199,7 +257,8 @@ impl Source for ToonTopSource {
     }
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
-        let url = format!("{}/{}", BASE_URL, chapter_id);
+        let safe_id = Self::sanitize_path_id(chapter_id)?;
+        let url = format!("{}/{}", BASE_URL, safe_id);
         let data = self.fetch(&url).await?;
         let mut pages = Vec::new();
 
@@ -218,5 +277,52 @@ impl Source for ToonTopSource {
             return Err(ShioriError::Other("No pages found in chapter data".into()));
         }
         Ok(pages)
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let probe_url = format!("{}/latest", BASE_URL);
+        match self.fetch_html(&probe_url).await {
+            Ok((status, body)) => {
+                if let Some(err) = challenge::detect_challenge(status, &body) {
+                    return Ok(health_from_error(&ShioriError::Source(err)));
+                }
+                Ok(if status.is_success() {
+                    SourceHealth::Available
+                } else {
+                    SourceHealth::Unavailable
+                })
+            }
+            Err(e) => Ok(health_from_error(&e)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ToonTopSource;
+
+    #[test]
+    fn sanitize_path_id_allows_slugs_and_rejects_traversal_and_authority_smuggling() {
+        assert_eq!(
+            ToonTopSource::sanitize_path_id("/playing-on-hard-mode/chapter-20").unwrap(),
+            "playing-on-hard-mode/chapter-20"
+        );
+        for bad in [
+            "",
+            "https://evil.com/x",
+            "//evil.com/x",
+            "../etc/passwd",
+            "slug@evil.com",
+            "slug?redirect=http://127.0.0.1",
+        ] {
+            assert!(ToonTopSource::sanitize_path_id(bad).is_err(), "expected err for {bad}");
+        }
+    }
+
+    #[test]
+    fn validate_toontop_url_rejects_foreign_or_non_https_urls() {
+        assert!(ToonTopSource::validate_toontop_url("https://toontop.io/latest").is_ok());
+        assert!(ToonTopSource::validate_toontop_url("https://evil.com/latest").is_err());
+        assert!(ToonTopSource::validate_toontop_url("http://127.0.0.1/latest").is_err());
     }
 }

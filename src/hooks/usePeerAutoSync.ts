@@ -7,12 +7,14 @@ export function usePeerAutoSync() {
 
   useEffect(() => {
     let mounted = true;
+    let initTimer: ReturnType<typeof setTimeout> | null = null;
 
     const runInitAndSync = async () => {
       await initStore();
       if (!mounted) return;
       // Delay slightly after app mount to allow library load
-      setTimeout(() => {
+      initTimer = setTimeout(() => {
+        initTimer = null;
         if (mounted) {
           void autoResumeSync();
         }
@@ -32,6 +34,10 @@ export function usePeerAutoSync() {
 
     return () => {
       mounted = false;
+      if (initTimer !== null) {
+        clearTimeout(initTimer);
+        initTimer = null;
+      }
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, [initStore, autoResumeSync]);

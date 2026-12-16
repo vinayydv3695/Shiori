@@ -462,7 +462,7 @@ async fn synthesize_edge_speech_once(
         .map_err(|_| ShioriError::Other("Edge TTS connection timed out (15s)".to_string()))?
         .map_err(|e| ShioriError::Other(format!("Edge TTS handshake failed: {}", e)))?;
 
-    let (mut write, mut read) = ws_stream.split();
+    let (mut write, read) = ws_stream.split();
     let timestamp = format_date_string();
 
     // 1. Send speech.config with X-Timestamp
@@ -500,47 +500,13 @@ async fn synthesize_edge_speech_once(
         .map_err(|e| ShioriError::Other(format!("Failed to send SSML: {}", e)))?;
 
     // 3. Read audio chunks with diagnostic collection
-    let mut audio_chunks: Vec<u8> = Vec::with_capacity(32 * 1024);
     let mut server_messages = Vec::new();
-
-    let read_loop = async {
-        while let Some(msg) = read.next().await {
-            match msg {
-                Ok(Message::Text(t)) => {
-                    if t.contains("Path:turn.end") {
-                        break;
-                    }
-                    if !t.contains("Path:turn.start") {
-                        server_messages.push(t);
-                    }
-                }
-                Ok(Message::Binary(bin)) => {
-                    if bin.len() > 2 {
-                        let header_len = u16::from_be_bytes([bin[0], bin[1]]) as usize;
-                        if bin.len() > 2 + header_len {
-                            audio_chunks.extend_from_slice(&bin[2 + header_len..]);
-                        }
-                    }
-                }
-                Ok(Message::Close(frame)) => {
-                    if let Some(cf) = frame {
-                        log::warn!("[EdgeTTS] WebSocket closed by server: code={}, reason={}", cf.code, cf.reason);
-                    }
-                    break;
-                }
-                Err(e) => {
-                    log::warn!("[EdgeTTS] WebSocket read error: {}", e);
-                    break;
-                }
-                _ => {}
-            }
-        }
-        audio_chunks
-    };
-
-    let result = tokio::time::timeout(Duration::from_secs(45), read_loop)
-        .await
-        .map_err(|_| ShioriError::Other("Edge TTS audio synthesis timed out (45s)".to_string()))?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(45),
+        read_edge_audio_stream(read, &mut server_messages),
+    )
+    .await
+    .map_err(|_| ShioriError::Other("Edge TTS audio synthesis timed out (45s)".to_string()))??;
 
     if result.is_empty() {
         let details = if !server_messages.is_empty() {
@@ -552,6 +518,58 @@ async fn synthesize_edge_speech_once(
     }
 
     Ok(result)
+}
+
+async fn read_edge_audio_stream<S, E>(
+    mut read: S,
+    server_messages: &mut Vec<String>,
+) -> Result<Vec<u8>, ShioriError>
+where
+    S: futures::Stream<Item = std::result::Result<Message, E>> + Unpin,
+    E: std::fmt::Display,
+{
+    let mut audio_chunks: Vec<u8> = Vec::with_capacity(32 * 1024);
+
+    while let Some(msg) = read.next().await {
+        match msg {
+            Ok(Message::Text(t)) => {
+                if t.contains("Path:turn.end") {
+                    break;
+                }
+                if !t.contains("Path:turn.start") {
+                    server_messages.push(t.to_string());
+                }
+            }
+            Ok(Message::Binary(bin)) => {
+                if bin.len() > 2 {
+                    let header_len = u16::from_be_bytes([bin[0], bin[1]]) as usize;
+                    if bin.len() > 2 + header_len {
+                        audio_chunks.extend_from_slice(&bin[2 + header_len..]);
+                    }
+                }
+            }
+            Ok(Message::Close(frame)) => {
+                if let Some(cf) = frame {
+                    log::warn!(
+                        "[EdgeTTS] WebSocket closed by server: code={}, reason={}",
+                        cf.code,
+                        cf.reason
+                    );
+                }
+                break;
+            }
+            Err(e) => {
+                log::warn!("[EdgeTTS] WebSocket read error: {}", e);
+                return Err(ShioriError::Other(format!(
+                    "Edge TTS WebSocket read error: {}",
+                    e
+                )));
+            }
+            _ => {}
+        }
+    }
+
+    Ok(audio_chunks)
 }
 
 /// Synthesizes text into MP3 audio bytes using Microsoft Edge Neural TTS.
@@ -643,5 +661,22 @@ mod tests {
         let bytes = audio.unwrap();
         assert!(!bytes.is_empty(), "Audio bytes empty!");
         assert!(bytes.len() > 1000, "Audio too small: {} bytes", bytes.len());
+    }
+
+    #[tokio::test]
+    async fn test_read_edge_audio_stream_propagates_websocket_error() {
+        let partial_frame = vec![0u8, 0u8, 0xAA, 0xBB, 0xCC];
+        let items: Vec<Result<Message, &'static str>> = vec![
+            Ok(Message::Binary(partial_frame.into())),
+            Err("unexpected reset"),
+        ];
+        let mut msgs = Vec::new();
+        let err = read_edge_audio_stream(futures::stream::iter(items), &mut msgs)
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("WebSocket read error"),
+            "expected websocket error propagation, got: {err}"
+        );
     }
 }

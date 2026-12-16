@@ -17,7 +17,8 @@ use std::time::Duration;
 use crate::cloudflare::client::CfClient;
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    health_from_error, Chapter, ContentType, Page, SearchResponse, SearchResult, Source,
+    SourceHealth, SourceMeta,
 };
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -329,8 +330,8 @@ impl ToonilyEngine {
 
     /// Search for manga by title or URL. Uses Madara's built-in WordPress search.
     async fn search(&self, query: &str, page: u32, source_id: &str) -> Result<Vec<SearchResult>> {
-        // Intercept direct URLs
-        if query.starts_with("http") && query.contains("toonily.com") {
+        // Intercept direct URLs only when origin matches Toonily
+        if query.starts_with("http") && Self::validate_origin(query).is_ok() {
             let html = self.fetch(query).await?;
 
             let doc = Html::parse_document(&html);
@@ -466,7 +467,7 @@ impl ToonilyEngine {
             String::new()
         };
 
-        let mut url = format!("{}/webtoons/{}?{}", BASE_URL, page_segment, order_param);
+        let mut url = format!("{}/{}/{}?{}", BASE_URL, TOON_PATH, page_segment, order_param);
 
         let mut filter_index = 0;
 
@@ -508,7 +509,7 @@ impl ToonilyEngine {
                 if matches!(e, ShioriError::Source(_)) {
                     return Err(e);
                 }
-                let fallback = format!("{}/webtoons/{}?{}", BASE_URL, page_segment, order_param);
+                let fallback = format!("{}/{}/{}?{}", BASE_URL, TOON_PATH, page_segment, order_param);
                 match self.fetch(&fallback).await {
                     Ok(fb) => fb,
                     Err(fb_err) => {
@@ -763,6 +764,14 @@ impl ToonilyEngine {
             })
             .collect())
     }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let url = format!("{}/{}/", BASE_URL, TOON_PATH);
+        match self.fetch(&url).await {
+            Ok(_) => Ok(SourceHealth::Available),
+            Err(e) => Ok(health_from_error(&e)),
+        }
+    }
 }
 
 // ─── ToonilySource (SFW) ────────────────────────────────────────────────
@@ -838,6 +847,10 @@ impl Source for ToonilySource {
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
         self.engine.get_pages(chapter_id).await
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        self.engine.health_check().await
     }
 }
 

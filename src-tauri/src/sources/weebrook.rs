@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceError, SourceHealth,
-    SourceMeta,
+    safe_redirect_policy, Chapter, ContentType, Page, SearchResponse, SearchResult, Source,
+    SourceError, SourceHealth, SourceMeta,
 };
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
@@ -64,6 +64,15 @@ mod tests {
             assert_eq!(response_error(status, body), expected, "HTTP {status}");
         }
     }
+
+    #[test]
+    fn validate_weebrook_url_blocks_ssrf_and_foreign_hosts() {
+        assert!(WeebrookEngine::validate_weebrook_url("https://weebrook.com/toon/solo").is_ok());
+        assert!(WeebrookEngine::validate_weebrook_url("https://www.weebrook.com/toon/solo").is_ok());
+        assert!(WeebrookEngine::validate_weebrook_url("https://evil.com/toon/solo").is_err());
+        assert!(WeebrookEngine::validate_weebrook_url("https://127.0.0.1/toon/solo").is_err());
+        assert!(WeebrookEngine::validate_weebrook_url("http://weebrook.com/toon/solo").is_err());
+    }
 }
 
 /// Rotate browser-like User-Agents to avoid simple fingerprint blocks.
@@ -109,7 +118,7 @@ impl WeebrookEngine {
             .user_agent(USER_AGENTS[0])
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::limited(8))
+            .redirect(safe_redirect_policy())
             .cookie_store(true)
             .build()
             .map_err(|e| ShioriError::Other(format!("Failed to build Weebrook client: {}", e)))?;
@@ -143,9 +152,23 @@ impl WeebrookEngine {
         h
     }
 
-    async fn fetch(&self, url: &str) -> Result<String> {
-        // SSRF guard: never fetch unvalidated URLs.
+    fn validate_weebrook_url(url: &str) -> Result<()> {
         crate::validate_fetch_url(url)?;
+        let parsed = reqwest::Url::parse(url)
+            .map_err(|e| ShioriError::Validation(format!("Invalid Weebrook URL: {e}")))?;
+        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+        if !matches!(host.as_str(), "weebrook.com" | "www.weebrook.com") {
+            return Err(ShioriError::Validation(format!(
+                "Blocked URL outside weebrook.com: {}",
+                host
+            )));
+        }
+        Ok(())
+    }
+
+    async fn fetch(&self, url: &str) -> Result<String> {
+        // SSRF guard: never fetch unvalidated or off-domain URLs.
+        Self::validate_weebrook_url(url)?;
         let headers = Self::browser_headers(Some(BASE_URL));
         let resp = self
             .client
@@ -475,6 +498,7 @@ impl WeebrookEngine {
 
         // 1. Try the per-manga /ajax/chapters/ endpoint (newer Madara)
         let ajax_url = format!("{}/ajax/chapters/", manga_url.trim_end_matches('/'));
+        Self::validate_weebrook_url(&ajax_url)?;
         let ajax_resp = self
             .client
             .post(&ajax_url)
@@ -500,6 +524,7 @@ impl WeebrookEngine {
         // 2. Try the global admin-ajax.php endpoint (older Madara)
         if let Some(ref mid) = manga_id {
             let admin_ajax = format!("{}/wp-admin/admin-ajax.php", BASE_URL);
+            Self::validate_weebrook_url(&admin_ajax)?;
             let form = [("action", "manga_get_chapters"), ("manga", mid.as_str())];
 
             let r = self

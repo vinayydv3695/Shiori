@@ -1,4 +1,5 @@
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, Download, FileText, FileJson, FileCode, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
@@ -20,6 +21,7 @@ export const ExportDialog = ({ open, onOpenChange }: ExportDialogProps) => {
   const [includeReadingProgress, setIncludeReadingProgress] = useState(true);
   const [status, setStatus] = useState<ExportStatus>('idle');
   const [exportedPath, setExportedPath] = useState<string>('');
+  const [errorMessage, setErrorMessage] = useState<string>('');
   const toast = useToast();
 
   const formatIcons = {
@@ -44,6 +46,7 @@ export const ExportDialog = ({ open, onOpenChange }: ExportDialogProps) => {
         return; // User cancelled
       }
 
+      setErrorMessage('');
       setStatus('exporting');
 
       const options: ExportOptions = {
@@ -58,21 +61,34 @@ export const ExportDialog = ({ open, onOpenChange }: ExportDialogProps) => {
       
       setExportedPath(result);
       setStatus('completed');
+
+      const rawTarget = result.split(/[\\/]/).pop() || result;
+      let displayTarget = rawTarget;
+      if (result.startsWith('content://')) {
+        try {
+          displayTarget = decodeURIComponent(rawTarget).split(/[\\/]/).pop() || rawTarget;
+        } catch {
+          displayTarget = rawTarget;
+        }
+      }
       
       toast.success(
         'Library exported successfully',
-        `Saved to ${result.split('/').pop()}`
+        `Saved to ${displayTarget}`
       );
     } catch (error) {
       logger.error('Export failed:', error);
+      const message = getErrorMessage(error);
+      setErrorMessage(message);
       setStatus('error');
-      toast.error('Export failed', 'An error occurred during export');
+      toast.error('Export failed', message);
     }
   };
 
   const handleClose = () => {
     setStatus('idle');
     setExportedPath('');
+    setErrorMessage('');
     onOpenChange(false);
   };
 
@@ -240,7 +256,9 @@ export const ExportDialog = ({ open, onOpenChange }: ExportDialogProps) => {
               <div className="flex flex-col items-center justify-center py-12">
                 <AlertCircle className="w-16 h-16 text-destructive mb-4" />
                 <div className="text-lg font-bold text-foreground">Export Failed</div>
-                <div className="text-sm text-muted-foreground mt-1">An error occurred during export</div>
+                <div className="text-sm text-muted-foreground mt-1 text-center max-w-md break-words">
+                  {errorMessage || 'An error occurred during export'}
+                </div>
                 <button
                   onClick={() => setStatus('idle')}
                   className="mt-4 px-4 py-2 border border-border rounded-xl hover:bg-secondary text-foreground font-medium transition-colors"

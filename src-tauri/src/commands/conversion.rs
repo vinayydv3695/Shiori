@@ -182,19 +182,11 @@ pub async fn convert_with_calibre(
     log::info!("[Calibre] Conversion successful: {}", output.display());
 
     let final_path = if replace_original {
-        // Remove original and rename converted file to original name with new extension
         let original_stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("book");
         let final_name = format!("{}.{}", original_stem, output_format);
         let final_path = input.parent().unwrap_or(&input).join(&final_name);
 
-        // If original has different extension, delete it
-        if input.extension() != output.extension() {
-            if let Err(e) = tokio::fs::remove_file(&input).await {
-                log::warn!("[Calibre] Could not remove original file: {}", e);
-            }
-        }
-
-        // Rename output to final path if they differ
+        // Rename output to final path if they differ (before DB update or deleting original)
         if output != final_path {
             tokio::fs::rename(&output, &final_path).await.map_err(|e| {
                 ShioriError::Other(format!("Failed to rename converted file: {}", e))
@@ -206,15 +198,22 @@ pub async fn convert_with_calibre(
         output.clone()
     };
 
-    // Update database if book_id provided
+    // Update database BEFORE deleting original so a DB error never leaves the
+    // book row pointing at a deleted file.
     if let Some(id) = book_id {
         let conn = state.db.get_connection()?;
-        let new_path = final_path.to_string_lossy().to_string();
-        conn.execute(
-            "UPDATE books SET file_path = ?1, file_format = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?3",
-            rusqlite::params![new_path, output_format, id],
-        )?;
-        log::info!("[Calibre] Updated book {} with new path: {}", id, new_path);
+        update_book_after_calibre_conversion(&conn, id, &final_path, &output_format)?;
+        log::info!(
+            "[Calibre] Updated book {} with new path: {}",
+            id,
+            final_path.display()
+        );
+    }
+
+    if replace_original && input.extension() != final_path.extension() && input != final_path {
+        if let Err(e) = tokio::fs::remove_file(&input).await {
+            log::warn!("[Calibre] Could not remove original file: {}", e);
+        }
     }
 
     Ok(CalibreConversionResult {
@@ -561,10 +560,58 @@ pub fn book_needs_conversion(book_path: String) -> bool {
     !reader_service::is_native_readable_format(&ext)
 }
 
+fn update_book_after_calibre_conversion(
+    conn: &rusqlite::Connection,
+    book_id: i64,
+    final_path: &std::path::Path,
+    output_format: &str,
+) -> crate::error::Result<()> {
+    let new_path = final_path.to_string_lossy().to_string();
+    let normalized_fmt = output_format.to_lowercase();
+    conn.execute(
+        "UPDATE books SET file_path = ?1, file_format = ?2, modified_date = CURRENT_TIMESTAMP WHERE id = ?3",
+        rusqlite::params![new_path, normalized_fmt, book_id],
+    )?;
+    Ok(())
+}
+
 /// Delete all converted EPUBs in the Shiori temp cache directory.
 ///
 /// Call this when the user clicks "Clear Cache" or on app exit.
 #[tauri::command]
 pub fn cleanup_converted_cache() -> crate::error::Result<()> {
     crate::conversion::cleanup_converted_cache().map_err(|e| ShioriError::Other(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibre_db_update_sets_modified_date_and_new_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::new(dir.path().join("calibre.db")).unwrap();
+        let conn = db.get_connection().unwrap();
+        conn.execute(
+            "INSERT INTO books (id, uuid, title, file_path, file_format, modified_date)
+             VALUES (1, 'u1', 'Book', '/tmp/book.mobi', 'mobi', '2020-01-01 00:00:00')",
+            [],
+        )
+        .unwrap();
+
+        update_book_after_calibre_conversion(&conn, 1, std::path::Path::new("/tmp/book.epub"), "EPUB")
+            .unwrap();
+
+        let (path, fmt, modified): (String, String, String) = conn
+            .query_row(
+                "SELECT file_path, file_format, modified_date FROM books WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+
+        assert_eq!(path, "/tmp/book.epub");
+        assert_eq!(fmt, "epub");
+        assert_ne!(modified, "2020-01-01 00:00:00");
+    }
 }

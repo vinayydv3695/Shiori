@@ -6,6 +6,9 @@ fn main() {
         std::path::Path::new(".env"),
     ];
     for path in &env_paths {
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
         if dotenvy::from_path(path).is_ok() {
             break;
         }
@@ -22,6 +25,7 @@ fn main() {
         ("ANILIST_ANDROID_REDIRECT_URI", "shiori://auth"),
     ];
     for &(var, default) in vars {
+        println!("cargo:rerun-if-env-changed={}", var);
         let val = std::env::var(var).unwrap_or_else(|_| default.to_string());
         println!("cargo:rustc-env={}={}", var, val);
     }

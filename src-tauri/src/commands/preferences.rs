@@ -31,6 +31,7 @@ pub struct UserPreferences {
     pub translation_target_language: String,
     pub auto_group_manga: bool,
     pub auto_translate: bool,
+    #[serde(rename = "cacheSizeLimitMB", alias = "cacheSizeLimitMb")]
     pub cache_size_limit_mb: i32,
     pub library_size_limit: i32,
     pub send_analytics: bool,
@@ -38,6 +39,16 @@ pub struct UserPreferences {
     pub debug_logging: bool,
     pub enable_cloud_sync: bool,
     pub enable_notifications: bool,
+    // Extended UI, source, cache, and goal preferences
+    pub linux_transparent_window: bool,
+    pub transparent_settings: bool,
+    pub cover_size: String,
+    pub include_nsfw: bool,
+    pub cache_clear_policy: String,
+    pub history_retention_days: i32,
+    pub daily_reading_goal_minutes: Option<i64>,
+    pub default_manga_source: Option<String>,
+    pub default_book_source: Option<String>,
     // Prowlarr integration
     pub prowlarr_enabled: bool,
     pub prowlarr_url: String,
@@ -66,6 +77,7 @@ pub struct BookPreferences {
     pub paragraph_spacing: i32,
     pub animation_speed: i32,
     pub hyphenation: bool,
+    #[serde(rename = "customCSS", alias = "customCss")]
     pub custom_css: String,
 }
 
@@ -88,6 +100,7 @@ pub struct MangaPreferences {
 pub struct TtsPreferences {
     pub voice: String,
     pub rate: f32,
+    pub pitch: f32,
     pub auto_advance: bool,
     pub highlight_color: String,
 }
@@ -110,11 +123,23 @@ pub struct OnboardingState {
 // IPC COMMANDS
 // ═══════════════════════════════════════════════════════════════
 
-/// Get all user preferences (called once on app start)
-#[tauri::command]
-pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPreferences> {
-    let conn = state.db.get_connection()?;
-    let mut prefs = conn.query_row(
+fn load_user_preferences_db(conn: &rusqlite::Connection) -> Result<UserPreferences> {
+    let daily_reading_goal_minutes: Option<i64> = conn
+        .query_row(
+            "SELECT daily_minutes_target FROM reading_goals WHERE is_active = 1 ORDER BY id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .or_else(|_| {
+            conn.query_row(
+                "SELECT daily_minutes_target FROM reading_goals WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .ok();
+
+    let prefs = conn.query_row(
         "SELECT
             theme,
             book_font_family, book_font_size, book_line_height, book_page_width,
@@ -126,7 +151,7 @@ pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPref
             auto_start, default_import_path, ui_density, accent_color,
             preferred_content_type, ui_scale, performance_mode,
             metadata_mode, auto_scan_enabled, default_manga_path,
-            tts_voice, tts_rate, tts_auto_advance, tts_highlight_color,
+            tts_voice, tts_rate, COALESCE(tts_pitch, 1.0), tts_auto_advance, tts_highlight_color,
             translation_target_language, auto_group_manga,
             COALESCE(auto_translate, 0), COALESCE(cache_size_limit_mb, 500), COALESCE(library_size_limit, 10000),
             COALESCE(send_analytics, 0), COALESCE(send_crash_reports, 0), COALESCE(debug_logging, 0),
@@ -136,7 +161,15 @@ pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPref
             COALESCE(auto_export_annotations, 0), COALESCE(annotations_export_path, ''), COALESCE(annotations_export_format, 'markdown'),
             COALESCE(enable_recycle_bin, 1),
             COALESCE(legacy_library_migration_status, 'none'),
-            anilist_token
+            anilist_token,
+            COALESCE(linux_transparent_window, 0),
+            COALESCE(transparent_settings, 0),
+            COALESCE(cover_size, 'medium'),
+            COALESCE(include_nsfw, 0),
+            COALESCE(cache_clear_policy, 'manual'),
+            COALESCE(history_retention_days, -1),
+            default_manga_source,
+            default_book_source
         FROM user_preferences WHERE id = 1",
         [],
         |row| {
@@ -178,33 +211,49 @@ pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPref
                 tts: TtsPreferences {
                     voice: row.get(30).unwrap_or_else(|_| "default".to_string()),
                     rate: row.get(31).unwrap_or(1.0),
-                    auto_advance: row.get::<_, bool>(32).unwrap_or(true),
-                    highlight_color: row.get(33).unwrap_or_else(|_| "#f3a6a68c".to_string()),
+                    pitch: row.get(32).unwrap_or(1.0),
+                    auto_advance: row.get::<_, bool>(33).unwrap_or(true),
+                    highlight_color: row.get(34).unwrap_or_else(|_| "#f3a6a68c".to_string()),
                 },
-                translation_target_language: row.get(34).unwrap_or_else(|_| "en".to_string()),
-                auto_group_manga: row.get(35).unwrap_or(true),
-                auto_translate: row.get::<_, bool>(36).unwrap_or(false),
-                cache_size_limit_mb: row.get(37).unwrap_or(500),
-                library_size_limit: row.get(38).unwrap_or(10000),
-                send_analytics: row.get::<_, bool>(39).unwrap_or(false),
-                send_crash_reports: row.get::<_, bool>(40).unwrap_or(false),
-                debug_logging: row.get::<_, bool>(41).unwrap_or(false),
-                enable_cloud_sync: row.get::<_, bool>(42).unwrap_or(false),
-                enable_notifications: row.get::<_, bool>(43).unwrap_or(true),
-                prowlarr_enabled: row.get::<_, bool>(44).unwrap_or(false),
-                prowlarr_url: row.get(45).unwrap_or_default(),
-                prowlarr_api_key: row.get(46).unwrap_or_default(),
-                prowlarr_categories: row.get(47).unwrap_or_else(|_| "[7000,8000]".to_string()),
-                discord_rpc_enabled: row.get::<_, bool>(48).unwrap_or(true),
-                auto_export_annotations: row.get::<_, bool>(49).unwrap_or(false),
-                annotations_export_path: row.get(50).unwrap_or_default(),
-                annotations_export_format: row.get(51).unwrap_or_else(|_| "markdown".to_string()),
-                enable_recycle_bin: row.get::<_, bool>(52).unwrap_or(true),
-                legacy_library_migration_status: row.get(53).unwrap_or_else(|_| "none".to_string()),
-                anilist_token: row.get(54).unwrap_or(None),
+                translation_target_language: row.get(35).unwrap_or_else(|_| "en".to_string()),
+                auto_group_manga: row.get(36).unwrap_or(true),
+                auto_translate: row.get::<_, bool>(37).unwrap_or(false),
+                cache_size_limit_mb: row.get(38).unwrap_or(500),
+                library_size_limit: row.get(39).unwrap_or(10000),
+                send_analytics: row.get::<_, bool>(40).unwrap_or(false),
+                send_crash_reports: row.get::<_, bool>(41).unwrap_or(false),
+                debug_logging: row.get::<_, bool>(42).unwrap_or(false),
+                enable_cloud_sync: row.get::<_, bool>(43).unwrap_or(false),
+                enable_notifications: row.get::<_, bool>(44).unwrap_or(true),
+                prowlarr_enabled: row.get::<_, bool>(45).unwrap_or(false),
+                prowlarr_url: row.get(46).unwrap_or_default(),
+                prowlarr_api_key: row.get(47).unwrap_or_default(),
+                prowlarr_categories: row.get(48).unwrap_or_else(|_| "[7000,8000]".to_string()),
+                discord_rpc_enabled: row.get::<_, bool>(49).unwrap_or(true),
+                auto_export_annotations: row.get::<_, bool>(50).unwrap_or(false),
+                annotations_export_path: row.get(51).unwrap_or_default(),
+                annotations_export_format: row.get(52).unwrap_or_else(|_| "markdown".to_string()),
+                enable_recycle_bin: row.get::<_, bool>(53).unwrap_or(true),
+                legacy_library_migration_status: row.get(54).unwrap_or_else(|_| "none".to_string()),
+                anilist_token: row.get(55).unwrap_or(None),
+                linux_transparent_window: row.get::<_, bool>(56).unwrap_or(false),
+                transparent_settings: row.get::<_, bool>(57).unwrap_or(false),
+                cover_size: row.get(58).unwrap_or_else(|_| "medium".to_string()),
+                include_nsfw: row.get::<_, bool>(59).unwrap_or(false),
+                cache_clear_policy: row.get(60).unwrap_or_else(|_| "manual".to_string()),
+                history_retention_days: row.get(61).unwrap_or(-1),
+                daily_reading_goal_minutes,
+                default_manga_source: row.get(62).unwrap_or(None),
+                default_book_source: row.get(63).unwrap_or(None),
             })
         },
     )?;
+
+    Ok(prefs)
+}
+
+fn load_user_preferences_with_secrets(conn: &rusqlite::Connection) -> Result<UserPreferences> {
+    let mut prefs = load_user_preferences_db(conn)?;
 
     // S-15: credentials live in the OS keyring on desktop; the DB columns are
     // the legacy fallback (pre-keyring values / keyring-less environments).
@@ -220,6 +269,13 @@ pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPref
     Ok(prefs)
 }
 
+/// Get all user preferences (called once on app start)
+#[tauri::command]
+pub async fn get_user_preferences(state: State<'_, AppState>) -> Result<UserPreferences> {
+    let conn = state.db.get_connection()?;
+    load_user_preferences_with_secrets(&conn)
+}
+
 /// Get theme synchronously (for no-flash initialization)
 #[tauri::command]
 pub async fn get_theme_sync(state: State<'_, AppState>) -> Result<String> {
@@ -233,13 +289,10 @@ pub async fn get_theme_sync(state: State<'_, AppState>) -> Result<String> {
     Ok(theme)
 }
 
-/// Update user preferences (partial update)
-#[tauri::command]
-pub async fn update_user_preferences(
-    state: State<'_, AppState>,
-    updates: serde_json::Value,
-) -> Result<()> {
-    let conn = state.db.get_connection()?;
+fn apply_user_preference_updates_db(
+    conn: &rusqlite::Connection,
+    updates: &serde_json::Value,
+) -> Result<bool> {
     let mut set_clauses = Vec::new();
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -287,7 +340,11 @@ pub async fn update_user_preferences(
             set_clauses.push("book_hyphenation = ?".to_string());
             params.push(Box::new(hyphenation));
         }
-        if let Some(custom_css) = book.get("customCSS").and_then(|v| v.as_str()) {
+        if let Some(custom_css) = book
+            .get("customCSS")
+            .or_else(|| book.get("customCss"))
+            .and_then(|v| v.as_str())
+        {
             set_clauses.push("book_custom_css = ?".to_string());
             params.push(Box::new(custom_css.to_string()));
         }
@@ -342,6 +399,10 @@ pub async fn update_user_preferences(
         if let Some(rate) = tts.get("rate").and_then(|v| v.as_f64()) {
             set_clauses.push("tts_rate = ?".to_string());
             params.push(Box::new(rate as f32));
+        }
+        if let Some(pitch) = tts.get("pitch").and_then(|v| v.as_f64()) {
+            set_clauses.push("tts_pitch = ?".to_string());
+            params.push(Box::new(pitch as f32));
         }
         if let Some(auto_advance) = tts.get("autoAdvance").and_then(|v| v.as_bool()) {
             set_clauses.push("tts_auto_advance = ?".to_string());
@@ -422,7 +483,11 @@ pub async fn update_user_preferences(
         set_clauses.push("auto_translate = ?".to_string());
         params.push(Box::new(auto_translate));
     }
-    if let Some(cache_size_limit_mb) = updates.get("cacheSizeLimitMB").and_then(|v| v.as_i64()) {
+    if let Some(cache_size_limit_mb) = updates
+        .get("cacheSizeLimitMB")
+        .or_else(|| updates.get("cacheSizeLimitMb"))
+        .and_then(|v| v.as_i64())
+    {
         set_clauses.push("cache_size_limit_mb = ?".to_string());
         params.push(Box::new(cache_size_limit_mb as i32));
     }
@@ -450,6 +515,59 @@ pub async fn update_user_preferences(
     {
         set_clauses.push("enable_notifications = ?".to_string());
         params.push(Box::new(enable_notifications));
+    }
+    if let Some(linux_transparent) = updates
+        .get("linuxTransparentWindow")
+        .and_then(|v| v.as_bool())
+    {
+        set_clauses.push("linux_transparent_window = ?".to_string());
+        params.push(Box::new(linux_transparent));
+    }
+    if let Some(transparent_settings) = updates
+        .get("transparentSettings")
+        .and_then(|v| v.as_bool())
+    {
+        set_clauses.push("transparent_settings = ?".to_string());
+        params.push(Box::new(transparent_settings));
+    }
+    if let Some(cover_size) = updates.get("coverSize").and_then(|v| v.as_str()) {
+        set_clauses.push("cover_size = ?".to_string());
+        params.push(Box::new(cover_size.to_string()));
+    }
+    if let Some(include_nsfw) = updates.get("includeNsfw").and_then(|v| v.as_bool()) {
+        set_clauses.push("include_nsfw = ?".to_string());
+        params.push(Box::new(include_nsfw));
+    }
+    if let Some(cache_clear_policy) = updates.get("cacheClearPolicy").and_then(|v| v.as_str()) {
+        set_clauses.push("cache_clear_policy = ?".to_string());
+        params.push(Box::new(cache_clear_policy.to_string()));
+    }
+    if let Some(history_retention_days) = updates
+        .get("historyRetentionDays")
+        .and_then(|v| v.as_i64())
+    {
+        set_clauses.push("history_retention_days = ?".to_string());
+        params.push(Box::new(history_retention_days as i32));
+    }
+    if let Some(default_manga_source) = updates.get("defaultMangaSource").and_then(|v| {
+        if v.is_null() {
+            Some(None)
+        } else {
+            v.as_str().map(|s| Some(s.to_string()))
+        }
+    }) {
+        set_clauses.push("default_manga_source = ?".to_string());
+        params.push(Box::new(default_manga_source));
+    }
+    if let Some(default_book_source) = updates.get("defaultBookSource").and_then(|v| {
+        if v.is_null() {
+            Some(None)
+        } else {
+            v.as_str().map(|s| Some(s.to_string()))
+        }
+    }) {
+        set_clauses.push("default_book_source = ?".to_string());
+        params.push(Box::new(default_book_source));
     }
 
     // Prowlarr settings
@@ -523,20 +641,45 @@ pub async fn update_user_preferences(
         params.push(Box::new(anilist_token));
     }
 
-    if set_clauses.is_empty() {
-        return Ok(());
+    if !set_clauses.is_empty() {
+        let sql = format!(
+            "UPDATE user_preferences SET {} WHERE id = 1",
+            set_clauses.join(", ")
+        );
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+        conn.execute(&sql, param_refs.as_slice())?;
     }
 
-    // Build and execute query
-    let sql = format!(
-        "UPDATE user_preferences SET {} WHERE id = 1",
-        set_clauses.join(", ")
-    );
+    if let Some(daily_goal) = updates
+        .get("dailyReadingGoalMinutes")
+        .and_then(|v| v.as_i64())
+    {
+        let updated = conn.execute(
+            "UPDATE reading_goals SET daily_minutes_target = ?1, updated_at = CURRENT_TIMESTAMP WHERE is_active = 1",
+            rusqlite::params![daily_goal],
+        )?;
+        if updated == 0 {
+            conn.execute(
+                "INSERT INTO reading_goals (daily_minutes_target, is_active) VALUES (?1, 1)",
+                rusqlite::params![daily_goal],
+            )?;
+        }
+    }
 
-    // Convert Box<dyn ToSql> to &dyn ToSql
-    let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+    Ok(updates
+        .get("performanceMode")
+        .and_then(|v| v.as_str())
+        .is_some())
+}
 
-    conn.execute(&sql, param_refs.as_slice())?;
+/// Update user preferences (partial update)
+#[tauri::command]
+pub async fn update_user_preferences(
+    state: State<'_, AppState>,
+    updates: serde_json::Value,
+) -> Result<()> {
+    let conn = state.db.get_connection()?;
+    let perf_mode_changed = apply_user_preference_updates_db(&conn, &updates)?;
 
     // S-15: credentials move to the OS keyring on desktop. When the keyring
     // accepts a value, the DB column is cleared (it becomes a legacy fallback
@@ -576,7 +719,7 @@ pub async fn update_user_preferences(
     // Performance mode changed: re-read it and re-apply the per-connection
     // pragmas (new value is committed — autocommit — so other connections see
     // it; every future checkout picks it up in get_connection).
-    if updates.get("performanceMode").and_then(|v| v.as_str()).is_some() {
+    if perf_mode_changed {
         state.db.apply_performance_pragmas()?;
     }
 
@@ -712,7 +855,11 @@ pub async fn set_book_preference_override(
         set_clauses.push("hyphenation = ?");
         params.push(Box::new(hyphenation));
     }
-    if let Some(custom_css) = overrides.get("customCSS").and_then(|v| v.as_str()) {
+    if let Some(custom_css) = overrides
+        .get("customCSS")
+        .or_else(|| overrides.get("customCss"))
+        .and_then(|v| v.as_str())
+    {
         set_clauses.push("custom_css = ?");
         params.push(Box::new(custom_css.to_string()));
     }
@@ -993,110 +1140,7 @@ pub struct StartupData {
 #[tauri::command]
 pub async fn get_startup_data(state: State<'_, AppState>) -> Result<StartupData> {
     let conn = state.db.get_connection()?;
-
-    // ── User preferences ──────────────────────────────────────────────────────
-    let mut preferences = conn.query_row(
-        "SELECT
-            theme,
-            book_font_family, book_font_size, book_line_height, book_page_width,
-            book_scroll_mode, book_justification, book_paragraph_spacing,
-            book_animation_speed, book_hyphenation, book_custom_css,
-            manga_mode, manga_direction, manga_margin_size, manga_fit_width,
-            manga_background_color, manga_progress_bar, manga_image_smoothing,
-            manga_preload_count, manga_gpu_acceleration,
-            auto_start, default_import_path, ui_density, accent_color,
-            preferred_content_type, ui_scale, performance_mode,
-            metadata_mode, auto_scan_enabled, default_manga_path,
-            tts_voice, tts_rate, tts_auto_advance, tts_highlight_color,
-            translation_target_language, auto_group_manga,
-            COALESCE(auto_translate, 0), COALESCE(cache_size_limit_mb, 500), COALESCE(library_size_limit, 10000),
-            COALESCE(send_analytics, 0), COALESCE(send_crash_reports, 0), COALESCE(debug_logging, 0),
-            COALESCE(enable_cloud_sync, 0), COALESCE(enable_notifications, 1),
-            COALESCE(prowlarr_enabled, 0), COALESCE(prowlarr_url, ''), COALESCE(prowlarr_api_key, ''), COALESCE(prowlarr_categories, '[7000,8000]'),
-            COALESCE(discord_rpc_enabled, 1),
-            COALESCE(auto_export_annotations, 0), COALESCE(annotations_export_path, ''), COALESCE(annotations_export_format, 'markdown'),
-            COALESCE(enable_recycle_bin, 1),
-            COALESCE(legacy_library_migration_status, 'none'),
-            anilist_token
-        FROM user_preferences WHERE id = 1",
-        [],
-        |row| {
-            Ok(UserPreferences {
-                theme: row.get(0)?,
-                book: BookPreferences {
-                    font_family: row.get(1)?,
-                    font_size: row.get(2)?,
-                    line_height: row.get(3)?,
-                    page_width: row.get(4)?,
-                    scroll_mode: row.get(5)?,
-                    justification: row.get(6)?,
-                    paragraph_spacing: row.get(7)?,
-                    animation_speed: row.get(8)?,
-                    hyphenation: row.get(9)?,
-                    custom_css: row.get(10)?,
-                },
-                manga: MangaPreferences {
-                    mode: row.get(11)?,
-                    direction: row.get(12)?,
-                    margin_size: row.get(13)?,
-                    fit_width: row.get(14)?,
-                    background_color: row.get(15)?,
-                    progress_bar: row.get(16)?,
-                    image_smoothing: row.get(17)?,
-                    preload_count: row.get(18)?,
-                    gpu_acceleration: row.get(19)?,
-                },
-                auto_start: row.get(20)?,
-                default_import_path: row.get(21)?,
-                ui_density: row.get(22)?,
-                accent_color: row.get(23)?,
-                preferred_content_type: row.get(24).unwrap_or_else(|_| "both".to_string()),
-                ui_scale: row.get(25).unwrap_or(1.0),
-                performance_mode: row.get(26).unwrap_or_else(|_| "standard".to_string()),
-                metadata_mode: row.get(27).unwrap_or_else(|_| "online".to_string()),
-                auto_scan_enabled: row.get(28).unwrap_or(true),
-                default_manga_path: row.get(29).unwrap_or(None),
-                tts: TtsPreferences {
-                    voice: row.get(30).unwrap_or_else(|_| "default".to_string()),
-                    rate: row.get(31).unwrap_or(1.0),
-                    auto_advance: row.get::<_, bool>(32).unwrap_or(true),
-                    highlight_color: row.get(33).unwrap_or_else(|_| "#f3a6a68c".to_string()),
-                },
-                translation_target_language: row.get(34).unwrap_or_else(|_| "en".to_string()),
-                auto_group_manga: row.get(35).unwrap_or(true),
-                auto_translate: row.get::<_, bool>(36).unwrap_or(false),
-                cache_size_limit_mb: row.get(37).unwrap_or(500),
-                library_size_limit: row.get(38).unwrap_or(10000),
-                send_analytics: row.get::<_, bool>(39).unwrap_or(false),
-                send_crash_reports: row.get::<_, bool>(40).unwrap_or(false),
-                debug_logging: row.get::<_, bool>(41).unwrap_or(false),
-                enable_cloud_sync: row.get::<_, bool>(42).unwrap_or(false),
-                enable_notifications: row.get::<_, bool>(43).unwrap_or(true),
-                prowlarr_enabled: row.get::<_, bool>(44).unwrap_or(false),
-                prowlarr_url: row.get(45).unwrap_or_default(),
-                prowlarr_api_key: row.get(46).unwrap_or_default(),
-                prowlarr_categories: row.get(47).unwrap_or_else(|_| "[7000,8000]".to_string()),
-                discord_rpc_enabled: row.get::<_, bool>(48).unwrap_or(true),
-                auto_export_annotations: row.get::<_, bool>(49).unwrap_or(false),
-                annotations_export_path: row.get(50).unwrap_or_default(),
-                annotations_export_format: row.get(51).unwrap_or_else(|_| "markdown".to_string()),
-                enable_recycle_bin: row.get::<_, bool>(52).unwrap_or(true),
-                legacy_library_migration_status: row.get(53).unwrap_or_else(|_| "none".to_string()),
-                anilist_token: row.get(54).unwrap_or(None),
-            })
-        },
-    )?;
-
-    // S-15: credentials live in the OS keyring on desktop; the DB columns are
-    // the legacy fallback (pre-keyring values / keyring-less environments).
-    if let Some(token) = secret_store::get("anilist_token")? {
-        preferences.anilist_token = Some(token);
-    }
-    if let Some(key) = secret_store::get("prowlarr_api_key")? {
-        if !key.is_empty() {
-            preferences.prowlarr_api_key = key;
-        }
-    }
+    let preferences = load_user_preferences_with_secrets(&conn)?;
 
     // ── Book preference overrides ─────────────────────────────────────────────
     let book_overrides = {
@@ -1244,13 +1288,7 @@ pub async fn get_startup_data(state: State<'_, AppState>) -> Result<StartupData>
     });
 
     // ── Reading goal (best-effort) ────────────────────────────────────────────
-    let reading_goal_minutes: Option<i64> = conn
-        .query_row(
-            "SELECT daily_minutes_target FROM reading_goals WHERE id = 1",
-            [],
-            |row| row.get(0),
-        )
-        .ok();
+    let reading_goal_minutes = preferences.daily_reading_goal_minutes;
 
     Ok(StartupData {
         preferences,
@@ -1305,4 +1343,90 @@ pub async fn torrent_network_set_config(
         rusqlite::params![config.proxy_url, config.timeout_seconds, config.max_retries,],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_preferences_serde_renames_and_db_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::new(dir.path().join("prefs.db")).unwrap();
+        let conn = db.get_connection().unwrap();
+
+        let updates = json!({
+            "book": {
+                "customCSS": "p { line-height: 1.8; }"
+            },
+            "tts": {
+                "pitch": 1.25
+            },
+            "cacheSizeLimitMB": 2048,
+            "linuxTransparentWindow": true,
+            "transparentSettings": true,
+            "coverSize": "large",
+            "includeNsfw": true,
+            "cacheClearPolicy": "weekly",
+            "historyRetentionDays": 30,
+            "dailyReadingGoalMinutes": 45,
+            "defaultMangaSource": "mangadex",
+            "defaultBookSource": "libgen"
+        });
+
+        apply_user_preference_updates_db(&conn, &updates).unwrap();
+        let loaded = load_user_preferences_db(&conn).unwrap();
+
+        assert_eq!(loaded.book.custom_css, "p { line-height: 1.8; }");
+        assert!((loaded.tts.pitch - 1.25).abs() < 1e-5);
+        assert_eq!(loaded.cache_size_limit_mb, 2048);
+        assert!(loaded.linux_transparent_window);
+        assert!(loaded.transparent_settings);
+        assert_eq!(loaded.cover_size, "large");
+        assert!(loaded.include_nsfw);
+        assert_eq!(loaded.cache_clear_policy, "weekly");
+        assert_eq!(loaded.history_retention_days, 30);
+        assert_eq!(loaded.daily_reading_goal_minutes, Some(45));
+        assert_eq!(loaded.default_manga_source.as_deref(), Some("mangadex"));
+        assert_eq!(loaded.default_book_source.as_deref(), Some("libgen"));
+
+        // Verify JSON serialization emits exact frontend field names
+        let serialized = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(serialized["cacheSizeLimitMB"], json!(2048));
+        assert!(serialized.get("cacheSizeLimitMb").is_none());
+        assert_eq!(
+            serialized["book"]["customCSS"],
+            json!("p { line-height: 1.8; }")
+        );
+        assert!(serialized["book"].get("customCss").is_none());
+        assert_eq!(serialized["linuxTransparentWindow"], json!(true));
+        assert_eq!(serialized["transparentSettings"], json!(true));
+        assert_eq!(serialized["coverSize"], json!("large"));
+        assert_eq!(serialized["includeNsfw"], json!(true));
+        assert_eq!(serialized["cacheClearPolicy"], json!("weekly"));
+        assert_eq!(serialized["historyRetentionDays"], json!(30));
+        assert_eq!(serialized["dailyReadingGoalMinutes"], json!(45));
+        assert_eq!(serialized["defaultMangaSource"], json!("mangadex"));
+        assert_eq!(serialized["defaultBookSource"], json!("libgen"));
+
+        // Round-trip deserialize back into UserPreferences
+        let deserialized: UserPreferences = serde_json::from_value(serialized).unwrap();
+        assert_eq!(deserialized.cache_size_limit_mb, 2048);
+        assert_eq!(deserialized.book.custom_css, "p { line-height: 1.8; }");
+        assert!((deserialized.tts.pitch - 1.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_daily_reading_goal_updates_even_when_only_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::new(dir.path().join("goal.db")).unwrap();
+        let conn = db.get_connection().unwrap();
+
+        let updates = json!({ "dailyReadingGoalMinutes": 90 });
+        apply_user_preference_updates_db(&conn, &updates).unwrap();
+
+        let loaded = load_user_preferences_db(&conn).unwrap();
+        assert_eq!(loaded.daily_reading_goal_minutes, Some(90));
+    }
 }

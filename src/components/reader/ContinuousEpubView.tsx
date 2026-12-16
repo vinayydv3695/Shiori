@@ -19,6 +19,7 @@ interface ContinuousEpubViewProps {
   widthClass: string;
   isFocusMode: boolean;
   searchTerm?: string | null;
+  navigationKey?: number;
   scrollRef?: React.RefObject<HTMLDivElement | null>;
   contentRef?: React.RefObject<HTMLDivElement | null>;
   onScroll?: (e: React.UIEvent<HTMLDivElement>) => void;
@@ -44,6 +45,7 @@ export function ContinuousEpubView({
   widthClass,
   isFocusMode,
   searchTerm,
+  navigationKey,
   scrollRef,
   contentRef,
   onScroll,
@@ -114,6 +116,10 @@ export function ContinuousEpubView({
 
   const prevSearchTermRef = useRef(searchTerm);
   const prevBookIdRef = useRef(bookId);
+  const prevNavigationKeyRef = useRef(navigationKey);
+  const pendingSearchScrollRef = useRef(false);
+  const isLoadingInitialRef = useRef(false);
+  const scrollSuppressUntilRef = useRef(0);
 
   // K3-007: Load a chapter through the shared LRU cache (module-level in
   // PremiumEpubReader). Re-visiting a chapter after window eviction hits the
@@ -138,20 +144,43 @@ export function ContinuousEpubView({
     }
   };
 
-  // Initial load
+  // Initial load and explicit external jumps
   useEffect(() => {
     let active = true;
 
     const isDifferentBook = prevBookIdRef.current !== bookId;
     const isDifferentSearch = prevSearchTermRef.current !== searchTerm;
-    const isAlreadyLoaded = !isDifferentBook && !isDifferentSearch && chaptersRef.current.some(c => c.index === initialChapterIndex);
+    const isExplicitJump = navigationKey !== undefined && prevNavigationKeyRef.current !== navigationKey;
+    prevNavigationKeyRef.current = navigationKey;
+
+    const isAlreadyLoaded =
+      !isDifferentBook &&
+      !isDifferentSearch &&
+      chaptersRef.current.some(c => c.index === initialChapterIndex);
 
     if (isAlreadyLoaded) {
+      // Normal scroll-triggered commit from IntersectionObserver feeds back
+      // initialChapterIndex === activeChapterIndexRef.current: never yank scroll.
+      if (!isExplicitJump && initialChapterIndex === activeChapterIndexRef.current) {
+        return;
+      }
+
+      if (commitTimerRef.current !== null) {
+        clearTimeout(commitTimerRef.current);
+        commitTimerRef.current = null;
+      }
+      pendingActiveIdxRef.current = null;
+      scrollSuppressUntilRef.current = Date.now() + 500;
+      activeChapterIndexRef.current = initialChapterIndex;
+      setActiveChapterIndex(initialChapterIndex);
+
       const targetEl = chapterRefs.current.get(initialChapterIndex);
       if (targetEl && containerRef.current) {
         if (searchTerm?.trim()) {
+          pendingSearchScrollRef.current = false;
           scrollCanvasToSearchTerm(containerRef.current, searchTerm, { searchRoot: targetEl });
         } else {
+          pendingSearchScrollRef.current = false;
           targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }
       }
@@ -160,66 +189,76 @@ export function ContinuousEpubView({
 
     prevBookIdRef.current = bookId;
     prevSearchTermRef.current = searchTerm;
+    pendingSearchScrollRef.current = Boolean(searchTerm?.trim());
+    isLoadingInitialRef.current = true;
 
     const loadInitial = async () => {
-      let targetIndex = initialChapterIndex;
-      let ch1 = await fetchChapter(targetIndex);
+      try {
+        let targetIndex = initialChapterIndex;
+        let ch1 = await fetchChapter(targetIndex);
 
-      if (!ch1 && metadata.total_chapters > 1) {
-        // Search forward for first non-blank chapter
-        for (let i = targetIndex + 1; i < metadata.total_chapters; i++) {
-          ch1 = await fetchChapter(i);
-          if (ch1) {
-            targetIndex = i;
-            break;
-          }
-        }
-        // If not found, search backward
-        if (!ch1) {
-          for (let i = targetIndex - 1; i >= 0; i--) {
+        if (!ch1 && metadata.total_chapters > 1) {
+          // Search forward for first non-blank chapter
+          for (let i = targetIndex + 1; i < metadata.total_chapters; i++) {
             ch1 = await fetchChapter(i);
             if (ch1) {
               targetIndex = i;
               break;
             }
           }
+          // If not found, search backward
+          if (!ch1) {
+            for (let i = targetIndex - 1; i >= 0; i--) {
+              ch1 = await fetchChapter(i);
+              if (ch1) {
+                targetIndex = i;
+                break;
+              }
+            }
+          }
         }
-      }
 
-      if (!active) return;
+        if (!active) return;
 
-      if (!ch1) {
-        try {
-          const rawCh = await loadProcessedChapter(bookId, initialChapterIndex, searchTerm);
-          ch1 = {
-            index: initialChapterIndex,
-            content: rawCh.content || `<div class="epub-empty-book-notice" style="display:flex;align-items:center;justify-content:center;min-height:50vh;color:var(--text-secondary);font-size:15px;text-align:center;padding:2rem;"><p>This book does not contain any readable content.</p></div>`,
-          };
-          targetIndex = initialChapterIndex;
-        } catch {
-          return;
+        if (!ch1) {
+          try {
+            const rawCh = await loadProcessedChapter(bookId, initialChapterIndex, searchTerm);
+            ch1 = {
+              index: initialChapterIndex,
+              content: rawCh.content || `<div class="epub-empty-book-notice" style="display:flex;align-items:center;justify-content:center;min-height:50vh;color:var(--text-secondary);font-size:15px;text-align:center;padding:2rem;"><p>This book does not contain any readable content.</p></div>`,
+            };
+            targetIndex = initialChapterIndex;
+          } catch {
+            return;
+          }
         }
-      }
 
-      if (targetIndex !== initialChapterIndex) {
+        if (!active) return;
+
         setActiveChapterIndex(targetIndex);
         activeChapterIndexRef.current = targetIndex;
-        onChapterChangeRef.current(targetIndex);
-      }
+        if (targetIndex !== initialChapterIndex) {
+          onChapterChangeRef.current(targetIndex);
+        }
 
-      // Fix: Do NOT eagerly preload ch N+1 here. Putting it in the DOM before
-      // the initial scroll settles causes the IntersectionObserver to fire with
-      // ch N+1 as the "most visible" chapter, which overwrites the saved position
-      // and causes the reader to jump 1–2 chapters ahead on reopen.
-      // ch N+1 will load naturally via loadMoreChapters when the user scrolls.
-      setChapters([ch1]);
-      hasAppliedInitialScroll.current = false;
-      initialScrollSettledRef.current = false;
+        // Fix: Do NOT eagerly preload ch N+1 here. Putting it in the DOM before
+        // the initial scroll settles causes the IntersectionObserver to fire with
+        // ch N+1 as the "most visible" chapter, which overwrites the saved position
+        // and causes the reader to jump 1–2 chapters ahead on reopen.
+        // ch N+1 will load naturally via loadMoreChapters when the user scrolls.
+        setChapters([ch1]);
+        hasAppliedInitialScroll.current = false;
+        initialScrollSettledRef.current = false;
+      } finally {
+        if (active) {
+          isLoadingInitialRef.current = false;
+        }
+      }
     };
     loadInitial();
     
     return () => { active = false; };
-  }, [bookId, initialChapterIndex, metadata.total_chapters, searchTerm]);
+  }, [bookId, initialChapterIndex, metadata.total_chapters, searchTerm, navigationKey]);
 
   // Unload chapters outside the window around the active chapter, freeing their
   // DOM and processed HTML strings. loadMoreChapters reloads them on demand when
@@ -255,21 +294,8 @@ export function ContinuousEpubView({
   // Handle scroll anchoring and initial scroll
   const hasAppliedInitialScroll = useRef(false);
   // Guard: IntersectionObserver must not fire onChapterChange until the initial
-  // scroll position has stabilised. Set to true 300ms after scroll is applied.
+  // scroll position has stabilised. Set to true 350ms after scroll is applied.
   const initialScrollSettledRef = useRef(false);
-  const previousRequestedChapterRef = useRef(initialChapterIndex);
-
-  // Parent-level chapter navigation: only reset initial scroll if requested
-  // chapter is far away (e.g. from TOC/sidebar) and not sequentially scrolled into.
-  useLayoutEffect(() => {
-    if (previousRequestedChapterRef.current === initialChapterIndex) return;
-    const prevReq = previousRequestedChapterRef.current;
-    previousRequestedChapterRef.current = initialChapterIndex;
-    if (initialChapterIndex !== activeChapterIndexRef.current && Math.abs(initialChapterIndex - prevReq) > 1) {
-      activeChapterIndexRef.current = initialChapterIndex;
-      hasAppliedInitialScroll.current = false;
-    }
-  }, [initialChapterIndex]);
 
   useLayoutEffect(() => {
     if (chapters.length === 0 || !containerRef.current) return;
@@ -325,24 +351,39 @@ export function ContinuousEpubView({
 
   // Scroll to search highlight / dialogue line when search term is set/updated
   useEffect(() => {
-    if (!searchTerm?.trim()) return;
+    if (!searchTerm?.trim() || !pendingSearchScrollRef.current) return;
 
     let cancelled = false;
     let attempts = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const tryScrollToSearch = () => {
       if (cancelled) return;
       const container = containerRef.current;
       if (!container) return;
 
-      const targetChapterEl = chapterRefs.current.get(initialChapterIndex) || container;
-      const scrolled = scrollCanvasToSearchTerm(container, searchTerm, { searchRoot: targetChapterEl });
+      if (isLoadingInitialRef.current) {
+        if (attempts < 40) {
+          attempts++;
+          retryTimer = setTimeout(tryScrollToSearch, 50);
+        }
+        return;
+      }
 
-      if (scrolled) return;
+      const targetChapterEl = chapterRefs.current.get(initialChapterIndex);
+      if (targetChapterEl) {
+        const scrolled = scrollCanvasToSearchTerm(container, searchTerm, { searchRoot: targetChapterEl });
+        if (scrolled) {
+          pendingSearchScrollRef.current = false;
+          return;
+        }
+      }
 
       if (attempts < 20) {
         attempts++;
-        setTimeout(tryScrollToSearch, 50);
+        retryTimer = setTimeout(tryScrollToSearch, 50);
+      } else {
+        pendingSearchScrollRef.current = false;
       }
     };
 
@@ -350,8 +391,9 @@ export function ContinuousEpubView({
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      if (retryTimer !== null) clearTimeout(retryTimer);
     };
-  }, [searchTerm, initialChapterIndex, chapters]);
+  }, [searchTerm, initialChapterIndex, chapters, navigationKey]);
 
   // Setup IntersectionObserver to track active chapter and trigger lazy loading
   useEffect(() => {
@@ -406,10 +448,14 @@ export function ContinuousEpubView({
         }
       }
 
-      // Only fire onChapterChange once the initial scroll has fully settled.
-      // Firing before settlement overwrites the saved DB position with ch N+1
-      // (the eagerly-loaded next chapter) causing the 2-chapter-ahead jump bug.
-      if (maxVisibleHeight > 0 && mostVisibleIdx !== activeChapterIndexRef.current && initialScrollSettledRef.current) {
+      // Only fire onChapterChange once the initial scroll has fully settled and
+      // we aren't in the middle of an explicit smooth-scroll chapter jump.
+      if (
+        maxVisibleHeight > 0 &&
+        mostVisibleIdx !== activeChapterIndexRef.current &&
+        initialScrollSettledRef.current &&
+        Date.now() >= scrollSuppressUntilRef.current
+      ) {
         scheduleCommit(mostVisibleIdx);
       }
     };

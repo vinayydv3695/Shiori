@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use crate::error::{Result, ShioriError};
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    challenge, health_from_error, safe_redirect_policy, Chapter, ContentType, Page, SearchResponse,
+    SearchResult, Source, SourceHealth, SourceMeta,
 };
 
 const DEFAULT_MANGADEX_API_BASE: &str = "https://api.mangadex.org";
@@ -28,6 +29,7 @@ impl MangaDexSource {
             .default_headers(headers)
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(safe_redirect_policy())
             .pool_idle_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(0)
             .build()
@@ -43,6 +45,39 @@ impl MangaDexSource {
         })
     }
 
+    async fn send_json<T: serde::de::DeserializeOwned>(&self, url: &str, op: &str) -> Result<T> {
+        let resp = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| ShioriError::Other(format!("MangaDex {op} request failed: {e}")))?;
+
+        let status = resp.status();
+        let body = resp.text().await.map_err(|e| {
+            ShioriError::Other(format!("MangaDex {op} body read failed: {e}"))
+        })?;
+        Self::parse_checked_json(status, &body, op)
+    }
+
+    fn parse_checked_json<T: serde::de::DeserializeOwned>(
+        status: reqwest::StatusCode,
+        body: &str,
+        op: &str,
+    ) -> Result<T> {
+        if let Some(err) = challenge::detect_challenge(status, body) {
+            return Err(ShioriError::Source(err));
+        }
+        if !status.is_success() {
+            let truncated: String = body.chars().take(500).collect();
+            return Err(ShioriError::Other(format!(
+                "MangaDex {op} API returned HTTP {status}: {truncated}"
+            )));
+        }
+        serde_json::from_str(body)
+            .map_err(|e| ShioriError::Other(format!("MangaDex {op} parse failed: {e}")))
+    }
+
     async fn get_tags(&self) -> Result<HashMap<String, String>> {
         {
             let cache = self.tags_cache.read().await;
@@ -52,15 +87,7 @@ impl MangaDexSource {
         }
 
         let url = format!("{}/manga/tag", self.api_base);
-        let resp: serde_json::Value = self
-            .client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Failed to fetch MangaDex tags: {}", e)))?
-            .json()
-            .await
-            .map_err(|e| ShioriError::Other(format!("Failed to parse MangaDex tags: {}", e)))?;
+        let resp: serde_json::Value = self.send_json(&url, "tags").await?;
 
         let mut tags = HashMap::new();
         if let Some(data) = resp.get("data").and_then(|d| d.as_array()) {
@@ -126,15 +153,7 @@ impl Source for MangaDexSource {
             self.api_base, q, safe_limit, offset
         );
 
-        let response: MangaDexMangaResponse = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex search request failed: {}", e)))?
-            .json()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex search parse failed: {}", e)))?;
+        let response: MangaDexMangaResponse = self.send_json(&url, "search").await?;
 
         let items = response
             .data
@@ -303,15 +322,7 @@ impl Source for MangaDexSource {
             self.api_base, safe_limit, offset, filter_params, order_param
         );
 
-        let response: MangaDexMangaResponse = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex browse request failed: {}", e)))?
-            .json()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex browse parse failed: {}", e)))?;
+        let response: MangaDexMangaResponse = self.send_json(&url, "browse").await?;
 
         Ok(response
             .data
@@ -382,7 +393,10 @@ impl Source for MangaDexSource {
             let status = resp.status();
             let body = resp.text().await.unwrap_or_default();
 
-            // Check HTTP-level errors before consuming the body
+            // Check HTTP-level / challenge errors before consuming JSON
+            if let Some(err) = challenge::detect_challenge(status, &body) {
+                return Err(ShioriError::Source(err));
+            }
             if !status.is_success() {
                 let truncated_body: String = body.chars().take(500).collect();
                 return Err(ShioriError::Other(format!(
@@ -451,15 +465,7 @@ impl Source for MangaDexSource {
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
         let url = format!("{}/at-home/server/{}", self.api_base, chapter_id);
-        let response: MangaDexAtHomeResponse = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex pages request failed: {}", e)))?
-            .json()
-            .await
-            .map_err(|e| ShioriError::Other(format!("MangaDex pages parse failed: {}", e)))?;
+        let response: MangaDexAtHomeResponse = self.send_json(&url, "pages").await?;
 
         Ok(response
             .chapter
@@ -474,6 +480,75 @@ impl Source for MangaDexSource {
                 ),
             })
             .collect())
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let url = format!("{}/ping", self.api_base);
+        match self.client.get(&url).send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if let Some(err) = challenge::detect_challenge(status, &body) {
+                    return Ok(health_from_error(&ShioriError::Source(err)));
+                }
+                Ok(if status.is_success() {
+                    SourceHealth::Available
+                } else {
+                    SourceHealth::Unavailable
+                })
+            }
+            Err(e) => Ok(health_from_error(&ShioriError::Other(e.to_string()))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MangaDexSource;
+
+    #[test]
+    fn parse_checked_json_rejects_non_2xx_and_rate_limits_before_json() {
+        let rate_err = MangaDexSource::parse_checked_json::<serde_json::Value>(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            r#"{"errors":[{"status":429}]}"#,
+            "search",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            rate_err,
+            crate::error::ShioriError::Source(crate::sources::SourceError::RateLimited)
+        ));
+
+        let not_found_err = MangaDexSource::parse_checked_json::<serde_json::Value>(
+            reqwest::StatusCode::NOT_FOUND,
+            r#"{"result":"error"}"#,
+            "pages",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            not_found_err,
+            crate::error::ShioriError::Source(crate::sources::SourceError::NotFound)
+        ));
+
+        let server_err = MangaDexSource::parse_checked_json::<serde_json::Value>(
+            reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            r#"{"result":"error"}"#,
+            "pages",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            server_err,
+            crate::error::ShioriError::Source(crate::sources::SourceError::Network)
+        ));
+
+        let http_err = MangaDexSource::parse_checked_json::<serde_json::Value>(
+            reqwest::StatusCode::BAD_REQUEST,
+            r#"{"result":"error"}"#,
+            "pages",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(http_err.contains("400"));
     }
 }
 

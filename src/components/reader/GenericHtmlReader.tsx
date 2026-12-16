@@ -3,6 +3,7 @@ import { api, isAndroid } from '@/lib/tauri';
 import type { BookMetadata } from '@/lib/tauri';
 import { ChevronLeft, ChevronRight, Loader2, AlertCircle } from '@/components/icons';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import { useReadingSettings, useReaderUIStore } from '@/store/premiumReaderStore';
 import { usePreferencesStore } from '@/store/preferencesStore';
 import { useToastStore } from '@/store/toastStore';
@@ -213,7 +214,7 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
 
         } catch (err) {
             logger.error('[GenericHtmlReader] Error loading book:', err);
-            setError(err instanceof Error ? err.message : `Failed to load ${format.toUpperCase()} file`);
+            setError(getErrorMessage(err) || `Failed to load ${format.toUpperCase()} file`);
             setIsLoading(false);
         }
     }, [bookId, bookPath, format, supportedProgressPrefixes, restoreProgress]);
@@ -271,7 +272,7 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
         onClose();
     }, [flushProgressNow, onClose]);
 
-    const goToChapter = async (index: number, searchTerm?: string | null) => {
+    const goToChapter = useCallback(async (index: number, searchTerm?: string | null) => {
         if (index < 0 || index >= totalChapters) return;
 
         // If jumping to a scene in the current chapter, scroll immediately
@@ -308,10 +309,15 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
         } catch (err) {
             logger.error('[GenericHtmlReader] Error loading chapter:', err);
         }
-    };
+    }, [bookId, currentChapter, totalChapters]);
 
-    const nextChapter = () => goToChapter(currentChapter + 1);
-    const prevChapter = () => goToChapter(currentChapter - 1);
+    const nextChapter = useCallback(() => {
+        void goToChapter(currentChapter + 1);
+    }, [goToChapter, currentChapter]);
+
+    const prevChapter = useCallback(() => {
+        void goToChapter(currentChapter - 1);
+    }, [goToChapter, currentChapter]);
 
     // Setup scroll event listener for continuous progress tracking
     const handleScroll = useCallback(() => {
@@ -551,9 +557,9 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
             lastTouchNavigationRef.current = Date.now();
             triggerHaptic(12);
             if (dx < 0 && currentChapter < totalChapters - 1) {
-                setCurrentChapter(c => c + 1);
+                nextChapter();
             } else if (dx > 0 && currentChapter > 0) {
-                setCurrentChapter(c => c - 1);
+                prevChapter();
             }
             return;
         }
@@ -567,11 +573,11 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
             if (tapRatio < 0.25 && currentChapter > 0) {
                 lastTouchNavigationRef.current = Date.now();
                 triggerHaptic(10);
-                setCurrentChapter(c => c - 1);
+                prevChapter();
             } else if (tapRatio > 0.75 && currentChapter < totalChapters - 1) {
                 lastTouchNavigationRef.current = Date.now();
                 triggerHaptic(10);
-                setCurrentChapter(c => c + 1);
+                nextChapter();
             } else {
                 triggerHaptic(8);
                 const uiStore = useReaderUIStore.getState();
@@ -582,7 +588,7 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
                 }
             }
         }
-    }, [currentChapter, totalChapters]);
+    }, [currentChapter, totalChapters, nextChapter, prevChapter]);
 
     const handleContainerClick = useCallback((e: React.MouseEvent) => {
         if (isSelectionOrNoteActive()) return;
@@ -662,7 +668,7 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
                 format={format}
                 onClose={handleClose}
                 currentChapterIndex={currentChapter}
-                onNavigateToChapter={(idx) => setCurrentChapter(idx)}
+                onNavigateToChapter={(idx) => void goToChapter(idx)}
                 rightExtra={
                     <>
                         <ReaderTooltip content="Search in book">
@@ -763,6 +769,7 @@ export function GenericHtmlReader({ bookPath, bookId, format, readerContent, onC
             <PremiumSidebar
                 bookId={bookId}
                 currentIndex={currentChapter}
+                format={format}
                 onNavigate={(totalChapters > 1
                     ? goToChapter
                     : (() => { /* no navigation needed */ })) as SidebarNavigateHandler}

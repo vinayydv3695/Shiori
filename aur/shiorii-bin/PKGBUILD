@@ -5,7 +5,7 @@ pkgrel=1
 pkgdesc="Modern offline-first eBook library manager built with Tauri, React, and Rust"
 arch=('x86_64')
 url="https://github.com/vinayydv3695/Shiori-releases"
-license=('MIT')
+license=('GPL-3.0-only')
 depends=(
     'webkit2gtk-4.1'
     'gtk3'

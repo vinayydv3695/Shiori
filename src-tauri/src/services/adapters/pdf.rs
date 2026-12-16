@@ -367,15 +367,60 @@ impl BookFormatAdapter for PdfFormatAdapter {
 
     async fn convert_to(
         &self,
-        _source: &Path,
-        _target: &Path,
+        source: &Path,
+        target: &Path,
         target_format: &str,
     ) -> FormatResult<ConversionResult> {
-        // Text extraction not implemented yet
-        Err(FormatError::ConversionNotSupported {
-            from: "pdf".to_string(),
-            to: target_format.to_string(),
-        })
+        let start = std::time::Instant::now();
+        match target_format {
+            "txt" => {
+                let source_path = source.to_path_buf();
+                let text = tokio::task::spawn_blocking(move || Self::extract_content(&source_path))
+                    .await
+                    .map_err(|e| FormatError::ConversionError(format!("Task error: {}", e)))??;
+                fs::write(target, text.as_bytes()).await?;
+                let output_size = fs::metadata(target).await?.len();
+                Ok(ConversionResult {
+                    success: true,
+                    output_path: target.to_path_buf(),
+                    output_size,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    warnings: Vec::new(),
+                })
+            }
+            "epub" => {
+                let meta = self.extract_metadata(source).await?;
+                let source_path = source.to_path_buf();
+                let text = tokio::task::spawn_blocking(move || Self::extract_content(&source_path))
+                    .await
+                    .map_err(|e| FormatError::ConversionError(format!("Task error: {}", e)))??;
+                let mut builder = crate::services::epub_builder::EpubBuilder::new().metadata(
+                    crate::services::epub_builder::EpubMetadata {
+                        title: meta.title,
+                        authors: meta.authors,
+                        language: meta.language.unwrap_or_else(|| "en".to_string()),
+                        description: meta.description,
+                        ..Default::default()
+                    },
+                );
+                for (title, body) in crate::services::epub_builder::split_text_into_chapters(&text) {
+                    builder.add_chapter(title, body);
+                }
+                builder.generate(target).await?;
+                let output_size = fs::metadata(target).await?.len();
+                Ok(ConversionResult {
+                    success: true,
+                    output_path: target.to_path_buf(),
+                    output_size,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    warnings: Vec::new(),
+                })
+            }
+            _ => Err(FormatError::ConversionNotSupported {
+                from: "pdf".to_string(),
+                to: target_format.to_string(),
+            }),
+        }
     }
 
     fn capabilities(&self) -> FormatCapabilities {
@@ -466,5 +511,15 @@ mod tests {
         assert!(adapter.can_convert_to("txt"));
         assert!(adapter.can_convert_to("epub"));
         assert!(!adapter.can_convert_to("mobi"));
+    }
+
+    #[tokio::test]
+    async fn test_convert_to_unsupported_returns_error() {
+        let adapter = PdfFormatAdapter::new();
+        let err = adapter
+            .convert_to(Path::new("/tmp/a.pdf"), Path::new("/tmp/a.mobi"), "mobi")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FormatError::ConversionNotSupported { .. }));
     }
 }

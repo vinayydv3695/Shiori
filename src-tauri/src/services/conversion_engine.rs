@@ -883,7 +883,9 @@ impl ConversionEngine {
                 "pre", "tr", "section", "article",
             ];
             let mut full_text = String::new();
-            while doc.go_next() {
+            let num_chapters = doc.get_num_chapters();
+            for i in 0..num_chapters {
+                let _ = doc.set_current_chapter(i);
                 if let Some((content_bytes, _mime_type)) = doc.get_current() {
                     let html = String::from_utf8_lossy(&content_bytes);
                     Self::rcdom_walk_for_text(html.as_ref(), BLOCK, &mut full_text);
@@ -1352,12 +1354,13 @@ impl ConversionEngine {
         let line_height = Mm(5.0);
         let page_bottom = Mm(BOTTOM_Y);
         let mut page_number = 1usize;
-        let last_page_index = page1;
+        let mut last_page_index = page1;
 
         // New page helper — inlined (printpdf refs are value-based).
         macro_rules! new_page {
             () => {{
                 let (new_p, new_l) = pdf_doc.add_page(Mm(PAGE_W), Mm(PAGE_H), "Layer 1");
+                last_page_index = new_p;
                 current_layer = pdf_doc.get_page(new_p).get_layer(new_l);
                 current_y = Mm(TOP_Y);
                 // page number footer on the fresh page
@@ -1705,5 +1708,57 @@ mod tests {
         assert!(titles
             .iter()
             .any(|t| t.contains("Chapter 1") || t.contains("CHAPTER 2")));
+    }
+
+    #[tokio::test]
+    async fn test_epub_to_txt_includes_spine_index_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let epub_path = dir.path().join("spine0.epub");
+        let txt_path = dir.path().join("spine0.txt");
+
+        let mut builder = EpubBuilder::new().metadata(EpubMetadata {
+            title: "Spine Zero Test".to_string(),
+            ..Default::default()
+        });
+        builder.add_chapter("Chapter Zero".to_string(), "First chapter spine zero text.".to_string());
+        builder.add_chapter("Chapter One".to_string(), "Second chapter spine one text.".to_string());
+        builder.generate(&epub_path).await.unwrap();
+
+        ConversionEngine::epub_to_txt(&epub_path, &txt_path)
+            .await
+            .unwrap();
+
+        let txt = std::fs::read_to_string(&txt_path).unwrap();
+        assert!(
+            txt.contains("First chapter spine zero text"),
+            "spine index 0 text missing from epub_to_txt output: {txt}"
+        );
+        assert!(txt.contains("Second chapter spine one text"));
+    }
+
+    #[tokio::test]
+    async fn test_epub_to_pdf_updates_bookmarks_across_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let epub_path = dir.path().join("multipage.epub");
+        let pdf_path = dir.path().join("multipage.pdf");
+
+        let mut builder = EpubBuilder::new().metadata(EpubMetadata {
+            title: "Multi Page PDF".to_string(),
+            ..Default::default()
+        });
+        let long_chapter = (0..120)
+            .map(|i| format!("Line {} of chapter one with enough text to overflow page one.", i))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        builder.add_chapter("Chapter 1".to_string(), long_chapter);
+        builder.add_chapter("Chapter 2".to_string(), "Second chapter starts on a later page.".to_string());
+        builder.generate(&epub_path).await.unwrap();
+
+        ConversionEngine::epub_to_pdf(&epub_path, &pdf_path)
+            .await
+            .unwrap();
+
+        let doc = lopdf::Document::load(&pdf_path).unwrap();
+        assert!(doc.get_pages().len() >= 2, "expected multiple PDF pages");
     }
 }

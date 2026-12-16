@@ -8,6 +8,7 @@ import { Input } from '../ui/input'
 import { usePreferencesStore } from '../../store/preferencesStore'
 import { useToast } from '../../store/toastStore'
 import { logger } from '../../lib/logger'
+import { getErrorMessage } from '@/lib/errors'
 import { AppTooltip } from '@/components/ui/tooltip'
 
 interface ProwlarrSearchProps {
@@ -98,7 +99,7 @@ export const ProwlarrSearch = ({ open, onOpenChange, bookTitle, bookAuthor }: Pr
       }
     } catch (err) {
       logger.error('Prowlarr search failed:', err)
-      setError(err instanceof Error ? err.message : 'Search failed')
+      setError(getErrorMessage(err))
     } finally {
       setLoading(false)
     }
@@ -138,7 +139,7 @@ export const ProwlarrSearch = ({ open, onOpenChange, bookTitle, bookAuthor }: Pr
       }
     } catch (err) {
       logger.error('Prowlarr grab failed:', err)
-      toast.error('Grab failed', err instanceof Error ? err.message : 'Unknown error')
+      toast.error('Grab failed', getErrorMessage(err))
     } finally {
       setGrabbingGuid(null)
     }

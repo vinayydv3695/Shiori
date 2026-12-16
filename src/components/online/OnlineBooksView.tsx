@@ -17,7 +17,6 @@ import { useLibraryStore } from '@/store/libraryStore';
 import { useToast } from '@/store/toastStore';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { DownloadsButton } from './DownloadQueuePanel';
-import { useBookOpen } from '@/hooks/useBookOpen';
 import { invoke } from '@tauri-apps/api/core';
 import { api } from '@/lib/tauri';
 import { getErrorMessage } from '@/lib/errors';
@@ -216,68 +215,6 @@ export function OnlineBooksView() {
         error: message,
       });
         showErrorToast(book.source === 'libgen' ? 'LibGen Download Failed' : 'Download Failed', message);
-    }
-  };
-
-  // Smart Streaming / Read Now
-  const handleReadNow = async (book: PreviewBook) => {
-    const isSerial = book.downloadMode === 'serialEpub';
-    const targetId = isSerial ? `${book.source}:${book.contentId || book.downloadUrl}` : (book.contentId || book.downloadUrl);
-    try {
-      if (isSerial && (book.source === 'royalroad' || book.source === 'scribblehub')) {
-        await handleDownload(book);
-        return;
-      }
-      showSuccessToast('Buffering...', `Preparing ${book.title} for reading`);
-      useOnlineDownloadStore.getState().registerDownload(targetId, book.title, 'bytes', book.source === 'libgen');
-      useOnlineDownloadStore.getState().setDownload(targetId, {
-        target_id: targetId, status: book.source === 'libgen' ? 'resolving' : 'downloading',
-        downloaded_bytes: 0, total_bytes: null, title: book.title, managedImport: book.source === 'libgen',
-      });
-      if (book.source === 'gutenberg') {
-        const result = await downloadAndImportGutenberg(book.downloadUrl, book.title);
-        if (result.success.length === 0 && result.duplicates.length === 0) {
-          const errMsg = result.failed && result.failed.length > 0 ? result.failed[0][1] : 'Failed to import book';
-          throw new Error(errMsg);
-        }
-      } else if (book.source === 'annas-archive') {
-        const result = await downloadAndImportAnnas(book.downloadUrl, book.title);
-        if (result.success.length === 0 && result.duplicates.length === 0) {
-          const errMsg = result.failed && result.failed.length > 0 ? result.failed[0][1] : 'Failed to import book';
-          throw new Error(errMsg);
-        }
-      } else if (book.source === 'libgen') {
-        const filePath = await api.sourceDownloadBook('libgen', targetId, book.title);
-        useOnlineDownloadStore.getState().setDownload(targetId, {
-          target_id: targetId, status: 'importing', downloaded_bytes: 0, total_bytes: null,
-          title: book.title, managedImport: true,
-        });
-        const result = await api.importBooks([filePath]);
-        if (result.success.length === 0 && result.duplicates.length === 0) {
-          const errMsg = result.failed && result.failed.length > 0 ? result.failed[0][1] : 'Failed to import book';
-          throw new Error(errMsg);
-        }
-      } else {
-        throw new Error(`Reading online books is not supported for ${book.source}.`);
-      }
-
-      useOnlineDownloadStore.getState().setDownload(targetId, {
-        target_id: targetId, status: 'completed', downloaded_bytes: 0, total_bytes: null, title: book.title,
-      });
-      
-      const searchRes = await api.searchBooks({ query: book.title });
-      if (searchRes.books.length > 0) {
-        await useLibraryStore.getState().loadInitialBooks();
-        window.dispatchEvent(new CustomEvent('open-book', { detail: { bookId: searchRes.books[0].id! } }));
-      } else {
-        throw new Error('Could not find the imported book in library.');
-      }
-    } catch (err: any) {
-      const message = getErrorMessage(err);
-      useOnlineDownloadStore.getState().setDownload(targetId, {
-        target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, error: message,
-      });
-      showErrorToast('Read Now Failed', message);
     }
   };
 

@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { listen, UnlistenFn } from '@tauri-apps/api/event';
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -58,7 +58,6 @@ export function ConversionProgress({
 }: ConversionProgressProps) {
   const [stage, setStage] = useState('Preparing…');
   const [percent, setPercent] = useState(0);
-  const unlistenRef = useRef<UnlistenFn | null>(null);
 
   // ── Subscribe to Tauri events ──────────────────────────────────────────
   useEffect(() => {
@@ -69,6 +68,15 @@ export function ConversionProgress({
     }
 
     let active = true;
+    const unlisteners: UnlistenFn[] = [];
+
+    const registerUnlisten = (fn: UnlistenFn) => {
+      if (!active) {
+        fn();
+        return;
+      }
+      unlisteners.push(fn);
+    };
 
     // Legacy `conversion-progress` (dash) — {stage, percent}, emitted by the
     // old auto-convert-on-open pipeline.
@@ -78,9 +86,7 @@ export function ConversionProgress({
       setStage(s);
       setPercent(Math.min(100, Math.max(0, p)));
       if (p >= 100) onComplete?.();
-    }).then((fn) => {
-      unlistenRef.current = fn;
-    });
+    }).then(registerUnlisten, () => {});
 
     // Job-queue `conversion:progress` (colon) — {progress, message, status},
     // emitted by convert_book / the conversion engine.
@@ -90,19 +96,14 @@ export function ConversionProgress({
       setStage(event.payload.message || event.payload.status || 'Converting…');
       setPercent(Math.min(100, Math.max(0, p)));
       if (p >= 100) onComplete?.();
-    }).then((fn) => {
-      // Keep both listeners; unlisten both on cleanup.
-      const prev = unlistenRef.current;
-      unlistenRef.current = () => {
-        prev?.();
-        fn();
-      };
-    });
+    }).then(registerUnlisten, () => {});
 
     return () => {
       active = false;
-      unlistenRef.current?.();
-      unlistenRef.current = null;
+      for (const fn of unlisteners) {
+        fn();
+      }
+      unlisteners.length = 0;
     };
   }, [visible, onComplete]);
 

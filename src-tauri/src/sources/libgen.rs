@@ -130,12 +130,77 @@ impl LibgenSource {
     }
 
     pub(crate) fn trusted_download_url(url: &reqwest::Url) -> bool {
-        matches!(url.scheme(), "http" | "https")
-            && url.username().is_empty()
-            && url.password().is_none()
-            && matches!(url.port_or_known_default(), Some(80 | 443))
-            && url.host_str().is_some_and(Self::is_trusted_host)
-            && crate::is_safe_url(url.as_str())
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || !matches!(url.port_or_known_default(), Some(80 | 443))
+            || !url.host_str().is_some_and(Self::is_trusted_host)
+        {
+            return false;
+        }
+        if url.scheme() == "https" {
+            crate::is_safe_url(url.as_str())
+        } else {
+            // `crate::is_safe_url` requires HTTPS; normalize scheme on already
+            // allowlisted plain-HTTP mirrors so IP/host SSRF guards still apply.
+            let mut normalized = url.clone();
+            let _ = normalized.set_scheme("https");
+            let _ = normalized.set_port(None);
+            crate::is_safe_url(normalized.as_str())
+        }
+    }
+
+    async fn send_trusted_http_get<F>(
+        parsed: &reqwest::Url,
+        streaming: bool,
+        configure: F,
+    ) -> Result<reqwest::Response>
+    where
+        F: FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+    {
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| ShioriError::Other("Missing LibGen host".into()))?;
+        let port = parsed.port_or_known_default().unwrap_or(80);
+        let addrs: Vec<std::net::SocketAddr> = if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+            if !crate::is_public_ip(&ip) {
+                return Err(ShioriError::Other(
+                    "Blocked unsafe IP address in LibGen URL".into(),
+                ));
+            }
+            vec![std::net::SocketAddr::new(ip, port)]
+        } else {
+            let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+                .await
+                .map_err(|e| ShioriError::Other(format!("DNS resolution failed for {host}: {e}")))?
+                .collect();
+            if resolved.is_empty() || resolved.iter().any(|a| !crate::is_public_ip(&a.ip())) {
+                return Err(ShioriError::Other(
+                    "Blocked non-public IP in LibGen DNS resolution".into(),
+                ));
+            }
+            resolved
+        };
+
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .connect_timeout(std::time::Duration::from_secs(15));
+        if !streaming {
+            builder = builder.timeout(std::time::Duration::from_secs(30));
+        } else {
+            builder = builder.read_timeout(std::time::Duration::from_secs(60));
+        }
+        if host.parse::<std::net::IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+        let client = builder
+            .build()
+            .map_err(|e| ShioriError::Other(format!("Failed to build LibGen HTTP client: {e}")))?;
+        configure(client.get(parsed.as_str()))
+            .send()
+            .await
+            .map_err(|e| ShioriError::Other(format!("LibGen HTTP request failed: {e}")))
     }
 
     fn download_links(base: &str, html: &str) -> Result<Vec<String>> {
@@ -244,7 +309,9 @@ impl LibgenSource {
                     request
                 }
             };
-            let response = if streaming {
+            let response = if parsed.scheme() == "http" {
+                Self::send_trusted_http_get(&parsed, streaming, configure).await?
+            } else if streaming {
                 crate::guarded_request_stream_with(reqwest::Method::GET, parsed.as_str(), false, configure).await?
             } else {
                 crate::guarded_request_with(reqwest::Method::GET, parsed.as_str(), false, configure).await?
@@ -701,6 +768,29 @@ impl Source for LibgenSource {
 
         Ok(pages)
     }
+
+    async fn health_check(&self) -> Result<crate::sources::SourceHealth> {
+        let probe_url = format!("{}/", LIBGEN_BASE_URL);
+        match crate::guarded_request_with(reqwest::Method::GET, &probe_url, true, |req| {
+            req.header(reqwest::header::USER_AGENT, USER_AGENT)
+        })
+        .await
+        {
+            Ok(resp) => {
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if let Some(err) = crate::sources::challenge::detect_challenge(status, &body) {
+                    return Ok(crate::sources::health_from_error(&ShioriError::Source(err)));
+                }
+                Ok(if status.is_success() {
+                    crate::sources::SourceHealth::Available
+                } else {
+                    crate::sources::SourceHealth::Unavailable
+                })
+            }
+            Err(e) => Ok(crate::sources::health_from_error(&e)),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -803,5 +893,15 @@ mod tests {
         assert_eq!(LibgenSource::parse_size_to_bytes("2 GB"), Some(2147483648));
         assert_eq!(LibgenSource::parse_size_to_bytes(""), None);
         assert_eq!(LibgenSource::parse_size_to_bytes("n/a"), None);
+    }
+
+    #[test]
+    fn trusted_download_url_allows_public_http_mirrors_and_blocks_private_ips() {
+        let public_mirror = reqwest::Url::parse("http://62.182.86.140/main/1/abc/book.pdf").unwrap();
+        assert!(LibgenSource::trusted_download_url(&public_mirror));
+        let loopback = reqwest::Url::parse("http://127.0.0.1/main/1/abc/book.pdf").unwrap();
+        assert!(!LibgenSource::trusted_download_url(&loopback));
+        let evil = reqwest::Url::parse("http://evil.com/main/1/abc/book.pdf").unwrap();
+        assert!(!LibgenSource::trusted_download_url(&evil));
     }
 }

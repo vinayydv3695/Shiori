@@ -56,7 +56,10 @@ export function ReaderTopBar({
   const [showAmbientBar, setShowAmbientBar] = React.useState(false);
   const [isCatchUpOpen, setIsCatchUpOpen] = React.useState(false);
   const [isSleepTimerOpen, setIsSleepTimerOpen] = React.useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = React.useState(false);
+  const isQuickSettingsOpen = useReaderUIStore(state => state.isQuickSettingsOpen);
+  const setQuickSettingsOpen = useReaderUIStore(state => state.setQuickSettingsOpen);
+  const isSettingsOpen = isQuickSettingsOpen;
+  const setIsSettingsOpen = setQuickSettingsOpen;
   const storeDialogOpen = useAudiobookConversionStore(s => s.isDialogOpen);
   const isAudiobookConverting = useAudiobookConversionStore(s => s.isConverting);
   const openAudiobookDialog = useAudiobookConversionStore(s => s.openDialog);
@@ -221,11 +224,29 @@ export function ReaderTopBar({
           )}
         </div>
 
-        {/* ── CENTER: Optional Extra Controls ── */}
-        {centerExtra && (
-          <div className="premium-top-bar-center !hidden md:!flex">
-            {centerExtra}
-          </div>
+        {/* ── CENTER: Android Chapter/Progress Pill or Desktop Extra Controls ── */}
+        {isAndroid ? (
+          <button
+            type="button"
+            onClick={() => useReaderUIStore.getState().setSidebarTab('toc')}
+            className="flex items-center justify-center max-w-[46vw] px-3 py-1 rounded-full bg-[var(--bg-secondary,rgba(128,128,128,0.12))] border border-[var(--ui-border)] text-xs font-medium text-[var(--text-primary)] truncate active:scale-95 transition-transform"
+            aria-label="Open table of contents"
+          >
+            <span className="truncate">
+              {subtitle ? subtitle.replace('Chapter ', 'Ch. ') : 'Contents'}
+            </span>
+            {typeof progress === 'number' && progress > 0 && (
+              <span className="shrink-0 opacity-70 ml-1">
+                {` · ${Math.round(progress)}%`}
+              </span>
+            )}
+          </button>
+        ) : (
+          centerExtra && (
+            <div className="premium-top-bar-center !hidden md:!flex">
+              {centerExtra}
+            </div>
+          )
         )}
 
         {/* ── RIGHT: Streamlined Reading Tools ── */}
@@ -238,7 +259,11 @@ export function ReaderTopBar({
             <>
               <span className="premium-top-bar-divider" />
               <div className="flex items-center">
-                <ReaderSettings format={format} />
+                <ReaderSettings
+                  format={format}
+                  isOpen={isQuickSettingsOpen}
+                  onOpenChange={setQuickSettingsOpen}
+                />
               </div>
               <span className="premium-top-bar-divider" />
               <div className="flex items-center gap-0.5 sm:gap-1">

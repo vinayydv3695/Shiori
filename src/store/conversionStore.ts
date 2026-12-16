@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 
 export interface ConversionJob {
   id: string;
@@ -117,7 +118,7 @@ export const useConversionStore = create<ConversionState>((set) => ({
       set({ jobs: Array.isArray(jobs) ? jobs : [], isLoading: false });
     } catch (error) {
       logger.error('Failed to load conversion jobs:', error);
-      set({ jobs: [], error: String(error), isLoading: false });
+      set({ jobs: [], error: getErrorMessage(error), isLoading: false });
     }
   },
 
@@ -127,7 +128,7 @@ export const useConversionStore = create<ConversionState>((set) => ({
       set({ supportedFormats: Array.isArray(raw) ? raw : [] });
     } catch (error) {
       logger.error('Failed to load supported formats:', error);
-      set({ supportedFormats: [], error: String(error) });
+      set({ supportedFormats: [], error: getErrorMessage(error) });
      }
   },
 
@@ -144,7 +145,7 @@ export const useConversionStore = create<ConversionState>((set) => ({
       return jobId;
      } catch (error) {
        logger.error('Failed to submit conversion:', error);
-       set({ error: String(error), isLoading: false });
+       set({ error: getErrorMessage(error), isLoading: false });
        throw error;
      }
   },
@@ -159,7 +160,7 @@ export const useConversionStore = create<ConversionState>((set) => ({
       }));
      } catch (error) {
        logger.error('Failed to cancel job:', error);
-       set({ error: String(error) });
+       set({ error: getErrorMessage(error) });
        throw error;
      }
   },

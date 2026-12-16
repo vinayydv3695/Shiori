@@ -33,13 +33,21 @@
     {
       "identifier": "fs:allow-write-text-file",
       "allow": [
-        { "path": "$HOME/**" }
+        { "path": "$HOME/**" },
+        { "path": "$APPCACHE/**" }
       ]
     },
     {
       "identifier": "fs:allow-write-file",
       "allow": [
-        { "path": "$HOME/**" }
+        { "path": "$HOME/**" },
+        { "path": "$APPCACHE/**" }
+      ]
+    },
+    {
+      "identifier": "fs:allow-remove",
+      "allow": [
+        { "path": "$APPCACHE/**" }
       ]
     },
     "core:webview:allow-set-webview-zoom",

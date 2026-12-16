@@ -302,15 +302,58 @@ impl BookFormatAdapter for Fb2FormatAdapter {
 
     async fn convert_to(
         &self,
-        _source: &Path,
-        _target: &Path,
+        source: &Path,
+        target: &Path,
         target_format: &str,
     ) -> FormatResult<ConversionResult> {
-        // Conversion not implemented yet
-        Err(FormatError::ConversionNotSupported {
-            from: "fb2".to_string(),
-            to: target_format.to_string(),
-        })
+        let start = std::time::Instant::now();
+        match target_format {
+            "txt" => {
+                let data = fs::read(source).await?;
+                let xml = String::from_utf8_lossy(&data);
+                let text = Self::extract_text(&xml);
+                fs::write(target, text.as_bytes()).await?;
+                let output_size = fs::metadata(target).await?.len();
+                Ok(ConversionResult {
+                    success: true,
+                    output_path: target.to_path_buf(),
+                    output_size,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    warnings: Vec::new(),
+                })
+            }
+            "epub" => {
+                let meta = self.extract_metadata(source).await?;
+                let data = fs::read(source).await?;
+                let xml = String::from_utf8_lossy(&data);
+                let text = Self::extract_text(&xml);
+                let mut builder = crate::services::epub_builder::EpubBuilder::new().metadata(
+                    crate::services::epub_builder::EpubMetadata {
+                        title: meta.title.clone(),
+                        authors: meta.authors,
+                        language: meta.language.unwrap_or_else(|| "en".to_string()),
+                        publisher: meta.publisher,
+                        description: meta.description,
+                        isbn: meta.isbn,
+                        ..Default::default()
+                    },
+                );
+                builder.add_chapter(meta.title, text);
+                builder.generate(target).await?;
+                let output_size = fs::metadata(target).await?.len();
+                Ok(ConversionResult {
+                    success: true,
+                    output_path: target.to_path_buf(),
+                    output_size,
+                    duration_ms: start.elapsed().as_millis() as u64,
+                    warnings: Vec::new(),
+                })
+            }
+            _ => Err(FormatError::ConversionNotSupported {
+                from: "fb2".to_string(),
+                to: target_format.to_string(),
+            }),
+        }
     }
 
     fn capabilities(&self) -> FormatCapabilities {
@@ -357,5 +400,31 @@ mod tests {
         assert!(adapter.can_convert_to("epub"));
         assert!(adapter.can_convert_to("txt"));
         assert!(!adapter.can_convert_to("pdf"));
+    }
+
+    #[tokio::test]
+    async fn test_convert_to_txt_and_epub() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("book.fb2");
+        let txt_out = dir.path().join("book.txt");
+        let epub_out = dir.path().join("book.epub");
+        let fb2_xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description><title-info><book-title>Test FB2</book-title><lang>en</lang></title-info></description>
+  <body><section><p>Hello FB2 world.</p></section></body>
+</FictionBook>"#;
+        std::fs::write(&src, fb2_xml).unwrap();
+
+        let adapter = Fb2FormatAdapter::new();
+        let res_txt = adapter.convert_to(&src, &txt_out, "txt").await.unwrap();
+        assert!(res_txt.success);
+        assert!(std::fs::read_to_string(&txt_out).unwrap().contains("Hello FB2 world."));
+
+        let res_epub = adapter.convert_to(&src, &epub_out, "epub").await.unwrap();
+        assert!(res_epub.success);
+        assert!(epub_out.exists());
+
+        let unsupported = adapter.convert_to(&src, &dir.path().join("book.pdf"), "pdf").await;
+        assert!(matches!(unsupported, Err(FormatError::ConversionNotSupported { .. })));
     }
 }

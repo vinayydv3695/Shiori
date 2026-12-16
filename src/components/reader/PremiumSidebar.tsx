@@ -5,7 +5,7 @@ import { api, isAndroid } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
 import type { TocEntry, Annotation, BookSearchResult, AnnotationCategory } from '@/lib/tauri';
 import { X, BookOpen, Highlighter, FileText, Search, Loader2, Trash2, Edit2, Download, Bookmark } from '@/components/icons';
-import { StickyNote, ListTree, SearchX, Brain, BookA, Languages, Quote, ChevronRight, History, Volume2, LayoutGrid, List, Users, GitBranch } from 'lucide-react';
+import { StickyNote, ListTree, SearchX, Brain, BookA, Languages, Quote, ChevronRight, History, Volume2, LayoutGrid, List, Users, GitBranch, Pin, PinOff } from 'lucide-react';
 import { SidebarAICopilot } from './SidebarAICopilot';
 import { ChapterVisualCard } from './ChapterVisualCard';
 import { CharacterDirectoryPanel } from './CharacterDirectoryPanel';
@@ -17,10 +17,9 @@ import DOMPurify from 'dompurify';
 import { useToastStore } from '@/store/toastStore';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { cn } from '@/lib/utils';
-import { save } from '@tauri-apps/plugin-dialog';
-import { writeTextFile } from '@tauri-apps/plugin-fs';
+import { getErrorMessage } from '@/lib/errors';
 import { useAIStore } from '@/store/aiStore';
-import { ReaderSettings } from './ReaderSettings';
+import { ReaderSettings, type ReaderFormat } from './ReaderSettings';
 
 const HIGHLIGHT_COLORS = [
   { name: 'Yellow', value: '#fbbf24' },
@@ -69,6 +68,7 @@ interface PremiumSidebarProps {
   currentIndex: number;
   totalChapters?: number;
   bookTitle?: string;
+  format?: ReaderFormat;
   activePovCharacter?: string | null;
   onNavigate: (chapterIndex: number, searchTerm?: string | null, snippet?: string | null) => void;
   onStartSinglePovArc?: (character: string, chapterIndices: number[]) => void;
@@ -97,16 +97,26 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+/** Resolve search result navigation index (1-based page for PDFs, 0-based chapter otherwise). */
+function resolveSearchResultIndex(result: BookSearchResult, format?: ReaderFormat): number {
+  if (format === 'pdf') {
+    const pageMatch = result.location?.match(/^page[:-](\d+)/i);
+    if (pageMatch) {
+      const parsed = parseInt(pageMatch[1], 10);
+      if (!Number.isNaN(parsed) && parsed >= 1) return parsed;
+    }
+    return result.chapter_index + 1;
+  }
+  return result.chapter_index;
+}
+
 /** True when a TOC fetch failed because the book renderer isn't open yet (retryable). */
 function isRetryableTocError(err: unknown): boolean {
-  if (typeof err === 'string') {
-    return err.toLowerCase().includes('not opened');
+  if ((err as { kind?: string } | null)?.kind === 'not_found') {
+    return true;
   }
-  if (err instanceof Error) {
-    const msg = err.message.toLowerCase();
-    return msg.includes('not opened') || msg.includes('not_found');
-  }
-  return (err as { kind?: string } | null)?.kind === 'not_found';
+  const msg = getErrorMessage(err).toLowerCase();
+  return msg.includes('not opened') || msg.includes('not_found');
 }
 
 export function PremiumSidebar({
@@ -114,14 +124,17 @@ export function PremiumSidebar({
   currentIndex,
   totalChapters,
   bookTitle,
+  format = 'epub',
   activePovCharacter,
   onNavigate,
   onStartSinglePovArc,
   onExitSinglePovArc,
 }: PremiumSidebarProps) {
   const isSidebarOpen = useReaderUIStore(state => state.isSidebarOpen);
+  const isSidebarDocked = useReaderUIStore(state => state.isSidebarDocked);
   const sidebarTab = useReaderUIStore(state => state.sidebarTab);
   const closeSidebar = useReaderUIStore(state => state.closeSidebar);
+  const toggleSidebarDocked = useReaderUIStore(state => state.toggleSidebarDocked);
   const setSidebarTab = useReaderUIStore(state => state.setSidebarTab);
   const setPendingAnnotationId = useReaderUIStore(state => state.setPendingAnnotationId);
   const pendingSearchQuery = useReaderUIStore(state => state.pendingSearchQuery);
@@ -319,13 +332,7 @@ export function PremiumSidebar({
       return;
     }
     try {
-      const filePath = await save({
-        filters: [{
-          name: 'Markdown',
-          extensions: ['md']
-        }],
-        defaultPath: 'shiori-annotations.md'
-      });
+      const filePath = await api.saveFileDialog('shiori-annotations.md');
       
       if (!filePath) return;
       
@@ -360,7 +367,7 @@ export function PremiumSidebar({
         markdown += `\n---\n\n`;
       }
       
-      await writeTextFile(filePath, markdown);
+      await api.writeTextToFile(filePath, markdown);
       
       useToastStore.getState().addToast({
         title: 'Exported successfully to ' + filePath,
@@ -371,7 +378,7 @@ export function PremiumSidebar({
       logger.error('Failed to export annotations', err);
       useToastStore.getState().addToast({
         title: 'Export failed',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error'
       });
     }
@@ -458,8 +465,9 @@ export function PremiumSidebar({
     }
   }, [pendingSearchQuery, isSidebarOpen, handleSearch, setPendingSearchQuery]);
 
-  /** Map a search result to a human-friendly Chapter title */
+  /** Map a search result to a human-friendly Chapter/Page title */
   const getChapterDisplayTitle = useCallback((result: BookSearchResult): string => {
+    const targetIdx = resolveSearchResultIndex(result, format);
     const isTechnicalId = (t?: string): boolean => {
       if (!t) return true;
       const s = t.trim().toLowerCase();
@@ -471,12 +479,12 @@ export function PremiumSidebar({
       return false;
     };
 
-    // 1. Try finding in TOC by exact chapter index
+    // 1. Try finding in TOC by exact chapter/page index
     if (toc && toc.length > 0) {
       const findInToc = (entries: TocEntry[]): string | null => {
         for (const entry of entries) {
           const idx = parseTocLocationToIndex(entry.location);
-          if (idx === result.chapter_index && entry.label?.trim()) {
+          if (idx === targetIdx && entry.label?.trim()) {
             return entry.label.trim();
           }
           if (entry.children) {
@@ -503,7 +511,7 @@ export function PremiumSidebar({
       const scanToc = (entries: TocEntry[]) => {
         for (const entry of entries) {
           const idx = parseTocLocationToIndex(entry.location);
-          if (idx !== null && !Number.isNaN(idx) && idx <= result.chapter_index && idx > closestIdx) {
+          if (idx !== null && !Number.isNaN(idx) && idx <= targetIdx && idx > closestIdx) {
             if (entry.label?.trim()) {
               closestIdx = idx;
               closestLabel = entry.label.trim();
@@ -518,9 +526,9 @@ export function PremiumSidebar({
       if (closestLabel) return closestLabel;
     }
 
-    // 4. Fallback to Chapter N
-    return `Chapter ${result.chapter_index + 1}`;
-  }, [toc]);
+    // 4. Fallback to Page N (PDF) or Chapter N
+    return format === 'pdf' ? `Page ${targetIdx}` : `Chapter ${result.chapter_index + 1}`;
+  }, [toc, format]);
 
   // Cleanup debounce timer
   useEffect(() => {
@@ -545,8 +553,9 @@ export function PremiumSidebar({
   
    const handleSearchResultClick = (result: BookSearchResult) => {
      addToSearchHistory(searchQuery);
-     logger.debug('[PremiumSidebar] Navigating to search result, chapter:', result.chapter_index, 'query:', searchQuery, 'snippet:', result.snippet);
-     onNavigate(result.chapter_index, searchQuery, result.snippet);
+     const targetIndex = resolveSearchResultIndex(result, format);
+     logger.debug('[PremiumSidebar] Navigating to search result, target:', targetIndex, 'query:', searchQuery, 'snippet:', result.snippet);
+     onNavigate(targetIndex, searchQuery, result.snippet);
      closeSidebar();
    };
   
@@ -636,7 +645,7 @@ export function PremiumSidebar({
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to delete',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -737,7 +746,7 @@ export function PremiumSidebar({
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to update note',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -760,7 +769,7 @@ export function PremiumSidebar({
     } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to update color',
-        description: String(err),
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -790,23 +799,27 @@ export function PremiumSidebar({
     return loc;
   };
   
+  const isDockedDesktop = !isMobile && !isAndroid && isSidebarDocked;
+
   return (
     <AnimatePresence>
       {isSidebarOpen && (
         <>
           {/* Backdrop */}
-          <motion.div 
-            className="premium-sidebar-backdrop"
-            onClick={handleBackdropClick}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.3, ease: "easeOut" }}
-          />
+          {!isDockedDesktop && (
+            <motion.div
+              className="premium-sidebar-backdrop"
+              onClick={handleBackdropClick}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.3, ease: "easeOut" }}
+            />
+          )}
           
           {/* Sidebar */}
           <motion.div 
-            className="premium-sidebar"
+            className={cn('premium-sidebar', isDockedDesktop && 'premium-sidebar--docked')}
             initial={isMobile ? { y: "100%" } : { x: "100%" }}
             animate={isMobile ? { y: 0 } : { x: 0 }}
             exit={isMobile ? { y: "100%" } : { x: "100%" }}
@@ -870,7 +883,24 @@ export function PremiumSidebar({
           
           <div className="flex items-center gap-1.5 shrink-0">
             {isAndroid && (
-              <ReaderSettings format="epub" />
+              <ReaderSettings format={format} />
+            )}
+            {!isMobile && !isAndroid && (
+              <motion.button
+                type="button"
+                onClick={toggleSidebarDocked}
+                className="premium-sidebar-close"
+                aria-label={isSidebarDocked ? 'Unpin sidebar' : 'Pin sidebar beside text'}
+                title={isSidebarDocked ? 'Unpin sidebar' : 'Pin sidebar beside text'}
+                whileHover={{ scale: 1.1 }}
+                whileTap={{ scale: 0.9 }}
+              >
+                {isSidebarDocked ? (
+                  <PinOff className="premium-sidebar-close-icon" />
+                ) : (
+                  <Pin className="premium-sidebar-close-icon" />
+                )}
+              </motion.button>
             )}
             <motion.button
               onClick={closeSidebar}

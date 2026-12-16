@@ -19,8 +19,10 @@ export function OnlineMangaReader() {
   const chapters = useOnlineMangaReaderStore((s) => s.chapters);
   const pages = useOnlineMangaReaderStore((s) => s.pages);
   const isLoading = useOnlineMangaReaderStore((s) => s.isLoading);
+  const error = useOnlineMangaReaderStore((s) => s.error);
   const reset = useOnlineMangaReaderStore((s) => s.reset);
   const setChapter = useOnlineMangaReaderStore((s) => s.setChapter);
+  const loadChapterPages = useOnlineMangaReaderStore((s) => s.loadChapterPages);
   
   // Derive ready state from loading and pages - no effect needed
   const isReady = pages.length > 0 && !isLoading;
@@ -29,6 +31,11 @@ export function OnlineMangaReader() {
     reset();
     setCurrentView('online-manga');
   }, [reset, setCurrentView]);
+
+  const handleRetry = useCallback(() => {
+    if (!sourceId || !contentId || !chapterId) return;
+    void loadChapterPages(sourceId, contentId, chapterId);
+  }, [chapterId, contentId, loadChapterPages, sourceId]);
 
   const handleChapterChange = useCallback(async (nextChapterId: string) => {
     await setChapter(nextChapterId);
@@ -92,6 +99,20 @@ export function OnlineMangaReader() {
         <div className="manga-loading-screen">
           <span className="manga-loading-text">No chapter selected</span>
           <button type="button" className="manga-btn-done" onClick={handleClose}>Back</button>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="manga-reader" data-manga-theme="dark">
+        <div className="manga-loading-screen" role="alert">
+          <span className="manga-loading-text">{error}</span>
+          <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
+            <button type="button" className="manga-btn-done" onClick={handleRetry}>Retry</button>
+            <button type="button" className="manga-btn-done" onClick={handleClose}>Back</button>
+          </div>
         </div>
       </div>
     );

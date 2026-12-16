@@ -28,6 +28,7 @@ export const STORE_RESTRICTED_SOURCE_IDS = new Set<string>([
   'libgen',
   'annas-archive',
   'nyaa',
+  'torrents-csv',
   'toongod',
   'toonily',
   'weebrook',
@@ -83,19 +84,19 @@ const ALL_DEFAULT_SOURCES: SourceConfig[] = [
     implemented: true,
     torboxCompatible: false,
     capabilities: ['direct'],
-    website: 'https://manhwahub.io',
+    website: 'https://manhwahub.net',
   },
   {
     id: 'weebrook',
     name: 'Weebrook',
     kind: 'manga',
     enabled: true,
-    description: 'Manhwa and webtoons from freeonlinek.top.',
+    description: 'Manhwa and webtoons from weebrook.com.',
     status: 'active',
     implemented: true,
     torboxCompatible: false,
     capabilities: ['direct'],
-    website: 'https://freeonlinek.top',
+    website: 'https://weebrook.com',
   },
   {
     id: 'toongod',
@@ -143,7 +144,7 @@ const ALL_DEFAULT_SOURCES: SourceConfig[] = [
     implemented: true,
     torboxCompatible: false,
     capabilities: ['direct'],
-    website: 'https://manhwaread.com',
+    website: 'https://www.manhwaread.com',
   },
   {
     id: 'nyaa',
@@ -204,7 +205,7 @@ const DEFAULT_SOURCE_IDS = new Set(DEFAULT_SOURCES.map((source) => source.id));
 
 const DEFAULT_PRIMARY_SOURCE_BY_KIND: Record<SourceKind, string> = {
   books: 'gutenberg',
-  manga: IS_STORE_BUILD ? '' : (isAndroid ? 'mangafire' : 'mangadex'),
+  manga: IS_STORE_BUILD ? '' : 'mangadex',
 };
 
 function mergeSources(persistedSources?: Partial<SourceConfig>[]): SourceConfig[] {
@@ -416,6 +417,12 @@ export const useSourceStore = create<SourceStore>()(
         }
 
         set({ sources: nextSources });
+
+        await Promise.allSettled(
+          nextSources
+            .filter((source) => metaById.has(source.id))
+            .map((source) => pluginApi.setSourceEnabled(source.id, source.enabled))
+        );
       },
 
     }),

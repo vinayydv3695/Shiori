@@ -153,6 +153,7 @@ export function OnlineMangaDetailView({
   const [expandedVolume, setExpandedVolume] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'CHAPTER' | 'VOLUME'>('CHAPTER');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showAllRelated, setShowAllRelated] = useState(false);
   const [sortAscending, setSortAscending] = useState(false);
   const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
   const [anilistData, setAnilistData] = useState<any>(null);
@@ -509,8 +510,32 @@ export function OnlineMangaDetailView({
               <span>Loading chapters...</span>
             </div>
           ) : chaptersError ? (
-            <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs">
-              {chaptersError}
+            <div className="p-4 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-xs flex flex-col gap-3">
+              <span>{chaptersError}</span>
+              {(onVerifyCf || onRetryChapters) && (
+                <div className="flex items-center gap-2">
+                  {onVerifyCf && (
+                    <Button
+                      size="sm"
+                      variant="default"
+                      onClick={onVerifyCf}
+                      disabled={cfVerifying}
+                    >
+                      {cfVerifying ? "Verifying..." : "Verify in Browser"}
+                    </Button>
+                  )}
+                  {onRetryChapters && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={onRetryChapters}
+                      disabled={cfVerifying}
+                    >
+                      Retry
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           ) : filteredAndSortedChapters.length === 0 ? (
             <div className="py-12 text-center text-muted-foreground text-xs">
@@ -1104,10 +1129,18 @@ export function OnlineMangaDetailView({
               <div className="bento-widget rounded-2xl overflow-hidden border border-border/50 bg-card/40 backdrop-blur-md shadow-xl">
                 <div className="px-5 py-4 flex items-center justify-between border-b border-border/50 bg-secondary/20">
                   <h3 className="font-bold text-sm text-foreground tracking-wide uppercase">Related Manga</h3>
-                  <button className="text-xs text-primary font-medium hover:text-primary/80 transition-colors">More</button>
+                  {relatedManga.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllRelated((prev) => !prev)}
+                      className="text-xs text-primary font-medium hover:text-primary/80 transition-colors cursor-pointer"
+                    >
+                      {showAllRelated ? 'Less' : 'More'}
+                    </button>
+                  )}
                 </div>
                 <div className="p-3 flex flex-col">
-                  {relatedManga.slice(0, 5).map((m, i) => (
+                  {(showAllRelated ? relatedManga : relatedManga.slice(0, 5)).map((m, i) => (
                     <div key={i} className="px-3 py-2.5 text-sm font-medium text-foreground/80 hover:text-foreground hover:bg-secondary cursor-pointer rounded-lg transition-colors truncate"
                          onClick={() => onMangaClick && onMangaClick(m.id)}>
                       {m.title}

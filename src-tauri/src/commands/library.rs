@@ -693,16 +693,42 @@ pub async fn prepare_audiobook_file(
     Ok(dest_path.to_string_lossy().to_string())
 }
 
+fn validate_audiobook_dest_path(dest_path: &str) -> Result<PathBuf> {
+    validate::require_safe_path(dest_path, "dest_path")?;
+    validate::validate_save_path(dest_path, "dest_path")?;
+
+    let path = PathBuf::from(dest_path);
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        if !parent.is_dir() {
+            return Err(crate::error::ShioriError::Validation(format!(
+                "parent directory does not exist: {}",
+                parent.display()
+            )));
+        }
+    }
+
+    if crate::commands::export::is_sensitive_dest(&path) {
+        return Err(crate::error::ShioriError::Validation(
+            "refusing to write into a sensitive directory (~/.ssh, ~/.gnupg, ~/.config)"
+                .to_string(),
+        ));
+    }
+
+    Ok(path)
+}
+
 #[tauri::command]
 pub async fn append_audiobook_chunk(
     dest_path: String,
     bytes: Vec<u8>,
 ) -> Result<()> {
     use std::io::Write;
+    let path = validate_audiobook_dest_path(&dest_path)?;
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&dest_path)?;
+        .open(&path)?;
     file.write_all(&bytes)?;
     Ok(())
 }
@@ -930,7 +956,7 @@ async fn enqueue_auto_metadata(
     let mut jobs = Vec::new();
 
     for path in success_paths {
-        if let Ok(mut stmt) = conn.prepare("SELECT id, title, isbn, file_format, (SELECT name FROM book_authors ba JOIN authors a ON ba.author_id = a.id WHERE ba.book_id = books.id LIMIT 1) as author FROM books WHERE file_path = ?1") {
+        if let Ok(mut stmt) = conn.prepare("SELECT id, title, isbn, file_format, (SELECT name FROM books_authors ba JOIN authors a ON ba.author_id = a.id WHERE ba.book_id = books.id LIMIT 1) as author FROM books WHERE file_path = ?1") {
             if let Ok(mut rows) = stmt.query(rusqlite::params![path]) {
                 if let Ok(Some(row)) = rows.next() {
                     let book_id: i64 = row.get(0).unwrap_or(0);
@@ -1283,6 +1309,72 @@ pub async fn find_duplicate_books(
     Ok(duplicates)
 }
 
+/// Sanitize a book title into a Unicode-safe filename stem.
+/// Preserves non-ASCII scripts while replacing path separators, control chars,
+/// and Windows-forbidden characters (`<>:"/\|?*`), trimming leading/trailing
+/// dots & whitespace, guarding Windows reserved device names, and capping length.
+fn sanitize_download_title_stem(title: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut prev_space = false;
+    for c in title.chars() {
+        let mapped = if c.is_control() {
+            ' '
+        } else {
+            match c {
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+                _ => c,
+            }
+        };
+        if mapped == ' ' {
+            if prev_space {
+                continue;
+            }
+            prev_space = true;
+        } else {
+            prev_space = false;
+        }
+        out.push(mapped);
+    }
+
+    // Cap length (in chars) and strip dots/spaces from both ends so the result
+    // can never be `.`, `..`, or end with a trailing dot/space.
+    let mut cleaned: String = out.trim().chars().take(180).collect();
+    cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        return fallback.to_string();
+    }
+
+    let base = cleaned.split('.').next().unwrap_or(&cleaned).to_ascii_uppercase();
+    let is_reserved = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
+            | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
+            | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    );
+    if is_reserved {
+        cleaned.insert(0, '_');
+    }
+
+    cleaned
+}
+
+fn sanitize_download_ext(format_ext: Option<&str>) -> String {
+    let cleaned: String = format_ext
+        .unwrap_or("epub")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .take(16)
+        .collect();
+    if cleaned.is_empty() {
+        "epub".to_string()
+    } else {
+        cleaned
+    }
+}
+
 #[tauri::command]
 pub async fn download_gutenberg_epub(
     state: tauri::State<'_, AppState>,
@@ -1318,11 +1410,8 @@ pub async fn download_gutenberg_epub(
         })?;
     let total_bytes = resp.content_length();
 
-    let safe_title = title_hint
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-')
-        .collect::<String>();
-    let file_name = format!("{}.epub", safe_title.trim());
+    let safe_title = sanitize_download_title_stem(&title_hint, "gutenberg_book");
+    let file_name = format!("{}.epub", safe_title);
 
     let prefs = crate::commands::preferences::get_user_preferences(state.clone()).await?;
     let downloads_dir = if !prefs.default_import_path.is_empty()
@@ -1451,24 +1540,9 @@ pub async fn download_libgen_epub(
         None
     };
 
-    let safe_title = title_hint
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-')
-        .collect::<String>();
-    let ext = format_ext
-        .unwrap_or_else(|| "epub".to_string())
-        .chars()
-        .map(|c| {
-            // Neutralize path separators / drive colons from the frontend hint:
-            // only letters and digits survive the filename join below.
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect::<String>();
-    let file_name = format!("{}.{}", safe_title.trim(), ext);
+    let safe_title = sanitize_download_title_stem(&title_hint, "libgen_book");
+    let ext = sanitize_download_ext(format_ext.as_deref());
+    let file_name = format!("{}.{}", safe_title, ext);
 
     let state = app_handle.state::<AppState>();
     let prefs = crate::commands::preferences::get_user_preferences(state.clone()).await?;
@@ -1984,8 +2058,11 @@ pub async fn import_online_manga_chapters(
                 ).ok();
 
                 if let Some(bid) = book_id {
-                    let chapter_f64 = path_obj.chapter.as_ref().and_then(|ch| ch.parse::<f64>().ok());
-                    let chapter_i32 = chapter_f64.map(|v| v as i32);
+                    let chapter_f64 = path_obj
+                        .chapter
+                        .as_ref()
+                        .and_then(|ch| ch.parse::<f64>().ok())
+                        .filter(|v| v.is_finite());
 
                     // FATAL: series/anilist linkage is requested data; surface failure instead of
                     // claiming success while dropping it.
@@ -1994,7 +2071,7 @@ pub async fn import_online_manga_chapters(
                         rusqlite::params![
                             series_id,
                             series_metadata.title,
-                            chapter_i32,
+                            chapter_f64,
                             series_metadata.anilist_id,
                             bid
                         ],
@@ -2106,6 +2183,86 @@ mod download_format_tests {
         assert!(format_satisfies("djvu", Some("html")));
         assert!(format_satisfies("djvu", None));
         assert!(format_satisfies("rar", Some("txt")));
+    }
+
+    #[test]
+    fn sanitize_download_title_preserves_unicode_and_strips_unsafe() {
+        assert_eq!(
+            sanitize_download_title_stem("進撃の巨人: Vol. 1", "fallback"),
+            "進撃の巨人_ Vol. 1"
+        );
+        assert_eq!(
+            sanitize_download_title_stem("Les Misérables / Tome 1", "fallback"),
+            "Les Misérables _ Tome 1"
+        );
+        assert_eq!(
+            sanitize_download_title_stem("Война и мир", "fallback"),
+            "Война и мир"
+        );
+        assert_eq!(sanitize_download_title_stem("...", "fallback"), "fallback");
+        assert_eq!(sanitize_download_title_stem("  ///  ", "fallback"), "___");
+        assert_eq!(sanitize_download_title_stem("CON", "fallback"), "_CON");
+        assert_eq!(sanitize_download_title_stem("   ", "fallback"), "fallback");
+        assert!(sanitize_download_title_stem(&"あ".repeat(300), "fallback").chars().count() <= 180);
+
+        assert_eq!(sanitize_download_ext(Some("PDF")), "pdf");
+        assert_eq!(sanitize_download_ext(Some("../epub")), "epub");
+        assert_eq!(sanitize_download_ext(Some("...")), "epub");
+        assert_eq!(sanitize_download_ext(None), "epub");
+    }
+
+    #[test]
+    fn validate_audiobook_dest_path_rejects_traversal_missing_parent_and_sensitive_dirs() {
+        assert!(validate_audiobook_dest_path("../evil.mp3").is_err());
+        assert!(validate_audiobook_dest_path("/tmp/nonexistent-shiori-audio-xyz/a.mp3").is_err());
+
+        if let Some(home) = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+        {
+            assert!(validate_audiobook_dest_path(
+                &home.join(".ssh").join("id_rsa").to_string_lossy()
+            )
+            .is_err());
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let ok_path = dir.path().join("book.mp3");
+        assert!(validate_audiobook_dest_path(&ok_path.to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn enqueue_auto_metadata_query_reads_books_authors() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::Database::new(dir.path().join("meta.db")).unwrap();
+        {
+            let conn = db.get_connection().unwrap();
+            conn.execute(
+                "INSERT INTO books (id, uuid, title, file_path, file_format)
+                 VALUES (1, 'u1', 'Dune', '/tmp/dune.epub', 'epub')",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO authors (id, name) VALUES (1, 'Frank Herbert')", [])
+                .unwrap();
+            conn.execute(
+                "INSERT INTO books_authors (book_id, author_id) VALUES (1, 1)",
+                [],
+            )
+            .unwrap();
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(enqueue_auto_metadata(&db, &tx, &["/tmp/dune.epub".to_string()]));
+
+        let job = rx.try_recv().expect("expected metadata job to be queued");
+        match job.query {
+            MetadataQuery::TitleAuthor { title, author } => {
+                assert_eq!(title, "Dune");
+                assert_eq!(author.as_deref(), Some("Frank Herbert"));
+            }
+            other => panic!("unexpected query: {:?}", other),
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import {
   type DailyReadingStats, type BookReadingStats 
 } from '@/lib/tauri';
 import { isMangaDomain } from '@/lib/utils';
+import { getErrorMessage } from '@/lib/errors';
 import { useToastStore } from '@/store/toastStore';
 
 export type FilterTab = 'all' | 'books' | 'manga' | 'in_progress' | 'completed';
@@ -114,7 +115,7 @@ export function useHistoryData() {
         setBookStatsMap(bMap);
       }
     } catch (err) {
-      setError(String(err));
+      setError(getErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -134,9 +135,10 @@ export function useHistoryData() {
         variant: 'success',
         duration: 2000,
       });
-    } catch {
+    } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to remove from history',
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }
@@ -158,9 +160,10 @@ export function useHistoryData() {
         variant: 'success',
         duration: 2500,
       });
-    } catch {
+    } catch (err) {
       useToastStore.getState().addToast({
         title: 'Failed to clear history',
+        description: getErrorMessage(err),
         variant: 'error',
       });
     }

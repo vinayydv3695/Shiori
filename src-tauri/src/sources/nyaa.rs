@@ -9,7 +9,8 @@ use tokio::sync::{Mutex, RwLock};
 use crate::error::{Result, ShioriError};
 use crate::services::online::anilist::fetch_cover_by_title;
 use crate::sources::{
-    Chapter, ContentType, Page, SearchResponse, SearchResult, Source, SourceMeta,
+    challenge, health_from_error, safe_redirect_policy, Chapter, ContentType, Page, SearchResponse,
+    SearchResult, Source, SourceHealth, SourceMeta,
 };
 
 const NYAA_BASE_URL: &str = "https://nyaa.si";
@@ -49,6 +50,7 @@ impl NyaaSource {
             .user_agent(NYAA_USER_AGENT)
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
+            .redirect(safe_redirect_policy())
             .build()
             .map_err(|e| ShioriError::Other(format!("Failed to create Nyaa client: {}", e)))?;
 
@@ -640,13 +642,89 @@ impl NyaaSource {
 
         self.fill_missing_covers(&mut out).await;
 
+        diagnostics.duration_ms = _start_time.elapsed().as_millis() as u64;
+        diagnostics.result_count = out.len() as u32;
+
         Ok(SearchResponse {
             items: out,
             total: None,
             offset: Some((safe_page - 1) * safe_limit),
             limit: Some(safe_limit),
-            diagnostics: None,
+            diagnostics: Some(diagnostics),
         })
+    }
+
+    fn parse_view_page(html: &str, base_url: &str) -> Option<NyaaLookupEntry> {
+        use scraper::{Html, Selector};
+        let doc = Html::parse_document(html);
+        let a_sel = Selector::parse("a[href]").ok()?;
+        let mut magnet_link = None;
+        let mut torrent_link = None;
+        let base_trimmed = base_url.trim_end_matches('/');
+
+        for a in doc.select(&a_sel) {
+            let Some(href) = a.value().attr("href") else {
+                continue;
+            };
+            let trimmed = href.trim();
+            if magnet_link.is_none() && trimmed.starts_with("magnet:") {
+                magnet_link = Some(trimmed.to_string());
+            } else if torrent_link.is_none()
+                && (trimmed.ends_with(".torrent") || trimmed.contains("/download/"))
+            {
+                let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                    trimmed.to_string()
+                } else if trimmed.starts_with('/') {
+                    format!("{}{}", base_trimmed, trimmed)
+                } else {
+                    format!("{}/{}", base_trimmed, trimmed)
+                };
+                torrent_link = Some(normalized);
+            }
+        }
+
+        if magnet_link.is_some() || torrent_link.is_some() {
+            Some(NyaaLookupEntry {
+                magnet_link,
+                torrent_link,
+            })
+        } else {
+            None
+        }
+    }
+
+    async fn ensure_lookup_entry(&self, content_id: &str) -> Result<NyaaLookupEntry> {
+        if let Some(entry) = self.lookup.read().await.get(content_id).cloned() {
+            return Ok(entry);
+        }
+
+        // Recover deterministic view IDs (e.g. `nyaa-1953210`) after app restarts or
+        // cached detail views by fetching the torrent view page across Nyaa mirrors.
+        if let Some(view_id) = content_id
+            .strip_prefix("nyaa-")
+            .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            for mirror in NYAA_MIRRORS {
+                let url = format!("{}/view/{}", mirror, view_id);
+                if let Ok(resp) = self.client.get(&url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(html) = resp.text().await {
+                            if let Some(entry) = Self::parse_view_page(&html, mirror) {
+                                self.lookup
+                                    .write()
+                                    .await
+                                    .insert(content_id.to_string(), entry.clone());
+                                return Ok(entry);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Err(ShioriError::Validation(
+            "Nyaa entry expired or unavailable. Search again to refresh torrent data.".to_string(),
+        ))
     }
 }
 
@@ -679,12 +757,7 @@ impl Source for NyaaSource {
     }
 
     async fn get_chapters(&self, content_id: &str) -> Result<Vec<Chapter>> {
-        let lookup = self.lookup.read().await;
-        if !lookup.contains_key(content_id) {
-            return Err(ShioriError::Validation(
-                "Nyaa entry expired. Search again to refresh torrent data.".to_string(),
-            ));
-        }
+        let _ = self.ensure_lookup_entry(content_id).await?;
 
         Ok(vec![Chapter {
             id: content_id.to_string(),
@@ -698,10 +771,7 @@ impl Source for NyaaSource {
     }
 
     async fn get_pages(&self, chapter_id: &str) -> Result<Vec<Page>> {
-        let lookup = self.lookup.read().await;
-        let entry = lookup.get(chapter_id).ok_or_else(|| {
-            ShioriError::Validation("Nyaa entry not found. Search again and retry.".to_string())
-        })?;
+        let entry = self.ensure_lookup_entry(chapter_id).await?;
 
         let mut pages = Vec::new();
         if let Some(magnet) = &entry.magnet_link {
@@ -725,5 +795,51 @@ impl Source for NyaaSource {
         }
 
         Ok(pages)
+    }
+
+    async fn health_check(&self) -> Result<SourceHealth> {
+        let mut last = SourceHealth::Unavailable;
+        for mirror in NYAA_MIRRORS {
+            let url = format!("{}/", mirror);
+            match self.client.get(&url).send().await {
+                Ok(resp) => {
+                    let status = resp.status();
+                    let body = resp.text().await.unwrap_or_default();
+                    if let Some(err) = challenge::detect_challenge(status, &body) {
+                        last = health_from_error(&ShioriError::Source(err));
+                        continue;
+                    }
+                    if status.is_success() {
+                        return Ok(SourceHealth::Available);
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        Ok(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NyaaSource;
+
+    #[test]
+    fn parse_view_page_extracts_magnet_and_torrent_links() {
+        let html = r#"
+            <div class="panel-footer clearfix">
+                <a href="/download/123456.torrent"><i class="fa fa-download"></i>Download Torrent</a>
+                <a href="magnet:?xt=urn:btih:ABCDEF123456" class="card-footer-item">Magnet</a>
+            </div>
+        "#;
+        let entry = NyaaSource::parse_view_page(html, "https://nyaa.si").unwrap();
+        assert_eq!(
+            entry.torrent_link.as_deref(),
+            Some("https://nyaa.si/download/123456.torrent")
+        );
+        assert_eq!(
+            entry.magnet_link.as_deref(),
+            Some("magnet:?xt=urn:btih:ABCDEF123456")
+        );
     }
 }

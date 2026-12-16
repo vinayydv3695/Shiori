@@ -9,6 +9,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
 import { ttsEngine, TTSEngine } from '@/lib/ttsEngine';
 import { logger } from '@/lib/logger';
+import { getErrorMessage } from '@/lib/errors';
 import type { TTSState } from '@/lib/ttsEngine';
 import { splitSentences } from '@/lib/sentenceSplitter';
 import {
@@ -337,6 +338,11 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
       piperAudioRef.current = null;
     }
 
+    if (audioGuardTimerRef.current) {
+      clearTimeout(audioGuardTimerRef.current);
+      audioGuardTimerRef.current = null;
+    }
+
     if (useNativeTTS) {
       nativeStop().catch(() => {});
       if (nativeTTSTimeoutRef.current) {
@@ -408,6 +414,14 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
       // Invalidate in-flight synthesis and release the tracked object URL.
       generationRef.current += 1;
       revokeTrackedBlobUrl(blobUrlRef);
+      if (piperAudioRef.current) {
+        cleanupAudioElement(piperAudioRef.current);
+        piperAudioRef.current = null;
+      }
+      if (audioGuardTimerRef.current) {
+        clearTimeout(audioGuardTimerRef.current);
+        audioGuardTimerRef.current = null;
+      }
       if (useNativeTTS) {
         nativeStop().catch(() => {});
         if (nativeTTSTimeoutRef.current) {
@@ -445,8 +459,7 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
 
     // Stop previous Piper audio if running
     if (piperAudioRef.current) {
-      piperAudioRef.current.pause();
-      piperAudioRef.current.src = '';
+      cleanupAudioElement(piperAudioRef.current);
       piperAudioRef.current = null;
     }
 
@@ -559,7 +572,7 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
             setState('idle');
             useToastStore.getState().addToast({
               title: 'ElevenLabs TTS Error',
-              description: err instanceof Error ? err.message : 'Failed to synthesize audio with ElevenLabs.',
+              description: getErrorMessage(err),
               variant: 'error',
               duration: 4000,
             });
@@ -859,7 +872,7 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
             nativeErrorReportedRef.current = true;
             useToastStore.getState().addToast({
               title: 'TTS failed',
-              description: String(error && typeof error === 'object' && 'message' in error ? (error as { message?: string }).message : error),
+              description: getErrorMessage(error),
               variant: 'error',
               duration: 4000,
             });
@@ -1038,8 +1051,7 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
     setState('idle');
     
     if (piperAudioRef.current) {
-      piperAudioRef.current.pause();
-      piperAudioRef.current.src = '';
+      cleanupAudioElement(piperAudioRef.current);
       piperAudioRef.current = null;
     }
 
@@ -1082,7 +1094,12 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
     }
 
     const nextIndex = Math.min(currentIndexRef.current + 1, currentSentences.length - 1);
-    
+
+    if (audioGuardTimerRef.current) {
+      clearTimeout(audioGuardTimerRef.current);
+      audioGuardTimerRef.current = null;
+    }
+
     if (useNativeTTS) {
       if (nativeTTSTimeoutRef.current) {
         clearTimeout(nativeTTSTimeoutRef.current);
@@ -1103,7 +1120,12 @@ export function useTTS({ contentRef, onChapterEnd, contentKey }: UseTTSOptions):
     }
 
     const prevIndex = Math.max(currentIndexRef.current - 1, 0);
-    
+
+    if (audioGuardTimerRef.current) {
+      clearTimeout(audioGuardTimerRef.current);
+      audioGuardTimerRef.current = null;
+    }
+
     if (useNativeTTS) {
       if (nativeTTSTimeoutRef.current) {
         clearTimeout(nativeTTSTimeoutRef.current);

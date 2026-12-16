@@ -102,6 +102,62 @@ pub struct SourceDownloads {
     permits: Arc<Semaphore>,
 }
 
+fn is_recoverable_download_error(err: &ShioriError) -> bool {
+    match err {
+        ShioriError::Source(
+            crate::sources::SourceError::CloudflareChallenge
+            | crate::sources::SourceError::RateLimited
+            | crate::sources::SourceError::Network
+            | crate::sources::SourceError::Timeout,
+        )
+        | ShioriError::Io(_) => true,
+        ShioriError::Validation(_)
+        | ShioriError::BookNotFound(_)
+        | ShioriError::FileNotFound { .. }
+        | ShioriError::TombstonedBook(_)
+        | ShioriError::UnsupportedFeature(_)
+        | ShioriError::InvalidOperation(_)
+        | ShioriError::Source(_) => false,
+        _ => {
+            let msg = err.to_string().to_ascii_lowercase();
+            msg.contains("cloudflare")
+                || msg.contains("blocking")
+                || msg.contains("rate limit")
+                || msg.contains("429")
+                || msg.contains("timed out")
+                || msg.contains("timeout")
+                || msg.contains("network")
+                || msg.contains("connection")
+        }
+    }
+}
+
+fn cached_chapter_assets(
+    html: &str,
+    assets: &BTreeMap<String, ChapterAsset>,
+    dir: &Path,
+) -> Option<Vec<String>> {
+    let fragment = scraper::Html::parse_fragment(html);
+    let sel = scraper::Selector::parse("img").ok()?;
+    let mut used = Vec::new();
+    for img in fragment.select(&sel) {
+        let src = img.value().attr("src")?.trim();
+        let filename = src.strip_prefix("../Images/")?;
+        let (hash, _) = filename.split_once('.')?;
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let asset = assets.values().find(|a| a.filename == filename)?;
+        let path = asset_path(dir, asset).ok()?;
+        let meta = std::fs::symlink_metadata(&path).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() != asset.size {
+            return None;
+        }
+        used.push(asset.filename.clone());
+    }
+    Some(used)
+}
+
 fn invalid(message: impl Into<String>) -> ShioriError {
     ShioriError::Validation(message.into())
 }
@@ -226,12 +282,33 @@ impl SourceDownloads {
             return Err(invalid("Missing source/content identity"));
         }
         let mut jobs = self.jobs.lock().await;
-        if let Some(cp) = jobs.checkpoints.values().find(|c| {
-            c.job.source_id == source_id
-                && c.job.content_id == content_id
-                && c.job.status != DownloadStatus::Cancelled
-        }) {
-            return Ok(cp.job.clone());
+        let existing_id = jobs
+            .checkpoints
+            .iter()
+            .find(|(_, c)| {
+                c.job.source_id == source_id
+                    && c.job.content_id == content_id
+                    && c.job.status != DownloadStatus::Cancelled
+            })
+            .map(|(k, _)| k.clone());
+        if let Some(existing_id) = existing_id {
+            let is_running = jobs.running.contains_key(&existing_id);
+            let existing_cp = jobs.checkpoints.get_mut(&existing_id).unwrap();
+            if !is_running
+                && matches!(
+                    existing_cp.job.status,
+                    DownloadStatus::Paused | DownloadStatus::Error
+                )
+            {
+                existing_cp.job.status = DownloadStatus::Queued;
+                existing_cp.job.reason = None;
+                existing_cp.job.blocked_chapter_id = None;
+                existing_cp.job.verification_url = None;
+                let updated = existing_cp.clone();
+                self.persist(&updated)?;
+                return Ok(updated.job);
+            }
+            return Ok(existing_cp.job.clone());
         }
         let id = uuid::Uuid::new_v4().to_string();
         let dir = self.root.join(&id);
@@ -354,7 +431,11 @@ impl SourceDownloads {
                         cp.job.status,
                         DownloadStatus::Paused | DownloadStatus::Cancelled
                     ) {
-                        cp.job.status = DownloadStatus::Paused;
+                        cp.job.status = if is_recoverable_download_error(&e) {
+                            DownloadStatus::Paused
+                        } else {
+                            DownloadStatus::Error
+                        };
                         cp.job.reason = Some(e.to_string());
                     }
                 }
@@ -434,19 +515,22 @@ impl SourceDownloads {
         let mut files = HashMap::new();
         let mut used_assets = HashSet::new();
         for chapter in &manifest.chapters {
-            self.update(id, app, |c| {
-                c.job.blocked_chapter_id = Some(chapter.id.clone());
-                c.job.verification_url = Some(chapter.url.clone());
-            })
-            .await?;
             let path = chapters_dir.join(format!("{}.xhtml", chapter.ordinal));
             let cached = cached_chapter(&path, cp.hashes.get(&chapter.ordinal));
-            let (html, source_url) = if let Some(bytes) = cached {
-                (
-                    String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?,
-                    chapter.url.clone(),
-                )
+            let cached_assets = if let Some(bytes) = cached {
+                let html = String::from_utf8(bytes).map_err(|e| invalid(e.to_string()))?;
+                cached_chapter_assets(&html, &cp.assets, &dir)
             } else {
+                None
+            };
+            if let Some(assets) = cached_assets {
+                used_assets.extend(assets);
+            } else {
+                self.update(id, app, |c| {
+                    c.job.blocked_chapter_id = Some(chapter.id.clone());
+                    c.job.verification_url = Some(chapter.url.clone());
+                })
+                .await?;
                 let body = cancellable(cancel, required_chapter(source.as_ref(), chapter)).await?;
                 if body.chapter_id != chapter.id
                     || body.html.trim().is_empty()
@@ -454,31 +538,36 @@ impl SourceDownloads {
                 {
                     return Err(invalid("Missing, mismatched or oversized required chapter"));
                 }
-                (body.html, body.source_url)
-            };
-            let staged = cancellable(
-                cancel,
-                stage_chapter_images(&html, &source_url, &dir, &mut cp.assets, fetch_image),
-            )
-            .await;
-            let saved_assets = cp.assets.clone();
-            self.update(id, app, |c| c.assets = saved_assets).await?;
-            let (html, assets) = staged?;
-            used_assets.extend(assets);
-            let bytes = html.into_bytes();
-            if bytes.len() > CHAPTER_LIMIT {
-                return Err(invalid("Chapter exceeds size limit"));
+                let staged = cancellable(
+                    cancel,
+                    stage_chapter_images(
+                        &body.html,
+                        &body.source_url,
+                        &dir,
+                        &mut cp.assets,
+                        fetch_image,
+                    ),
+                )
+                .await;
+                let saved_assets = cp.assets.clone();
+                self.update(id, app, |c| c.assets = saved_assets).await?;
+                let (html, assets) = staged?;
+                used_assets.extend(assets);
+                let bytes = html.into_bytes();
+                if bytes.len() > CHAPTER_LIMIT {
+                    return Err(invalid("Chapter exceeds size limit"));
+                }
+                budgeted_write(&dir, &path, &bytes)?;
+                let hash = digest(&bytes);
+                let assets = cp.assets.clone();
+                cp = self
+                    .update(id, app, |c| {
+                        c.hashes.insert(chapter.ordinal, hash);
+                        c.assets = assets;
+                        c.job.completed_units = c.hashes.len() as u32;
+                    })
+                    .await?;
             }
-            budgeted_write(&dir, &path, &bytes)?;
-            let hash = digest(&bytes);
-            let assets = cp.assets.clone();
-            cp = self
-                .update(id, app, |c| {
-                    c.hashes.insert(chapter.ordinal, hash);
-                    c.assets = assets;
-                    c.job.completed_units = c.hashes.len() as u32;
-                })
-                .await?;
             let key = format!("chapter_{}", chapter.ordinal);
             book.chapters.push(crate::conversion::oeb::OebChapter {
                 id: key.clone(),
@@ -730,13 +819,9 @@ fn asset_url(base: &str, src: &str) -> Result<String> {
 }
 
 async fn fetch_image(url: String, referer: String) -> Result<Vec<u8>> {
-    // No cookie store: credentials from one source must never follow image redirects.
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| invalid(e.to_string()))?;
-    let mut response = crate::guarded_get_with(&client, &url, |req| req
+    // No cookie store and follow_redirects=false: credentials from one source
+    // must never follow image redirects.
+    let mut response = crate::guarded_request_with(reqwest::Method::GET, &url, false, |req| req
         .header(reqwest::header::REFERER, &referer)
         .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .header(reqwest::header::ACCEPT, "image/webp,image/png,image/jpeg,image/gif;q=0.9"))
@@ -1538,5 +1623,27 @@ mod tests {
         assert_eq!(a.job_id, b.job_id);
         let restored = SourceDownloads::new(tmp.path(), Arc::new(Semaphore::new(2))).unwrap();
         assert_eq!(restored.list().await[0].status, DownloadStatus::Paused);
+        let restarted = restored
+            .start("test".into(), "book".into())
+            .await
+            .unwrap();
+        assert_eq!(restarted.job_id, a.job_id);
+        assert_eq!(restarted.status, DownloadStatus::Queued);
+    }
+
+    #[test]
+    fn recoverable_vs_permanent_download_error_classification() {
+        assert!(is_recoverable_download_error(&ShioriError::Source(
+            crate::sources::SourceError::CloudflareChallenge
+        )));
+        assert!(is_recoverable_download_error(&ShioriError::Source(
+            crate::sources::SourceError::RateLimited
+        )));
+        assert!(!is_recoverable_download_error(&ShioriError::Source(
+            crate::sources::SourceError::NotFound
+        )));
+        assert!(!is_recoverable_download_error(&invalid(
+            "Previously deleted book: deletion tombstone retained"
+        )));
     }
 }

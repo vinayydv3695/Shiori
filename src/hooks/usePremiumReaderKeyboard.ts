@@ -15,6 +15,8 @@ export interface PremiumReaderKeyboardHandlers {
   onToggleBookmark?: () => void;
   onToggleMapHUD?: () => void;
   onToggleVocabModal?: () => void;
+  onOpenQuickFind?: () => void;
+  onToggleSettings?: () => void;
   isPaginatedOrTwoPage?: boolean;
   pageFlipEnabled?: boolean;
 }
@@ -95,10 +97,26 @@ export function usePremiumReaderKeyboard(handlers: PremiumReaderKeyboardHandlers
         return;
       }
 
-      // Cmd/Ctrl + F: In-Book Search
+      // Cmd/Ctrl + F: Quick In-Page Find (with fallback to Sidebar Search)
       if (isMod && (key === 'f' || key === 'F')) {
         e.preventDefault();
-        useReaderUIStore.getState().setSidebarTab('search');
+        if (handlersRef.current.onOpenQuickFind) {
+          handlersRef.current.onOpenQuickFind();
+        } else {
+          useReaderUIStore.getState().setSidebarTab('search');
+        }
+        return;
+      }
+
+      // a / A: Toggle Reader Settings (without Mod key)
+      if (!isMod && (key === 'a' || key === 'A')) {
+        e.preventDefault();
+        if (handlersRef.current.onToggleSettings) {
+          handlersRef.current.onToggleSettings();
+        } else {
+          const ui = useReaderUIStore.getState();
+          ui.setQuickSettingsOpen(!ui.isQuickSettingsOpen);
+        }
         return;
       }
 
@@ -194,11 +212,15 @@ export function usePremiumReaderKeyboard(handlers: PremiumReaderKeyboardHandlers
         return;
       }
 
-      // Escape: Close sidebar or exit focus mode
+      // Escape: Close quick find, quick settings, sidebar, or exit focus mode
       if (key === 'Escape') {
         e.preventDefault();
         const state = useReaderUIStore.getState();
-        if (state.isSidebarOpen) {
+        if (state.isQuickFindOpen) {
+          state.setQuickFindOpen(false);
+        } else if (state.isQuickSettingsOpen) {
+          state.setQuickSettingsOpen(false);
+        } else if (state.isSidebarOpen) {
           state.closeSidebar();
         } else if (state.isFocusMode) {
           state.toggleFocusMode();

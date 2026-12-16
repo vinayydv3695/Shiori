@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useDictionaryStore } from '@/store/dictionaryStore';
-import { open as openDialog } from '@tauri-apps/plugin-dialog';
-import { isTauri, type DictionaryResponse } from '@/lib/tauri';
+import { useToastStore } from '@/store/toastStore';
+import { api, isTauri, type DictionaryResponse } from '@/lib/tauri';
+import { getErrorMessage } from '@/lib/errors';
 import {
   BookA,
   BookOpen,
@@ -43,7 +44,7 @@ export function DictionarySettingsSection() {
   const handleImport = async () => {
     if (!isTauri) return;
     try {
-      const selected = await openDialog({
+      const selected = await api.openFileDialog({
         title: 'Select Dictionary File',
         multiple: false,
         filters: [
@@ -54,11 +55,17 @@ export function DictionarySettingsSection() {
         ],
       });
 
-      if (selected && typeof selected === 'string') {
-        await importDictionary(selected);
+      const filePath = selected?.[0];
+      if (filePath) {
+        await importDictionary(filePath);
       }
     } catch (err) {
       console.error('Failed to open file picker for dictionary:', err);
+      useToastStore.getState().addToast({
+        title: 'Failed to select dictionary file',
+        description: getErrorMessage(err),
+        variant: 'error',
+      });
     }
   };
 
@@ -73,6 +80,12 @@ export function DictionarySettingsSection() {
       const isJapanese = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/.test(query);
       const res = await testLookup(query, isJapanese ? 'ja' : 'en');
       setTestResult(res);
+    } catch (err) {
+      useToastStore.getState().addToast({
+        title: 'Dictionary lookup failed',
+        description: getErrorMessage(err),
+        variant: 'error',
+      });
     } finally {
       setTesting(false);
     }

@@ -44,7 +44,11 @@ pub async fn start_source_download(
     if job.status != crate::services::source_downloads::DownloadStatus::Queued {
         return Ok(job);
     }
-    downloads.launch(job.job_id, adapter, app).await
+    match downloads.launch(job.job_id.clone(), adapter, app).await {
+        Ok(launched) => Ok(launched),
+        Err(ShioriError::Validation(ref msg)) if msg == "Download is already running" => Ok(job),
+        Err(e) => Err(e),
+    }
 }
 
 #[tauri::command]

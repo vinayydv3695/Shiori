@@ -1320,6 +1320,7 @@ export function OnlineMangaView() {
           c.title,
           c.number !== undefined ? String(c.number) : ""
         );
+        const rawDate = c.uploadedAt || c.uploaded_at || c.date;
         return {
           id: c.id,
           volume: parsedVol || (c.volume ? String(c.volume) : "None"),
@@ -1328,7 +1329,7 @@ export function OnlineMangaView() {
           pages: c.pages,
           sourceType: "plugin",
           originalChapter: c,
-          date: c.date ? new Date(c.date).toLocaleDateString() : undefined,
+          date: rawDate ? new Date(rawDate).toLocaleDateString() : undefined,
         };
       });
     }

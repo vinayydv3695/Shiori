@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, memo } from 'react';
-import { CheckCircle2, AlertCircle } from 'lucide-react';
+import { cardStatus, openImportedBook } from './downloadActions';
+import { CheckCircle2, AlertCircle, Download, BookOpen, Search, List, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { getProxyUrl } from '@/lib/tauri';
@@ -22,6 +23,12 @@ interface ModernBookCardProps {
   format?: string;
   year?: number;
   onClick?: () => void;
+  action?: 'Download' | 'Find editions' | 'Chapters' | 'Download EPUB';
+  onAction?: () => void;
+  onFindGutenberg?: () => void;
+  downloadId?: string;
+  serialId?: string;
+  sourceLabel?: string;
   scrollRoot?: HTMLElement | null;
 }
 
@@ -54,7 +61,7 @@ export const ModernBookCard = memo(function ModernBookCard({
   author,
   format,
   year,
-  onClick,
+  onClick, action, onAction, onFindGutenberg, downloadId, serialId, sourceLabel,
   scrollRoot,
 }: ModernBookCardProps) {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -64,7 +71,17 @@ export const ModernBookCard = memo(function ModernBookCard({
   const [proxyUrl, setProxyUrl] = useState<string | null>(null);
   const fallbackAttempted = useRef('');
   
-  const downloadState = useOnlineDownloadStore((state) => state.downloads[id]);
+  const downloadState = useOnlineDownloadStore((state) => {
+    if (action === 'Chapters' || action === 'Find editions') return undefined;
+    const direct = state.downloads[downloadId ?? id];
+    if (direct || !serialId) return direct;
+    return Object.values(state.downloads).find(item =>
+      item.jobType === 'serialEpub' && item.sourceId === providerSourceId && item.contentId === serialId);
+  });
+  const label = cardStatus(downloadState) ?? action;
+  const disabled = !!downloadState && !['Open','Retry'].includes(label ?? '');
+  const Icon = label === 'Open' ? BookOpen : label === 'Retry' ? RotateCcw :
+    action === 'Chapters' ? List : action === 'Find editions' ? Search : Download;
 
   const cleanedTitle = cleanBookTitle(title);
   const cleanedAuthor = formatAuthorName(author);
@@ -176,6 +193,13 @@ export const ModernBookCard = memo(function ModernBookCard({
     <div 
       ref={cardRef}
       onClick={onClick}
+      tabIndex={onClick ? 0 : undefined}
+      onKeyDown={(event) => {
+        if (event.currentTarget === event.target && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          onClick?.();
+        }
+      }}
       className={cn(
         "group relative flex flex-col h-full rounded-xl sm:rounded-2xl overflow-hidden cursor-pointer select-none",
         "bg-card/90 border border-border/50 hover:border-primary/40 shadow-2xs hover:shadow-md",
@@ -316,6 +340,33 @@ export const ModernBookCard = memo(function ModernBookCard({
           </div>
         )}
       </div>
+      {action && (
+        <div className="mt-auto px-2 pb-2 pt-1.5">
+          {sourceLabel && <div className="mb-1.5 truncate px-1 text-[11px] font-medium text-muted-foreground">{sourceLabel}</div>}
+          <button type="button" disabled={disabled} aria-label={`${label} · ${cleanedTitle}`}
+            title={downloadState?.error ?? label}
+            className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-lg bg-primary/10 px-1 text-xs font-semibold text-primary transition-colors hover:bg-primary hover:text-primary-foreground disabled:cursor-wait disabled:bg-secondary disabled:text-muted-foreground"
+            onClick={(event) => {
+              event.stopPropagation();
+              if (label === 'Open' && downloadState?.libraryPath) {
+                void openImportedBook(downloadState.libraryPath);
+              } else (onAction ?? onClick)?.();
+            }}>
+            {!disabled && <Icon className="size-3.5 shrink-0" aria-hidden />}
+            {label}
+          </button>
+          {downloadState?.status === 'error' && onFindGutenberg && (
+            <button type="button"
+              className="mt-1 min-h-[44px] w-full rounded-lg px-1 text-xs font-semibold text-primary hover:bg-primary/10"
+              onClick={(event) => {
+                event.stopPropagation();
+                onFindGutenberg();
+              }}>
+              Search Gutenberg
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 });

@@ -72,9 +72,9 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
           title={sourceLabel}
           onClick={() => setSheetOpen(true)}
           className={cn(
-            iconOnly 
-              ? "w-9 h-9 p-0 flex items-center justify-center rounded-full outline-none select-none transition-all duration-200 shrink-0 cursor-pointer active:scale-95"
-              : "group gap-2.5 outline-none select-none transition-all duration-200 cursor-pointer active:scale-95", 
+            iconOnly
+              ? "w-9 h-9 min-h-0 min-w-0 p-0 flex items-center justify-center rounded-full max-md:rounded-full outline-none select-none transition-all duration-200 shrink-0 cursor-pointer active:scale-95"
+              : "group gap-2 min-h-0 min-w-0 outline-none select-none transition-all duration-200 cursor-pointer active:scale-95",
             className
           )}
         >

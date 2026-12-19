@@ -39,97 +39,132 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
   const current = items[currentIndex] || items[0];
   const cover = current?.coverUrl ? getProxyUrl(sourceId, current.coverUrl) : null;
 
-  // Dedicated Cinematic 16:9 Banner for Android
-  if (isAndroid) {
-    return (
-      <div className="relative w-full h-[190px] rounded-2xl overflow-hidden group border border-border/60 bg-card shadow-sm backdrop-blur-xl mb-5 select-none">
+  const slideCount = Math.min(items.length, 5);
+
+  const mobileHeroCard = (
+    <div className={cn(
+      "relative w-full h-[196px] rounded-2xl overflow-hidden group border border-border/60 bg-card shadow-md mb-5 select-none",
+      !isAndroid && "sm:hidden"
+    )}>
+      {/* Soft ambient cover backdrop */}
+      {cover && (
+        <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
+          <img
+            key={current.id + '-manga-mobile-ambient'}
+            src={cover}
+            alt=""
+            aria-hidden="true"
+            className="w-full h-full object-cover blur-2xl scale-125 opacity-45 dark:opacity-35 saturate-150 transition-all duration-700"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-card/90 via-card/75 to-card/55 dark:from-background/90 dark:via-background/72 dark:to-background/50" />
+          <div className="absolute inset-0 bg-gradient-to-t from-card/90 via-transparent to-card/30 dark:from-background/90 dark:via-transparent dark:to-background/25" />
+        </div>
+      )}
+
+      {/* Foreground Poster + Content */}
+      <div className="relative z-10 h-full p-3.5 flex items-center gap-3.5">
         {cover && (
-          <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
-            {/* Ambient Blur */}
-            <div className="absolute inset-0 overflow-hidden">
-              <img
-                key={current.id + '-manga-ambient'}
-                src={cover}
-                alt=""
-                aria-hidden="true"
-                className="w-full h-full object-cover filter blur-2xl scale-125 opacity-35 dark:opacity-25 saturate-150 transition-all duration-700"
-              />
-            </div>
-
-            {/* Right side visible artwork with smooth fade */}
-            <div className="absolute right-0 top-0 bottom-0 w-[65%] h-full [mask-image:linear-gradient(to_right,transparent_0%,rgba(0,0,0,0.3)_30%,black_85%)] [-webkit-mask-image:linear-gradient(to_right,transparent_0%,rgba(0,0,0,0.3)_30%,black_85%)]">
-              <img
-                src={cover}
-                alt=""
-                className="w-full h-full object-cover object-top opacity-85 dark:opacity-75 transition-all duration-700"
-              />
-            </div>
-
-            {/* Contrast Gradient Scrim */}
-            <div className="absolute inset-0 bg-gradient-to-r from-card via-card/85 to-transparent dark:from-background dark:via-background/85 dark:to-transparent [mask-image:linear-gradient(to_right,black_0%,black_50%,transparent_95%)] [-webkit-mask-image:linear-gradient(to_right,black_0%,black_50%,transparent_95%)]" />
-            <div className="absolute inset-0 bg-gradient-to-t from-card/80 via-transparent to-card/20 dark:from-background/80 dark:via-transparent dark:to-background/20" />
+          <div
+            onClick={() => onReadClick?.(current)}
+            className="flex-shrink-0 w-[104px] h-[156px] rounded-xl overflow-hidden shadow-xl border border-white/15 bg-muted/40 cursor-pointer active:scale-[0.98] transition-transform"
+          >
+            <img
+              src={cover}
+              alt={current.title}
+              className="w-full h-full object-cover"
+            />
           </div>
         )}
 
-        {/* Content Container */}
-        <div className="relative z-10 h-full p-4 flex flex-col justify-between">
-          {/* Top Tag & Index */}
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 text-[10px] font-black tracking-wider uppercase backdrop-blur-md shadow-xs">
-              Featured Manga
+        <div className="flex-1 min-w-0 h-full py-1 flex flex-col justify-between">
+          {/* Top badge */}
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 text-[10px] font-extrabold tracking-wider uppercase shrink-0">
+              Spotlight
             </span>
-            <span className="text-[11px] font-bold text-muted-foreground/80">
-              #{currentIndex + 1} of {Math.min(items.length, 5)}
+            <span className="text-[11px] font-semibold text-muted-foreground tabular-nums truncate">
+              {currentIndex + 1} / {slideCount}
             </span>
           </div>
 
           {/* Title & Subtitle */}
-          <div className="max-w-[70%] space-y-1">
-            <h2 className="text-base font-extrabold text-foreground tracking-tight line-clamp-1 drop-shadow-sm">
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-[19px] leading-tight font-extrabold text-foreground tracking-tight line-clamp-2">
               {current.title}
             </h2>
             {current.subtitle && (
-              <p className="text-xs font-semibold text-muted-foreground line-clamp-1">
+              <p className="text-xs font-medium text-muted-foreground line-clamp-1">
                 {current.subtitle}
               </p>
             )}
           </div>
 
-          {/* Action & Dots */}
-          <div className="flex items-center justify-between pt-1">
+          {/* Bottom Row: Compact Read Now + Dots */}
+          <div className="flex items-center justify-between gap-2">
             <Button
               size="sm"
-              className="h-8 px-4 rounded-xl font-bold gap-1.5 shadow-sm shadow-primary/25 active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90 text-xs cursor-pointer"
+              className="h-9 min-h-0 min-w-0 px-4 rounded-full max-md:rounded-full font-bold gap-1.5 shadow-md shadow-primary/25 active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90 text-xs cursor-pointer shrink-0"
               onClick={() => onReadClick?.(current)}
             >
               <IconBookOpen size={14} />
               Read Now
             </Button>
 
-            {items.length > 1 && (
-              <div className="flex items-center gap-1.5 px-2 py-1 rounded-full bg-card/70 backdrop-blur-md border border-border/40">
-                {items.slice(0, 5).map((_, i) => (
-                  <button
-                    key={i}
-                    type="button"
-                    onClick={() => setCurrentIndex(i)}
-                    className={cn(
-                      "h-1.5 rounded-full transition-all duration-300 cursor-pointer",
-                      i === currentIndex ? "w-4 bg-primary" : "w-1.5 bg-muted-foreground/30 hover:bg-muted-foreground/60"
-                    )}
-                    aria-label={`Go to slide ${i + 1}`}
-                  />
-                ))}
+            {slideCount > 1 && (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCurrentIndex((prev) => (prev - 1 + slideCount) % slideCount);
+                  }}
+                  className="w-7 h-7 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
+                  aria-label="Previous featured manga"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-card/65 border border-border/40">
+                  {items.slice(0, 5).map((_, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setCurrentIndex(i)}
+                      className={cn(
+                        "h-1.5 rounded-full transition-all duration-300 cursor-pointer",
+                        i === currentIndex ? "w-3.5 bg-primary" : "w-1.5 bg-muted-foreground/35"
+                      )}
+                      aria-label={`Go to slide ${i + 1}`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCurrentIndex((prev) => (prev + 1) % slideCount);
+                  }}
+                  className="w-7 h-7 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
+                  aria-label="Next featured manga"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
           </div>
         </div>
       </div>
-    );
+    </div>
+  );
+
+  // Dedicated Cinematic Compact Poster Banner for Android
+  if (isAndroid) {
+    return mobileHeroCard;
   }
 
   return (
-    <div className="relative w-full h-[280px] sm:h-[320px] md:h-[360px] rounded-3xl overflow-hidden group border border-border/60 bg-card shadow-lg backdrop-blur-xl mb-8 select-none">
+    <>
+      {mobileHeroCard}
+      <div className="hidden sm:block relative w-full h-[280px] sm:h-[320px] md:h-[360px] rounded-3xl overflow-hidden group border border-border/60 bg-card shadow-lg backdrop-blur-xl mb-8 select-none">
       {/* Visible Manga Cover Backdrop on the right & center */}
       {cover && (
         <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none">
@@ -255,5 +290,6 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
         )}
       </div>
     </div>
+    </>
   );
 }

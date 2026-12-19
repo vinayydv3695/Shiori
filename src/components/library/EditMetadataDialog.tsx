@@ -185,8 +185,13 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
         <Dialog.Overlay className="dialog-overlay fixed inset-0 bg-black/60 backdrop-blur-xl z-[200] transition-all data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 duration-200" />
         <Dialog.Content 
           aria-describedby={undefined} 
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[90vw] max-w-2xl max-h-[85vh] bg-popover dark:bg-card/98 backdrop-blur-3xl border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col overflow-hidden focus:outline-none transition-all duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[90vw] max-w-2xl max-h-[85vh] bg-popover dark:bg-card/98 backdrop-blur-3xl border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col overflow-hidden focus:outline-none transition-all duration-200 max-sm:left-0 max-sm:right-0 max-sm:top-auto max-sm:bottom-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-full max-sm:max-h-[92dvh] max-sm:rounded-b-none max-sm:rounded-t-[26px] max-sm:border-x-0 max-sm:border-b-0 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 sm:data-[state=closed]:zoom-out-95 sm:data-[state=open]:zoom-in-95 sm:data-[state=closed]:slide-out-to-left-1/2 sm:data-[state=closed]:slide-out-to-top-[48%] sm:data-[state=open]:slide-in-from-left-1/2 sm:data-[state=open]:slide-in-from-top-[48%] max-sm:data-[state=open]:slide-in-from-bottom max-sm:data-[state=closed]:slide-out-to-bottom"
         >
+          {/* Mobile Bottom Sheet Handle */}
+          <div className="sm:hidden flex justify-center pt-2.5 pb-0.5 bg-muted/20 shrink-0">
+            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
+          </div>
+
           {/* Header */}
           <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 sm:py-4 border-b border-border/50 bg-muted/20 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0 pr-2">
@@ -281,9 +286,9 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
                   Series & Details
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   {/* Series */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Layers className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -340,7 +345,7 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
                   </div>
 
                   {/* Language */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Globe className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -364,9 +369,9 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
                   Publishing & Identifiers
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 gap-3">
                   {/* Publisher */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Building2 className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -383,7 +388,7 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
                   </div>
 
                   {/* Published Date */}
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5 col-span-2 sm:col-span-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5">
                         <Calendar className="w-3.5 h-3.5 text-primary shrink-0" />
@@ -459,14 +464,14 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
 
           {/* Footer Actions */}
           <div 
-            className="flex items-center justify-end px-4 sm:px-6 py-3 sm:py-4 border-t border-border/50 bg-card/80 backdrop-blur-xl shrink-0 gap-2.5"
-            style={{ paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 12px)' }}
+            className="grid grid-cols-2 sm:flex sm:items-center sm:justify-end px-4 sm:px-6 py-3 sm:py-4 border-t border-border/50 bg-card/80 backdrop-blur-xl shrink-0 gap-2.5"
+            style={{ paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 14px)' }}
           >
             <Dialog.Close asChild>
               <Button 
                 variant="ghost" 
                 disabled={saving} 
-                className="rounded-2xl px-4 sm:px-5 font-bold text-muted-foreground hover:text-foreground hover:bg-muted text-xs sm:text-sm h-10 sm:h-11 cursor-pointer"
+                className="w-full sm:w-auto rounded-2xl max-sm:rounded-xl max-sm:border max-sm:border-border/70 max-sm:bg-muted/35 px-4 sm:px-5 font-bold text-muted-foreground hover:text-foreground hover:bg-muted text-xs sm:text-sm h-11 min-h-0 sm:h-11 cursor-pointer"
               >
                 Cancel
               </Button>
@@ -474,7 +479,7 @@ export const EditMetadataDialog = ({ open, onOpenChange, bookId }: EditMetadataD
             <Button
               onClick={handleSave}
               disabled={loading || saving || !formData.title}
-              className="rounded-2xl px-5 sm:px-6 h-10 sm:h-11 font-bold shadow-lg shadow-primary/25 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center gap-2 text-xs sm:text-sm active:scale-95 transition-all cursor-pointer"
+              className="w-full sm:w-auto rounded-2xl max-sm:rounded-xl px-5 sm:px-6 h-11 min-h-0 sm:h-11 font-bold shadow-lg shadow-primary/25 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2 text-xs sm:text-sm active:scale-95 transition-all cursor-pointer"
             >
               {saving ? (
                 <>

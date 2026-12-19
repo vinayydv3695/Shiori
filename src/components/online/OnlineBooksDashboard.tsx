@@ -1,13 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { fetchTrendingBooks, fetchSubjectBooks } from '@/online-books/openlibrary/api';
 import type { OpenLibraryWork } from '@/online-books/openlibrary/types';
-import { fetchLibgenBooks } from '@/online-books/libgen/api';
-import { downloadAndImportLibgen } from '@/online-books/libgen/importer';
-import { fetchGutenbergBooks } from '@/online-books/gutenberg/api';
-import { downloadAndImportGutenberg } from '@/online-books/gutenberg/importer';
-import { useLibraryStore } from '@/store/libraryStore';
-import { useToast } from '@/store/toastStore';
-import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
+import type { PreviewBook } from './OnlineBookSidePanel';
 import { Flame, Rocket, BookOpen, Compass, ArrowLeft, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -61,31 +55,31 @@ function formatAuthorName(raw?: string): string | undefined {
 
 const SPOTLIGHT_BANNER_ITEMS: CarouselItem[] = [
   {
-    id: 'spotlight-1',
+    id: 'gutenberg-64317',
     title: 'The Great Gatsby',
     subtitle: 'F. Scott Fitzgerald',
     coverUrl: 'https://www.gutenberg.org/cache/epub/64317/pg64317.cover.medium.jpg',
   },
   {
-    id: 'spotlight-2',
+    id: 'gutenberg-1342',
     title: 'Pride and Prejudice',
     subtitle: 'Jane Austen',
     coverUrl: 'https://www.gutenberg.org/cache/epub/1342/pg1342.cover.medium.jpg',
   },
   {
-    id: 'spotlight-3',
+    id: 'gutenberg-84',
     title: 'Frankenstein',
     subtitle: 'Mary Shelley',
     coverUrl: 'https://www.gutenberg.org/cache/epub/84/pg84.cover.medium.jpg',
   },
   {
-    id: 'spotlight-4',
+    id: 'gutenberg-345',
     title: 'Dracula',
     subtitle: 'Bram Stoker',
     coverUrl: 'https://www.gutenberg.org/cache/epub/345/pg345.cover.medium.jpg',
   },
   {
-    id: 'spotlight-5',
+    id: 'gutenberg-174',
     title: 'The Picture of Dorian Gray',
     subtitle: 'Oscar Wilde',
     coverUrl: 'https://www.gutenberg.org/cache/epub/174/pg174.cover.medium.jpg',
@@ -434,7 +428,13 @@ function toBookCarouselItems(works: any[]): CarouselItem[] {
   });
 }
 
-export function OnlineBooksDashboard() {
+interface DashboardProps {
+  gutenbergEnabled: boolean;
+  onFind: (title: string) => void;
+  onDownload: (book: PreviewBook) => Promise<void>;
+}
+
+export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: DashboardProps) {
   const [trending, setTrending] = useState<CarouselItem[]>(() => {
     const cached = launchCacheGet<CarouselItem[]>('online-books:trending:v5');
     return cached && cached.length > 0 ? cached : DEFAULT_TRENDING_ITEMS;
@@ -459,7 +459,7 @@ export function OnlineBooksDashboard() {
   const [activeCategory, setActiveCategory] = useState<ActiveCategory | null>(null);
   const [categorySearch, setCategorySearch] = useState('');
   
-  const { success: showSuccessToast, error: showErrorToast } = useToast();
+
 
   useEffect(() => {
     let active = true;
@@ -512,174 +512,14 @@ export function OnlineBooksDashboard() {
     return () => { active = false; };
   }, []);
 
-  const handleBookClick = async (item: CarouselItem) => {
-    const bookKey = item.id;
-    const title = item.title;
-    const author = item.subtitle;
-
-    // Check if already downloading
-    const existingDownload = useOnlineDownloadStore.getState().downloads[bookKey];
-    if (existingDownload && existingDownload.status === 'downloading') {
-      return;
-    }
-
-    try {
-      // 0. Direct Gutenberg download if it's a Gutenberg book
-      if (typeof bookKey === 'string' && bookKey.startsWith('gutenberg-')) {
-        const gId = bookKey.replace('gutenberg-', '');
-        const epubUrl = `https://www.gutenberg.org/ebooks/${gId}.epub3.images`;
-        showSuccessToast('Downloading...', `Downloading "${title}" from Project Gutenberg`);
-        useOnlineDownloadStore.getState().registerDownload(epubUrl, title);
-        try {
-          const result = await downloadAndImportGutenberg(epubUrl, title);
-          if (result.success.length > 0 || result.duplicates.length > 0) {
-            await useLibraryStore.getState().loadInitialBooks();
-            useOnlineDownloadStore.getState().setDownload(bookKey, {
-              target_id: bookKey,
-              status: 'completed',
-              downloaded_bytes: 1,
-              total_bytes: 1,
-              title,
-              unit: 'bytes',
-            });
-            showSuccessToast('Download Complete', `"${title}" downloaded from Project Gutenberg and added to your library.`);
-            return;
-          }
-        } catch (gErr) {
-          console.warn('Direct Gutenberg ID download failed, falling back to search:', gErr);
-        }
-      }
-
-      showSuccessToast('Finding Book...', `Searching for "${title}"`);
-      useOnlineDownloadStore.getState().registerDownload(bookKey, title);
-
-      // Clean query: remove subtitles or brackets if too long
-      const cleanTitle = title.replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '').trim();
-      const searchTerms = [cleanTitle];
-      if (cleanTitle.includes(':')) {
-        searchTerms.push(cleanTitle.split(':')[0].trim());
-      }
-      if (author && author !== 'Unknown Author') {
-        searchTerms.push(`${cleanTitle} ${author}`);
-      }
-
-      let downloaded = false;
-
-      // 1. Try Libgen first
-      for (const query of searchTerms) {
-        try {
-          const libgenRes = await fetchLibgenBooks(query, 1, 25);
-          if (libgenRes.items && libgenRes.items.length > 0) {
-            // Sort to prefer EPUB > PDF > MOBI
-            const sortedItems = [...libgenRes.items].sort((a: any, b: any) => {
-              const formatA = (a.extra?.format || '').toLowerCase();
-              const formatB = (b.extra?.format || '').toLowerCase();
-              if (formatA === 'epub' && formatB !== 'epub') return -1;
-              if (formatA !== 'epub' && formatB === 'epub') return 1;
-              return 0;
-            });
-
-            // Find best matching item
-            for (const item of sortedItems) {
-              const downloadUrl = (item as any).extra?.url || item.id;
-              if (!downloadUrl) continue;
-
-              const mirrors = [
-                (item as any).extra?.url,
-                (item as any).extra?.mirror_1,
-                (item as any).extra?.mirror_2,
-                (item as any).extra?.mirror_3,
-                (item as any).extra?.mirror_4,
-              ].filter(Boolean) as string[];
-
-              const format = ((item as any).extra?.format || 'epub').toLowerCase();
-
-              showSuccessToast('Downloading...', `Downloading "${title}" from Libgen`);
-              useOnlineDownloadStore.getState().registerDownload(downloadUrl, title);
-
-              const result = await downloadAndImportLibgen(downloadUrl, title, mirrors, format);
-              if (result.success.length > 0) {
-                await useLibraryStore.getState().loadInitialBooks();
-                useOnlineDownloadStore.getState().setDownload(bookKey, {
-                  target_id: bookKey,
-                  status: 'completed',
-                  downloaded_bytes: 1,
-                  total_bytes: 1,
-                  title,
-                  unit: 'bytes',
-                });
-                showSuccessToast('Download Complete', `"${title}" has been added to your library.`);
-                downloaded = true;
-                break;
-              }
-            }
-
-            if (downloaded) break;
-          }
-        } catch (libgenErr) {
-          console.warn('Libgen search/download error:', libgenErr);
-        }
-      }
-
-      if (downloaded) return;
-
-      // 2. Fallback to Project Gutenberg
-      showSuccessToast('Checking Gutenberg...', `Searching Project Gutenberg for "${title}"`);
-      try {
-        const gutenbergRes = await fetchGutenbergBooks(cleanTitle.split(':')[0].trim(), 1);
-        if (gutenbergRes.results && gutenbergRes.results.length > 0) {
-          for (const gBook of gutenbergRes.results) {
-            const epubFormat = gBook.formats['application/epub+zip'];
-            const mobiFormat = gBook.formats['application/x-mobipocket-ebook'];
-            const downloadUrl = epubFormat || mobiFormat;
-            if (!downloadUrl) continue;
-
-            showSuccessToast('Downloading...', `Downloading "${title}" from Project Gutenberg`);
-            useOnlineDownloadStore.getState().registerDownload(downloadUrl, title);
-
-            const result = await downloadAndImportGutenberg(downloadUrl, title);
-            if (result.success.length > 0) {
-              await useLibraryStore.getState().loadInitialBooks();
-              useOnlineDownloadStore.getState().setDownload(bookKey, {
-                target_id: bookKey,
-                status: 'completed',
-                downloaded_bytes: 1,
-                total_bytes: 1,
-                title,
-                unit: 'bytes',
-              });
-              showSuccessToast('Download Complete', `"${title}" downloaded from Project Gutenberg and added to your library.`);
-              downloaded = true;
-              break;
-            }
-          }
-        }
-      } catch (gutenbergErr) {
-        console.warn('Gutenberg search/download error:', gutenbergErr);
-      }
-
-      if (!downloaded) {
-        useOnlineDownloadStore.getState().setDownload(bookKey, {
-          target_id: bookKey,
-          status: 'error',
-          downloaded_bytes: 0,
-          total_bytes: null,
-          title,
-          unit: 'bytes',
-        });
-        showErrorToast('Download Failed', `Could not find a downloadable copy for "${title}" on Libgen or Project Gutenberg.`);
-      }
-    } catch (err: any) {
-      useOnlineDownloadStore.getState().setDownload(bookKey, {
-        target_id: bookKey,
-        status: 'error',
-        downloaded_bytes: 0,
-        total_bytes: null,
-        title,
-        unit: 'bytes',
-      });
-      showErrorToast('Download Failed', err?.message || `Failed to download "${title}".`);
-    }
+  // Open Library work IDs identify titles, not downloadable editions.
+  const downloadId = (item: CarouselItem) => gutenbergEnabled && /^gutenberg-\d+$/.test(item.id)
+    ? `https://www.gutenberg.org/ebooks/${item.id.slice(10)}.epub3.images` : '';
+  const cardAction = (item: CarouselItem) => downloadId(item) ? 'Download' : 'Find editions';
+  const handleBookClick = (item: CarouselItem) => {
+    const url = downloadId(item);
+    if (!url) return onFind(item.title);
+    void onDownload({ title: item.title, author: item.subtitle, source: 'gutenberg', downloadUrl: url, format: 'epub' });
   };
 
   const trendingItems = trending;
@@ -761,6 +601,8 @@ export function OnlineBooksDashboard() {
                     title={item.title}
                     author={item.subtitle}
                     coverUrl={item.coverUrl}
+                    action={cardAction(item)}
+                    downloadId={downloadId(item)}
                     onClick={() => handleBookClick(item)}
                   />
                 ))}
@@ -787,6 +629,8 @@ export function OnlineBooksDashboard() {
             <HeroBookBanner
               items={SPOTLIGHT_BANNER_ITEMS}
               loading={false}
+              downloadId={downloadId}
+              actionLabel={gutenbergEnabled ? 'Download EPUB' : 'Find editions'}
               onReadClick={handleBookClick}
               sourceId="gutenberg"
             />
@@ -797,6 +641,8 @@ export function OnlineBooksDashboard() {
               icon={<Flame className="w-5 h-5 text-primary" />}
               items={trendingItems}
               loading={loading}
+              cardAction={cardAction}
+              downloadId={downloadId}
               onItemClick={handleBookClick}
               onViewAll={() =>
                 setActiveCategory({
@@ -814,6 +660,8 @@ export function OnlineBooksDashboard() {
               icon={<Rocket className="w-5 h-5 text-primary" />}
               items={scifiItems}
               loading={loading}
+              cardAction={cardAction}
+              downloadId={downloadId}
               onItemClick={handleBookClick}
               onViewAll={() =>
                 setActiveCategory({
@@ -831,6 +679,8 @@ export function OnlineBooksDashboard() {
               icon={<BookOpen className="w-5 h-5 text-primary" />}
               items={classicsItems}
               loading={loading}
+              cardAction={cardAction}
+              downloadId={downloadId}
               onItemClick={handleBookClick}
               onViewAll={() =>
                 setActiveCategory({
@@ -848,6 +698,8 @@ export function OnlineBooksDashboard() {
               icon={<Compass className="w-5 h-5 text-primary" />}
               items={fantasyItems}
               loading={loading}
+              cardAction={cardAction}
+              downloadId={downloadId}
               onItemClick={handleBookClick}
               onViewAll={() =>
                 setActiveCategory({

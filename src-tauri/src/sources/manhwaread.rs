@@ -223,7 +223,9 @@ impl ManhwaReadSource {
         if js_script.contains("outerHTML") {
             #[cfg(not(target_os = "android"))]
             {
-                let rpc = match self.browser_rpc.read().await.as_ref().cloned() {
+                // Drop the read guard before lazy initialization takes the write lock.
+                let existing = self.browser_rpc.read().await.clone();
+                let rpc = match existing {
                     Some(rpc) => Some(rpc),
                     None => match self.app_handle.read().await.as_ref().cloned() {
                         Some(app) => self.get_or_create_browser_rpc(app).await.ok(),
@@ -521,7 +523,8 @@ impl Source for ManhwaReadSource {
             }
         }
 
-        if let Some(rpc) = self.browser_rpc.read().await.as_ref().cloned() {
+        let existing = self.browser_rpc.read().await.clone();
+        if let Some(rpc) = existing {
             if rpc.is_warm() {
                 if let Ok(raw) = rpc
                     .call("const r = await fetch('/home/?m_orderby=trending', { credentials: 'include' }); const text = await r.text(); return JSON.stringify({ status: r.status, html: text });")

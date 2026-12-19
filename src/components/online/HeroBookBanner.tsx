@@ -1,3 +1,5 @@
+import { cardStatus, openImportedBook } from './downloadActions';
+import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
@@ -16,6 +18,7 @@ import {
 interface HeroBookBannerProps {
   items: CarouselItem[];
   loading?: boolean;
+  downloadId?: (item: CarouselItem) => string;
   onReadClick?: (item: CarouselItem) => void;
   actionLabel?: string;
   sourceId?: string;
@@ -45,7 +48,7 @@ function formatAuthorName(raw?: string): string | undefined {
 export function HeroBookBanner({
   items,
   loading,
-  onReadClick,
+  onReadClick, downloadId,
   actionLabel,
   sourceId = 'gutenberg',
 }: HeroBookBannerProps) {
@@ -99,6 +102,8 @@ export function HeroBookBanner({
     setResolvedCover(candidate);
   }, [currentIndex, rawCover, sourceId]);
 
+  const key = current && downloadId?.(current);
+  const progress = useOnlineDownloadStore(state => key ? state.downloads[key] : undefined);
   if (loading) {
     return (
       <div className="relative w-full h-[180px] sm:h-[220px] md:h-[250px] rounded-2xl sm:rounded-3xl overflow-hidden bg-card/40 border border-border/40 animate-pulse mb-6 sm:mb-8" />
@@ -110,7 +115,11 @@ export function HeroBookBanner({
   const cover = resolvedCover;
   const title = cleanBookTitle(current.title);
   const author = formatAuthorName(current.subtitle);
-  const buttonLabel = actionLabel || 'Get Book';
+  const buttonLabel = cardStatus(progress) ?? actionLabel ?? 'Get Book';
+  const runAction = () => {
+    if (progress?.status === 'completed' && progress.libraryPath) return void openImportedBook(progress.libraryPath);
+    if (!progress || buttonLabel === 'Retry') onReadClick?.(current);
+  };
 
   return (
     <div className="relative w-full h-[190px] sm:h-[225px] md:h-[260px] rounded-2xl sm:rounded-3xl overflow-hidden group border border-border/50 bg-card/75 dark:bg-card/45 backdrop-blur-xl shadow-sm mb-6 sm:mb-8 select-none transition-all duration-300">
@@ -157,8 +166,9 @@ export function HeroBookBanner({
           <div className="flex items-center gap-2.5 pt-1">
             <Button
               size="sm"
-              onClick={() => onReadClick?.(current)}
-              className="h-8 sm:h-9 px-3.5 sm:px-4 rounded-full font-bold gap-1.5 shadow-xs bg-primary text-primary-foreground hover:bg-primary/90 text-xs sm:text-sm cursor-pointer active:scale-95 transition-all"
+              onClick={runAction}
+              disabled={!!progress && !['Open', 'Retry'].includes(buttonLabel)}
+              className="min-h-11 px-3.5 sm:px-4 rounded-full font-bold gap-1.5 shadow-xs bg-primary text-primary-foreground hover:bg-primary/90 text-xs sm:text-sm cursor-pointer active:scale-95 transition-all"
             >
               <Download className="w-3.5 h-3.5" />
               <span>{buttonLabel}</span>
@@ -168,7 +178,7 @@ export function HeroBookBanner({
 
         {/* Right Side: Elevated Book Cover */}
         <div
-          onClick={() => onReadClick?.(current)}
+          onClick={runAction}
           className="relative h-[85%] sm:h-[90%] aspect-[2/3] rounded-xl sm:rounded-2xl overflow-hidden shadow-md border border-border/50 shrink-0 cursor-pointer transition-transform duration-300 hover:scale-105 active:scale-95 bg-secondary/40 flex items-center justify-center group/card"
         >
           {cover && !imgError ? (

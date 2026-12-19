@@ -1,3 +1,4 @@
+import { openImportedBook } from './downloadActions';
 import { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { create } from 'zustand';
@@ -150,6 +151,14 @@ export function DownloadQueuePanel() {
       const previous = useOnlineDownloadStore.getState().downloads[job.jobId];
       eventJobIds.add(job.jobId);
       useOnlineDownloadStore.getState().setSourceDownloadJob(job);
+      if (job.status === 'completed' && previous?.status !== 'completed' && job.libraryPath) {
+        const path = job.libraryPath;
+        void import('@/store/libraryStore').then(({ useLibraryStore }) => useLibraryStore.getState().loadInitialBooks());
+        useToastStore.getState().addToast({
+          title: 'Added to library', description: job.title, variant: 'success', duration: 6500,
+          action: { label: 'Open', onClick: () => void openImportedBook(path) },
+        });
+      }
       const isFailurePause =
         job.status === 'paused' &&
         Boolean(job.reason) &&
@@ -350,6 +359,9 @@ export function DownloadQueuePanel() {
                   key={entry.target_id}
                   bookTitle={entry.title || entry.target_id}
                   progress={entry}
+                  onOpen={entry.libraryPath ? async () => {
+                    if (await openImportedBook(entry.libraryPath!)) setOpen(false);
+                  } : undefined}
                   onClear={() => handleClearItem(entry.target_id)}
                   onCancel={
                     entry.jobType === 'serialEpub'

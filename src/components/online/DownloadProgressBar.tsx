@@ -5,6 +5,7 @@ import type { DownloadProgress } from '@/store/onlineDownloadStore';
 interface DownloadProgressBarProps {
   bookTitle: string;
   progress: DownloadProgress | undefined;
+  onOpen?: () => void;
   onClear?: () => void;
   /** Cancel an in-flight manga chapter download (F9); partial pages are kept for resume. */
   onCancel?: () => void;
@@ -18,7 +19,7 @@ function formatMb(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
-export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel, onPause, onResume, onVerify }: DownloadProgressBarProps) {
+export function DownloadProgressBar({ bookTitle, progress, onOpen, onClear, onCancel, onPause, onResume, onVerify }: DownloadProgressBarProps) {
   if (!progress) return null;
 
   const hasTotal = progress.total_bytes !== null && progress.total_bytes > 0;
@@ -99,6 +100,10 @@ export function DownloadProgressBar({ bookTitle, progress, onClear, onCancel, on
             </div>
           ) : null}
 
+          {isDone && onOpen && (
+            <button type="button" onClick={onOpen} aria-label={`Open ${bookTitle}`}
+              className="min-h-11 rounded-xl px-3 text-xs font-semibold bg-primary text-primary-foreground">Open</button>
+          )}
           {onPause && (
             <button onClick={onPause} aria-label="Pause download" title="Pause download" className="w-9 h-9 rounded-xl flex items-center justify-center text-muted-foreground/60 hover:text-foreground hover:bg-secondary transition-colors cursor-pointer">
               <Pause className="w-3.5 h-3.5" />

@@ -335,6 +335,7 @@ export interface SerialManifest {
 }
 
 export interface SourceDownloadJob {
+  libraryPath?: string;
   jobId: string;
   sourceId: string;
   contentId: string;

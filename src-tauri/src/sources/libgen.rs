@@ -361,6 +361,19 @@ impl LibgenSource {
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
+    fn is_placeholder(html: &str) -> bool {
+        html.to_ascii_lowercase().contains("<title>welcome to nginx!</title>")
+    }
+
+    fn check_catalog(html: &str) -> Result<()> {
+        if Self::is_placeholder(html) {
+            return Err(ShioriError::Other(
+                "LibGen is serving a server setup page. Try another source or retry later.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) async fn resolve_download(
         &self,
         md5: &str,
@@ -368,13 +381,10 @@ impl LibgenSource {
     ) -> Result<reqwest::Response> {
         Self::validate_md5(md5)?;
         let detail = format!("{LIBGEN_BASE_URL}/ads.php?md5={md5}");
-        let mut pending = std::collections::VecDeque::from(vec![
+        // Follow links supplied by the catalog. The old unconditional library.lol
+        // fallback masked catalog failures with unrelated TLS errors.
+        let mut pending = std::collections::VecDeque::from([
             (detail, LIBGEN_BASE_URL.to_string(), 0),
-            (
-                format!("https://library.lol/main/{md5}"),
-                LIBGEN_BASE_URL.to_string(),
-                0,
-            ),
         ]);
         let mut seen = std::collections::HashSet::new();
         let mut last_error = "No usable LibGen download candidate".to_string();
@@ -403,16 +413,29 @@ impl LibgenSource {
                 return Ok(response);
             }
             let base = response.url().to_string();
-            let html = tokio::time::timeout(
+            let html = match tokio::time::timeout(
                 std::time::Duration::from_secs(30),
                 Self::read_metadata(response),
-            )
-            .await
-            .map_err(|_| ShioriError::Other("LibGen metadata read timed out".into()))??;
+            ).await {
+                Ok(Ok(html)) => html,
+                Ok(Err(error)) => {
+                    last_error = error.to_string();
+                    continue;
+                }
+                Err(_) => {
+                    last_error = "LibGen metadata read timed out".into();
+                    continue;
+                }
+            };
+            if let Err(error) = Self::check_catalog(&html) {
+                if depth == 0 {
+                    return Err(error);
+                }
+                last_error = error.to_string();
+                continue;
+            }
             match Self::download_links(&base, &html) {
                 Ok(links) if depth < 3 => {
-                    // Prioritize direct links discovered on the active page before falling
-                    // back to secondary depth-0 mirrors such as library.lol.
                     for link in links.into_iter().rev() {
                         pending.push_front((link, base.clone(), depth + 1));
                     }
@@ -606,6 +629,7 @@ impl LibgenSource {
 
         let html = Self::read_metadata(self.fetch(&url, LIBGEN_BASE_URL, None).await?).await?;
 
+        Self::check_catalog(&html)?;
         let doc = Html::parse_document(&html);
         let row_selector = Selector::parse("#tablelibgen tbody tr").map_err(|e| {
             ShioriError::Other(format!("Libgen row selector parse failed: {:?}", e))
@@ -782,7 +806,7 @@ impl Source for LibgenSource {
                 if let Some(err) = crate::sources::challenge::detect_challenge(status, &body) {
                     return Ok(crate::sources::health_from_error(&ShioriError::Source(err)));
                 }
-                Ok(if status.is_success() {
+                Ok(if status.is_success() && !Self::is_placeholder(&body) {
                     crate::sources::SourceHealth::Available
                 } else {
                     crate::sources::SourceHealth::Unavailable

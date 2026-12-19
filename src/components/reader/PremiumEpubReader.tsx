@@ -45,7 +45,7 @@ import '@/styles/themes/paper-theme.css';
 import '@/styles/page-flip.css';
 import '@/styles/marginalia.css';
 import { TTSControlBar } from './TTSControlBar';
-import { Compass, Brain, Calendar, Sun, ChevronUp, ChevronDown, X } from 'lucide-react';
+import { Compass, Brain, Calendar, Sun, Moon, ChevronUp, ChevronDown, X } from 'lucide-react';
 import { CartographyHUD } from './CartographyHUD';
 import { VocabularyReviewModal } from './VocabularyReviewModal';
 import { ReaderBorderDeckle } from './ReaderBorderDeckle';
@@ -2230,6 +2230,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     onToggleFullscreen: toggleFullscreen,
     onToggleBookmark: handleToggleBookmark,
     onToggleMapHUD: () => {
+      if (isAndroid) return;
       setIsMapHUDOpen(prev => {
         const next = !prev;
         if (next) setTopBarVisible(false);
@@ -2237,6 +2238,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       });
     },
     onToggleVocabModal: () => {
+      if (isAndroid) return;
       setIsVocabModalOpen(prev => {
         const next = !prev;
         if (next) setTopBarVisible(false);
@@ -3007,33 +3009,37 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
               </svg>
             </button>
 
-            <ReaderTooltip content="Book Map & Cartography HUD (M)">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMapHUDOpen(true);
-                  setTopBarVisible(false);
-                }}
-                className={`premium-control-button ${isMapHUDOpen ? 'premium-control-button--active' : ''}`}
-                aria-label="Book Map & Cartography HUD"
-              >
-                <Compass className="premium-control-icon" />
-              </button>
-            </ReaderTooltip>
+            {!isAndroid && (
+              <ReaderTooltip content="Book Map & Cartography HUD (M)">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMapHUDOpen(true);
+                    setTopBarVisible(false);
+                  }}
+                  className={`premium-control-button ${isMapHUDOpen ? 'premium-control-button--active' : ''}`}
+                  aria-label="Book Map & Cartography HUD"
+                >
+                  <Compass className="premium-control-icon" />
+                </button>
+              </ReaderTooltip>
+            )}
 
-            <ReaderTooltip content="Vocabulary Spaced Repetition (V)">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsVocabModalOpen(true);
-                  setTopBarVisible(false);
-                }}
-                className={`premium-control-button ${isVocabModalOpen ? 'premium-control-button--active' : ''}`}
-                aria-label="Vocabulary Review Deck"
-              >
-                <Brain className="premium-control-icon" />
-              </button>
-            </ReaderTooltip>
+            {!isAndroid && (
+              <ReaderTooltip content="Vocabulary Spaced Repetition (V)">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsVocabModalOpen(true);
+                    setTopBarVisible(false);
+                  }}
+                  className={`premium-control-button ${isVocabModalOpen ? 'premium-control-button--active' : ''}`}
+                  aria-label="Vocabulary Review Deck"
+                >
+                  <Brain className="premium-control-icon" />
+                </button>
+              </ReaderTooltip>
+            )}
           </>
         }
         />
@@ -3354,111 +3360,145 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       )}
 
       {/* Android Bottom Quick Bar */}
-      {isAndroid && !isFocusMode && (
-        <div
-          className={`premium-android-bottom-bar fixed bottom-0 left-0 right-0 z-40 border-t border-[var(--ui-border)] bg-[var(--bg-elevated)]/95 backdrop-blur-xl px-4 pt-2.5 pb-3 transition-transform duration-200 ${isTopBarVisible ? 'translate-y-0' : 'premium-android-bottom-bar--hidden translate-y-full pointer-events-none'}`}
-          style={{ paddingBottom: 'calc(12px + env(safe-area-inset-bottom, 0px))' }}
-        >
-          <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--text-secondary)] mb-1.5">
-            <span className="tabular-nums shrink-0">
-              Ch. {(androidScrubIndex ?? currentIndex) + 1} / {Math.max(1, metadata?.total_chapters ?? 1)}
-            </span>
-            <span className="truncate text-right text-[var(--text-primary)]">{chapterSubtitle}</span>
+      {isAndroid && !isFocusMode && (() => {
+        const totalChapters = Math.max(1, metadata?.total_chapters ?? 1);
+        const activeChapterIdx = androidScrubIndex ?? currentIndex;
+        const scrubPct = totalChapters > 1 ? (activeChapterIdx / (totalChapters - 1)) * 100 : 100;
+        const isDarkReaderTheme = readingSettings.theme === 'dark' || readingSettings.theme === 'black' || readingSettings.theme === 'paper-dark';
+        return (
+          <div
+            className={`premium-android-bottom-bar ${isTopBarVisible ? '' : 'premium-android-bottom-bar--hidden'}`}
+          >
+            <div className="flex items-center justify-between gap-2.5 mb-2">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)]">
+                Ch. {activeChapterIdx + 1} / {totalChapters}
+              </span>
+              <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)] flex-1 text-right">
+                {chapterSubtitle}
+              </span>
+              {typeof progressPercentage === 'number' && progressPercentage > 0 && (
+                <span className="shrink-0 text-[11px] font-bold tabular-nums text-[var(--text-primary)]">
+                  {Math.round(progressPercentage)}%
+                </span>
+              )}
+            </div>
+
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0, totalChapters - 1)}
+              value={activeChapterIdx}
+              aria-label="Chapter scrubber"
+              style={{ '--scrub-progress': `${scrubPct}%` } as React.CSSProperties}
+              onPointerDown={() => { isAndroidScrubbingRef.current = true; }}
+              onChange={(e) => {
+                const nextIdx = Number(e.target.value);
+                setAndroidScrubIndex(nextIdx);
+                if (!isAndroidScrubbingRef.current) {
+                  void loadChapter(nextIdx);
+                  setAndroidScrubIndex(null);
+                }
+              }}
+              onPointerUp={() => {
+                isAndroidScrubbingRef.current = false;
+                if (androidScrubIndex !== null) {
+                  void loadChapter(androidScrubIndex);
+                  setAndroidScrubIndex(null);
+                }
+              }}
+              onTouchEnd={() => {
+                isAndroidScrubbingRef.current = false;
+                if (androidScrubIndex !== null) {
+                  void loadChapter(androidScrubIndex);
+                  setAndroidScrubIndex(null);
+                }
+              }}
+              onMouseUp={() => {
+                isAndroidScrubbingRef.current = false;
+                if (androidScrubIndex !== null) {
+                  void loadChapter(androidScrubIndex);
+                  setAndroidScrubIndex(null);
+                }
+              }}
+              className="premium-android-scrubber w-full mb-2.5"
+            />
+
+            <div className="grid grid-cols-5 gap-1 pt-1.5 border-t border-[color-mix(in_srgb,var(--ui-border)_55%,transparent)]">
+              <button
+                type="button"
+                onClick={() => void prevChapter(true)}
+                disabled={currentIndex <= 0}
+                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] disabled:opacity-35 transition-all"
+                aria-label="Previous chapter"
+              >
+                <ChevronLeft className="w-[17px] h-[17px]" />
+                <span className="text-[10.5px] font-medium leading-none">Prev</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSidebarTab('toc')}
+                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
+                aria-label="Table of Contents"
+              >
+                <List className="w-[17px] h-[17px]" />
+                <span className="text-[10.5px] font-medium leading-none">Contents</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQuickSettingsOpen(true)}
+                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
+                aria-label="Typography settings"
+              >
+                <span className="font-serif font-bold text-[15px] leading-[17px] text-[var(--ui-focus)]">Aa</span>
+                <span className="text-[10.5px] font-medium leading-none">Display</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => useReadingSettings.getState().toggleTheme()}
+                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
+                aria-label="Toggle theme"
+              >
+                {isDarkReaderTheme ? (
+                  <Sun className="w-[17px] h-[17px]" />
+                ) : (
+                  <Moon className="w-[17px] h-[17px]" />
+                )}
+                <span className="text-[10.5px] font-medium leading-none">Theme</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void nextChapter()}
+                disabled={metadata ? currentIndex >= metadata.total_chapters - 1 : false}
+                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] disabled:opacity-35 transition-all"
+                aria-label="Next chapter"
+              >
+                <ChevronRight className="w-[17px] h-[17px]" />
+                <span className="text-[10.5px] font-medium leading-none">Next</span>
+              </button>
+            </div>
           </div>
-          <input
-            type="range"
-            min={0}
-            max={Math.max(0, (metadata?.total_chapters ?? 1) - 1)}
-            value={androidScrubIndex ?? currentIndex}
-            aria-label="Chapter scrubber"
-            onPointerDown={() => { isAndroidScrubbingRef.current = true; }}
-            onChange={(e) => {
-              const nextIdx = Number(e.target.value);
-              setAndroidScrubIndex(nextIdx);
-              if (!isAndroidScrubbingRef.current) {
-                void loadChapter(nextIdx);
-                setAndroidScrubIndex(null);
-              }
-            }}
-            onPointerUp={() => {
-              isAndroidScrubbingRef.current = false;
-              if (androidScrubIndex !== null) {
-                void loadChapter(androidScrubIndex);
-                setAndroidScrubIndex(null);
-              }
-            }}
-            onTouchEnd={() => {
-              isAndroidScrubbingRef.current = false;
-              if (androidScrubIndex !== null) {
-                void loadChapter(androidScrubIndex);
-                setAndroidScrubIndex(null);
-              }
-            }}
-            onMouseUp={() => {
-              isAndroidScrubbingRef.current = false;
-              if (androidScrubIndex !== null) {
-                void loadChapter(androidScrubIndex);
-                setAndroidScrubIndex(null);
-              }
-            }}
-            className="w-full accent-[var(--ui-focus,#3b82f6)] mb-2"
-          />
-          <div className="flex items-center justify-between gap-1 text-xs font-medium text-[var(--text-primary)]">
-            <button
-              type="button"
-              onClick={() => void prevChapter(true)}
-              disabled={currentIndex <= 0}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
-            >
-              Prev Ch
-            </button>
-            <button
-              type="button"
-              onClick={() => setQuickSettingsOpen(true)}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] font-semibold"
-              aria-label="Typography settings"
-            >
-              Aa
-            </button>
-            <button
-              type="button"
-              onClick={() => useReadingSettings.getState().toggleTheme()}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)]"
-            >
-              Theme
-            </button>
-            <button
-              type="button"
-              onClick={() => setSidebarTab('toc')}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)]"
-            >
-              TOC
-            </button>
-            <button
-              type="button"
-              onClick={() => void nextChapter()}
-              disabled={metadata ? currentIndex >= metadata.total_chapters - 1 : false}
-              className="px-2.5 py-1.5 rounded-lg hover:bg-[var(--bg-tertiary)] disabled:opacity-40"
-            >
-              Next Ch
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Reading Progress Indicator with dynamic Kindle-style pacing */}
-      <ReadingProgressIndicator
-        bookId={bookId}
-        progressPercentage={progressPercentage}
-        isVisible={true}
-        chapterWordCount={chapterWordCount}
-        chapterProgress={chapterProgressFraction}
-        totalChapters={metadata?.total_chapters}
-        currentChapterIndex={currentIndex}
-        totalBookWords={totalBookWords}
-        onNavigateToChapter={loadChapter}
-        chapterTitles={toc.map(t => t.label)}
-      />
+      {(!isAndroid || !isTopBarVisible || isFocusMode) && (
+        <ReadingProgressIndicator
+          bookId={bookId}
+          progressPercentage={progressPercentage}
+          isVisible={true}
+          chapterWordCount={chapterWordCount}
+          chapterProgress={chapterProgressFraction}
+          totalChapters={metadata?.total_chapters}
+          currentChapterIndex={currentIndex}
+          totalBookWords={totalBookWords}
+          onNavigateToChapter={loadChapter}
+          chapterTitles={toc.map(t => t.label)}
+        />
+      )}
 
       {/* Sidebar */}
       <PremiumSidebar
@@ -3533,22 +3573,26 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         </div>
       )}
 
-      {/* Slide-Over Cartography HUD (Interactive Book Map Viewer) */}
-      <CartographyHUD
-        bookId={bookId}
-        bookTitle={metadata?.title || readerContent?.title}
-        currentChapterIndex={currentIndex}
-        isOpen={isMapHUDOpen}
-        onClose={() => setIsMapHUDOpen(false)}
-      />
+      {/* Slide-Over Cartography HUD (Interactive Book Map Viewer) — desktop only */}
+      {!isAndroid && (
+        <CartographyHUD
+          bookId={bookId}
+          bookTitle={metadata?.title || readerContent?.title}
+          currentChapterIndex={currentIndex}
+          isOpen={isMapHUDOpen}
+          onClose={() => setIsMapHUDOpen(false)}
+        />
+      )}
 
-      {/* Spaced Repetition Vocabulary Review Modal */}
-      <VocabularyReviewModal
-        bookId={bookId}
-        bookTitle={metadata?.title || readerContent?.title}
-        isOpen={isVocabModalOpen}
-        onClose={() => setIsVocabModalOpen(false)}
-      />
+      {/* Spaced Repetition Vocabulary Review Modal — desktop only */}
+      {!isAndroid && (
+        <VocabularyReviewModal
+          bookId={bookId}
+          bookTitle={metadata?.title || readerContent?.title}
+          isOpen={isVocabModalOpen}
+          onClose={() => setIsVocabModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

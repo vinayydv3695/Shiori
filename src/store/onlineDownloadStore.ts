@@ -45,6 +45,7 @@ export function showImportOutcomeFeedback(result: ImportOutcome, title?: string)
 }
 
 export interface DownloadProgress {
+  libraryPath?: string;
   target_id: string; // url or id
   status: 'queued' | 'resolving' | 'downloading' | 'paused' | 'assembling' | 'importing' | 'completed' | 'error' | 'cancelled';
   downloaded_bytes: number;
@@ -80,6 +81,7 @@ let listenersInitialized = false;
 
 const downloadJobProgress = (job: SourceDownloadJob): DownloadProgress => ({
   target_id: job.jobId,
+  libraryPath: job.libraryPath,
   status: job.status,
   downloaded_bytes: job.completedUnits,
   total_bytes: job.totalUnits,
@@ -138,7 +140,7 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
           return {
             downloads: {
               ...state.downloads,
-              [id]: existing
+              [id]: existing?.status === 'downloading'
                 ? { ...existing, title, unit, managedImport }
                 : {
                     target_id: id,
@@ -177,6 +179,8 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
 
         listen<Omit<DownloadProgress, 'status'> & { status: string }>('online-book-download-progress', (event) => {
           const payload = event.payload;
+          const previous = useOnlineDownloadStore.getState().downloads[payload.target_id];
+          if (previous?.managedImport && ['completed', 'error'].includes(previous.status)) return;
           set((state) => ({
             downloads: {
               ...state.downloads,
@@ -234,12 +238,14 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
           const isDone = payload.pages_downloaded >= payload.total_pages && payload.total_pages > 0;
           set((state) => {
             const currentItem = state.downloads[payload.chapter_id];
+            if (currentItem?.managedImport && ['completed', 'error', 'cancelled'].includes(currentItem.status)) return state;
             return {
               downloads: {
                 ...state.downloads,
                 [payload.chapter_id]: {
                   target_id: payload.chapter_id,
-                  status: isDone ? 'completed' : 'downloading',
+                  status: isDone ? (currentItem?.managedImport ? 'importing' : 'completed') : 'downloading',
+                  managedImport: currentItem?.managedImport,
                   downloaded_bytes: payload.pages_downloaded,
                   total_bytes: payload.total_pages,
                   title: currentItem?.title || payload.chapter_title,

@@ -16,6 +16,7 @@ import { useAudiobookConversionStore } from '@/store/audiobookConversionStore';
 import { checkHiatus } from '@/lib/catchUpService';
 import { ChapterCatchUpModal } from './ChapterCatchUpModal';
 import { api, isAndroid } from '@/lib/tauri';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 interface ReaderTopBarProps {
   bookId: number;
@@ -114,11 +115,18 @@ export function ReaderTopBar({
     setIsSettingsOpen(false);
   }, [bookId]);
 
-  const extraChildren = React.Children.toArray(
-    React.isValidElement(rightExtra) && rightExtra.type === React.Fragment
-      ? (rightExtra.props as any).children
-      : rightExtra
-  );
+  const flattenChildren = (node: React.ReactNode): React.ReactNode[] => {
+    const out: React.ReactNode[] = [];
+    React.Children.forEach(node, (child) => {
+      if (React.isValidElement(child) && child.type === React.Fragment) {
+        out.push(...flattenChildren((child.props as { children?: React.ReactNode }).children));
+      } else if (child !== null && child !== undefined && typeof child !== 'boolean') {
+        out.push(child);
+      }
+    });
+    return out;
+  };
+  const extraChildren = flattenChildren(rightExtra);
 
   const getChildLabel = (child: React.ReactNode): string => {
     if (!React.isValidElement(child)) return '';
@@ -149,20 +157,40 @@ export function ReaderTopBar({
     return clean;
   };
 
-  // Identify Search and Bookmark specifically for minimalist Android bar
+  const getCompactMenuLabel = (rawLabel: string): string => {
+    const lower = rawLabel.toLowerCase();
+    if (lower.includes('table of contents') || lower === 'toc') return 'Contents';
+    if (lower.includes('highlight') || lower.includes('note')) return 'Notes';
+    if (lower.includes('draw') || lower.includes('doodle')) return 'Draw';
+    if (lower.includes('cartograph') || lower.includes('map')) return 'Book Map';
+    if (lower.includes('vocab')) return 'Vocab';
+    if (lower.includes('search')) return 'Search';
+    if (lower.includes('bookmark')) return 'Bookmark';
+    return cleanMenuLabel(rawLabel);
+  };
+
+  const isCompact = useIsMobile();
+
+  // Identify Search and Bookmark specifically for minimalist Android / narrow mobile bar
   const searchChild = extraChildren.find(c => getChildLabel(c).includes('search'));
   const bookmarkChild = extraChildren.find(c => getChildLabel(c).includes('bookmark'));
 
-  // Android: Strictly Search & Bookmark as visible action buttons; all else into triple colons
+  // Android / narrow viewport: Strictly Search & Bookmark as visible action buttons; hide Book Map & Vocab; all else into overflow grid
+  const isHiddenOnCompact = (child: React.ReactNode): boolean => {
+    const label = getChildLabel(child);
+    return label.includes('cartograph') || label.includes('book map') || label.includes('vocab');
+  };
   const androidPrimaryItems = [searchChild, bookmarkChild].filter(Boolean);
-  const androidOverflowItems = extraChildren.filter(c => c !== searchChild && c !== bookmarkChild);
+  const androidOverflowItems = extraChildren.filter(
+    c => c !== searchChild && c !== bookmarkChild && !isHiddenOnCompact(c)
+  );
 
   // Desktop: First 3 items (Search, TOC, Bookmark), remainder in overflow
   const desktopPrimaryItems = extraChildren.slice(0, 3);
   const desktopOverflowItems = extraChildren.slice(3);
 
-  const primaryToolbarItems = isAndroid ? androidPrimaryItems : desktopPrimaryItems;
-  const overflowToolbarItems = isAndroid ? androidOverflowItems : desktopOverflowItems;
+  const primaryToolbarItems = isCompact ? androidPrimaryItems : desktopPrimaryItems;
+  const overflowToolbarItems = isCompact ? androidOverflowItems : desktopOverflowItems;
 
   return (
     <div
@@ -173,7 +201,7 @@ export function ReaderTopBar({
       onTouchEnd={(e) => e.stopPropagation()}
     >
       <div className="premium-top-bar-content">
-        {/* ── LEFT: Back Button (Title & Subtitle hidden on Android per media_1792380973427_dab28333.png) ── */}
+        {/* ── LEFT: Back Button + Title & Subtitle ── */}
         <div className="premium-top-bar-left min-w-0 flex-1 md:max-w-[440px] lg:max-w-[560px]">
           <ReaderTooltip content="Back to library">
             <button
@@ -184,33 +212,31 @@ export function ReaderTopBar({
               <ArrowLeft className="premium-control-icon" />
             </button>
           </ReaderTooltip>
-          {!isAndroid && (
-            <div className="flex flex-col min-w-0 overflow-hidden text-left justify-center h-full py-0.5">
-              <ReaderTooltip content={title} side="bottom">
-                <span className="premium-book-title truncate block w-full leading-tight font-extrabold text-xs sm:text-sm">{title}</span>
+          <div className="flex flex-col min-w-0 overflow-hidden text-left justify-center h-full py-0.5">
+            <ReaderTooltip content={title} side="bottom">
+              <span className="premium-book-title truncate block w-full leading-tight font-extrabold text-xs sm:text-sm">{title}</span>
+            </ReaderTooltip>
+            {subtitle && (
+              <ReaderTooltip
+                content={
+                  typeof progress === 'number' && progress > 0
+                    ? `${subtitle} • ${Math.round(progress)}% completed`
+                    : subtitle
+                }
+                side="bottom"
+              >
+                <span className="premium-chapter-indicator truncate block w-full leading-tight text-[10px] sm:text-xs opacity-75 font-medium mt-0.5">
+                  {subtitle}
+                  {typeof progress === 'number' && progress > 0 && (
+                    <span className="opacity-60 ml-1.5 font-normal tracking-tight">
+                      • {Math.round(progress)}%
+                    </span>
+                  )}
+                </span>
               </ReaderTooltip>
-              {subtitle && (
-                <ReaderTooltip
-                  content={
-                    typeof progress === 'number' && progress > 0
-                      ? `${subtitle} • ${Math.round(progress)}% completed`
-                      : subtitle
-                  }
-                  side="bottom"
-                >
-                  <span className="premium-chapter-indicator truncate block w-full leading-tight text-[10px] sm:text-xs opacity-75 font-medium mt-0.5">
-                    {subtitle}
-                    {typeof progress === 'number' && progress > 0 && (
-                      <span className="opacity-60 ml-1.5 font-normal tracking-tight">
-                        • {Math.round(progress)}%
-                      </span>
-                    )}
-                  </span>
-                </ReaderTooltip>
-              )}
-            </div>
-          )}
-          {!isAndroid && isHiatus && (
+            )}
+          </div>
+          {!isCompact && isHiatus && (
             <ReaderTooltip content={`Hiatus: Last read ${daysAgo} days ago. Click for recap!`}>
               <button
                 type="button"
@@ -224,29 +250,11 @@ export function ReaderTopBar({
           )}
         </div>
 
-        {/* ── CENTER: Android Chapter/Progress Pill or Desktop Extra Controls ── */}
-        {isAndroid ? (
-          <button
-            type="button"
-            onClick={() => useReaderUIStore.getState().setSidebarTab('toc')}
-            className="flex items-center justify-center max-w-[46vw] px-3 py-1 rounded-full bg-[var(--bg-secondary,rgba(128,128,128,0.12))] border border-[var(--ui-border)] text-xs font-medium text-[var(--text-primary)] truncate active:scale-95 transition-transform"
-            aria-label="Open table of contents"
-          >
-            <span className="truncate">
-              {subtitle ? subtitle.replace('Chapter ', 'Ch. ') : 'Contents'}
-            </span>
-            {typeof progress === 'number' && progress > 0 && (
-              <span className="shrink-0 opacity-70 ml-1">
-                {` · ${Math.round(progress)}%`}
-              </span>
-            )}
-          </button>
-        ) : (
-          centerExtra && (
-            <div className="premium-top-bar-center !hidden md:!flex">
-              {centerExtra}
-            </div>
-          )
+        {/* ── CENTER: Desktop Extra Controls (Android uses Left Title+Chapter) ── */}
+        {!isAndroid && centerExtra && (
+          <div className="premium-top-bar-center !hidden md:!flex">
+            {centerExtra}
+          </div>
         )}
 
         {/* ── RIGHT: Streamlined Reading Tools ── */}
@@ -255,7 +263,7 @@ export function ReaderTopBar({
             {primaryToolbarItems}
           </div>
 
-          {!isAndroid && (
+          {!isCompact && (
             <>
               <span className="premium-top-bar-divider" />
               <div className="flex items-center">
@@ -314,8 +322,8 @@ export function ReaderTopBar({
             </>
           )}
 
-          {/* Controlled ReaderSettings on Android — invisible trigger in bar, opens bottom sheet */}
-          {isAndroid && (
+          {/* Controlled ReaderSettings on Android / compact mobile — invisible trigger in bar, opens bottom sheet */}
+          {isCompact && (
             <ReaderSettings
               format={format}
               isOpen={isSettingsOpen}
@@ -363,180 +371,257 @@ export function ReaderTopBar({
                     animate={{ opacity: 1, y: 0, scale: 1 }}
                     exit={{ opacity: 0, y: 8, scale: 0.96 }}
                     transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
-                    className="premium-dropdown-menu"
+                    className={`premium-dropdown-menu ${isCompact ? 'premium-dropdown-menu--android' : ''}`}
                   >
-                    <motion.div
-                      className="flex flex-col gap-0.5"
-                      variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.04 } } }}
-                      initial="hidden"
-                      animate="show"
-                    >
-                      {overflowToolbarItems.map((child, i) => {
-                        if (!React.isValidElement(child)) return null;
-                        const actualChild = (child.type === ReaderTooltip && (child.props as any).children)
-                          ? (child.props as any).children
-                          : child;
-                        const rawLabel = String(
-                          actualChild.props?.['aria-label'] ||
-                          actualChild.props?.title ||
-                          ((child.type === ReaderTooltip) ? (child.props as any).content : '') ||
-                          ''
-                        );
-                        const cleanLabel = cleanMenuLabel(rawLabel);
-                        const shortcut = getShortcutForLabel(rawLabel);
-
-                        return (
-                          <motion.button
-                            key={i}
+                    {isCompact ? (
+                      <>
+                        {/* Row 1: 3-column Quick Controls (Display / Sounds / Sleep) */}
+                        <div className="grid grid-cols-3 gap-1.5 p-0.5">
+                          <button
                             type="button"
-                            variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                            onClick={(e) => {
+                            onClick={() => {
                               setIsMoreMenuOpen(false);
-                              actualChild.props?.onClick?.(e);
+                              setIsSettingsOpen(true);
                             }}
-                            className="premium-menu-item"
+                            className="flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_4.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] text-[var(--text-primary)] active:scale-95 transition-transform"
+                            aria-label="Appearance & Layout"
                           >
-                            {actualChild.props?.children}
-                            {cleanLabel && <span className="premium-menu-item-label">{cleanLabel}</span>}
-                            {shortcut && <kbd className="premium-menu-item-shortcut">{shortcut}</kbd>}
-                          </motion.button>
-                        );
-                      })}
+                            <span className="font-serif font-bold text-[15px] leading-none text-[var(--ui-focus)]">Aa</span>
+                            <span className="text-[10.5px] font-semibold leading-tight">Display</span>
+                          </button>
 
-                      {/* On Android: Reading Settings tucked into the 3-dots menu */}
-                      {isAndroid && (
-                        <motion.button
-                          type="button"
-                          variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                          onClick={() => {
-                            setIsMoreMenuOpen(false);
-                            setIsSettingsOpen(true);
-                          }}
-                          className="premium-menu-item"
-                          aria-label="Appearance & Layout"
-                        >
-                          <span className="font-serif font-bold text-[13px] tracking-tight leading-none select-none text-[var(--text-secondary)] w-[17px] text-center">Aa</span>
-                          <span className="premium-menu-item-label">Appearance & Layout</span>
-                        </motion.button>
-                      )}
-
-                      {/* On Android: Ambient Soundscapes and Bedtime Sleep Timer are tucked neatly in the 3-dots menu */}
-                      {isAndroid && (
-                        <>
-                          <motion.button
+                          <button
                             type="button"
-                            variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
                             onClick={() => {
                               setIsMoreMenuOpen(false);
                               setShowAmbientBar(true);
                             }}
-                            className="premium-menu-item"
+                            className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl border active:scale-95 transition-transform ${
+                              showAmbientBar
+                                ? 'bg-[color-mix(in_srgb,var(--ui-focus)_14%,var(--bg-secondary))] border-[color-mix(in_srgb,var(--ui-focus)_40%,transparent)] text-[var(--ui-focus)]'
+                                : 'bg-[color-mix(in_srgb,var(--text-primary)_4.5%,var(--bg-secondary))] border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] text-[var(--text-primary)]'
+                            }`}
                             aria-label="Ambient Soundscapes"
                           >
-                            <Headphones className="premium-control-icon" />
-                            <span className="premium-menu-item-label">Ambient Soundscapes</span>
-                            {showAmbientBar && (
-                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--ui-focus,#eab308)] ml-auto" />
-                            )}
-                          </motion.button>
+                            <Headphones className="w-4 h-4" />
+                            <span className="text-[10.5px] font-semibold leading-tight">Sounds</span>
+                          </button>
 
-                          <motion.button
+                          <button
                             type="button"
-                            variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
                             onClick={() => {
                               setIsMoreMenuOpen(false);
                               setIsSleepTimerOpen(true);
                             }}
-                            className="premium-menu-item"
+                            className={`flex flex-col items-center justify-center gap-1 py-2.5 px-1.5 rounded-xl border active:scale-95 transition-transform ${
+                              isSleepTimerActive
+                                ? 'bg-[color-mix(in_srgb,var(--ui-focus)_14%,var(--bg-secondary))] border-[color-mix(in_srgb,var(--ui-focus)_40%,transparent)] text-[var(--ui-focus)]'
+                                : 'bg-[color-mix(in_srgb,var(--text-primary)_4.5%,var(--bg-secondary))] border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] text-[var(--text-primary)]'
+                            }`}
                             aria-label="Bedtime Sleep Timer"
                           >
-                            <Moon className={`premium-control-icon ${isSleepTimerActive ? 'text-[var(--ui-focus)]' : ''}`} />
-                            <span className="premium-menu-item-label">Sleep Timer</span>
-                            {isSleepTimerActive && (
-                              <span
-                                className="px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white ml-auto"
-                                style={{ background: 'var(--ui-focus, #eab308)' }}
-                              >
-                                {sleepTimerBadge} left
-                              </span>
-                            )}
-                          </motion.button>
-                        </>
-                      )}
+                            <Moon className="w-4 h-4" />
+                            <span className="text-[10.5px] font-semibold leading-tight">
+                              {isSleepTimerActive ? sleepTimerBadge : 'Sleep'}
+                            </span>
+                          </button>
+                        </div>
 
-                      {!isAndroid && (
+                        <div className="h-px bg-[var(--ui-border)] opacity-50 my-1.5 mx-1" />
+
+                        {/* Row 2: Compact 2-column Reader Tools Grid */}
+                        <div className="grid grid-cols-2 gap-1.5 p-0.5">
+                          {overflowToolbarItems.map((child, i) => {
+                            if (!React.isValidElement(child)) return null;
+                            const actualChild = (child.type === ReaderTooltip && (child.props as any).children)
+                              ? (child.props as any).children
+                              : child;
+                            const rawLabel = String(
+                              actualChild.props?.['aria-label'] ||
+                              actualChild.props?.title ||
+                              ((child.type === ReaderTooltip) ? (child.props as any).content : '') ||
+                              ''
+                            );
+                            const compactLabel = getCompactMenuLabel(rawLabel);
+
+                            return (
+                              <button
+                                key={i}
+                                type="button"
+                                onClick={(e) => {
+                                  setIsMoreMenuOpen(false);
+                                  actualChild.props?.onClick?.(e);
+                                }}
+                                className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
+                              >
+                                <span className="w-4 h-4 flex items-center justify-center shrink-0 text-[var(--text-secondary)] [&>svg]:w-[15px] [&>svg]:h-[15px]">
+                                  {actualChild.props?.children}
+                                </span>
+                                <span className="truncate leading-none">{compactLabel}</span>
+                              </button>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsMoreMenuOpen(false);
+                              setIsCatchUpOpen(true);
+                            }}
+                            className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
+                            aria-label="Previously On... (Catch-Up Recap)"
+                          >
+                            <History className="w-[15px] h-[15px] shrink-0 text-amber-500" />
+                            <span className="truncate leading-none">Recap</span>
+                          </button>
+                        </div>
+
+                        <div className="h-px bg-[var(--ui-border)] opacity-50 my-1.5 mx-1" />
+
+                        {/* Compact Footer Action */}
+                        <div className="flex flex-col gap-0.5">
+                          <div onClick={() => setIsMoreMenuOpen(false)}>
+                            <ConvertToEpubMenuItem
+                              bookId={bookId}
+                              bookTitle={title}
+                              format={format}
+                              variant="menu"
+                              reopenOnSuccess
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIsMoreMenuOpen(false);
+                              openAudiobookDialog({ bookId, bookTitle: title, bookAuthor, coverUrl });
+                            }}
+                            className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl text-[12px] font-semibold text-[var(--text-secondary)] active:bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] active:scale-[0.98] transition-all"
+                            aria-label="Convert to Audiobook"
+                          >
+                            <Headphones className={`w-[15px] h-[15px] shrink-0 ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
+                            <span className="truncate">
+                              {isAudiobookConverting ? 'Audiobook Progress...' : 'Convert to Audiobook'}
+                            </span>
+                            {isAudiobookConverting && (
+                              <span className="w-2 h-2 rounded-full bg-primary animate-ping ml-1" />
+                            )}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <motion.div
+                        className="flex flex-col gap-0.5"
+                        variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.04 } } }}
+                        initial="hidden"
+                        animate="show"
+                      >
+                        {overflowToolbarItems.map((child, i) => {
+                          if (!React.isValidElement(child)) return null;
+                          const actualChild = (child.type === ReaderTooltip && (child.props as any).children)
+                            ? (child.props as any).children
+                            : child;
+                          const rawLabel = String(
+                            actualChild.props?.['aria-label'] ||
+                            actualChild.props?.title ||
+                            ((child.type === ReaderTooltip) ? (child.props as any).content : '') ||
+                            ''
+                          );
+                          const cleanLabel = cleanMenuLabel(rawLabel);
+                          const shortcut = getShortcutForLabel(rawLabel);
+
+                          return (
+                            <motion.button
+                              key={i}
+                              type="button"
+                              variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
+                              onClick={(e) => {
+                                setIsMoreMenuOpen(false);
+                                actualChild.props?.onClick?.(e);
+                              }}
+                              className="premium-menu-item"
+                            >
+                              {actualChild.props?.children}
+                              {cleanLabel && <span className="premium-menu-item-label">{cleanLabel}</span>}
+                              {shortcut && <kbd className="premium-menu-item-shortcut">{shortcut}</kbd>}
+                            </motion.button>
+                          );
+                        })}
+
+                        {!isAndroid && (
+                          <motion.button
+                            type="button"
+                            variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
+                            onClick={() => {
+                              toggleFullscreen();
+                              setIsMoreMenuOpen(false);
+                            }}
+                            className="premium-menu-item"
+                            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                          >
+                            {isFullscreen ? (
+                              <Minimize2 className="premium-control-icon" />
+                            ) : (
+                              <Maximize2 className="premium-control-icon" />
+                            )}
+                            <span className="premium-menu-item-label">
+                              {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                            </span>
+                            <kbd className="premium-menu-item-shortcut">F11</kbd>
+                          </motion.button>
+                        )}
+
                         <motion.button
                           type="button"
                           variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
                           onClick={() => {
-                            toggleFullscreen();
                             setIsMoreMenuOpen(false);
+                            setIsCatchUpOpen(true);
                           }}
                           className="premium-menu-item"
-                          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                          aria-label="Previously On... (Catch-Up Recap)"
                         >
-                          {isFullscreen ? (
-                            <Minimize2 className="premium-control-icon" />
-                          ) : (
-                            <Maximize2 className="premium-control-icon" />
-                          )}
+                          <History className="premium-control-icon text-amber-500" />
                           <span className="premium-menu-item-label">
-                            {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                            Previously On... (Recap)
                           </span>
-                          <kbd className="premium-menu-item-shortcut">F11</kbd>
                         </motion.button>
-                      )}
 
-                      <motion.button
-                        type="button"
-                        variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                        onClick={() => {
-                          setIsMoreMenuOpen(false);
-                          setIsCatchUpOpen(true);
-                        }}
-                        className="premium-menu-item"
-                        aria-label="Previously On... (Catch-Up Recap)"
-                      >
-                        <History className="premium-control-icon text-amber-500" />
-                        <span className="premium-menu-item-label">
-                          Previously On... (Recap)
-                        </span>
-                      </motion.button>
+                        <div className="my-1 border-t border-[var(--ui-border)] opacity-40" />
 
-                      <div className="my-1 border-t border-[var(--ui-border)] opacity-40" />
+                        <motion.div
+                          variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
+                          onClick={() => setIsMoreMenuOpen(false)}
+                        >
+                          <ConvertToEpubMenuItem
+                            bookId={bookId}
+                            bookTitle={title}
+                            format={format}
+                            variant="menu"
+                            reopenOnSuccess
+                          />
+                        </motion.div>
 
-                      <motion.div
-                        variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                        onClick={() => setIsMoreMenuOpen(false)}
-                      >
-                        <ConvertToEpubMenuItem
-                          bookId={bookId}
-                          bookTitle={title}
-                          format={format}
-                          variant="menu"
-                          reopenOnSuccess
-                        />
+                        <motion.button
+                          type="button"
+                          variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
+                          onClick={() => {
+                            setIsMoreMenuOpen(false);
+                            openAudiobookDialog({ bookId, bookTitle: title, bookAuthor, coverUrl });
+                          }}
+                          className="premium-menu-item"
+                          aria-label="Convert to Audiobook"
+                        >
+                          <Headphones className={`premium-control-icon ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
+                          <span className="premium-menu-item-label">
+                            {isAudiobookConverting ? 'View Conversion Progress...' : 'Convert to Audiobook...'}
+                          </span>
+                          {isAudiobookConverting && (
+                            <span className="w-2 h-2 rounded-full bg-primary animate-ping ml-auto" />
+                          )}
+                        </motion.button>
                       </motion.div>
-
-                      <motion.button
-                        type="button"
-                        variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                        onClick={() => {
-                          setIsMoreMenuOpen(false);
-                          openAudiobookDialog({ bookId, bookTitle: title, bookAuthor, coverUrl });
-                        }}
-                        className="premium-menu-item"
-                        aria-label="Convert to Audiobook"
-                      >
-                        <Headphones className={`premium-control-icon ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
-                        <span className="premium-menu-item-label">
-                          {isAudiobookConverting ? 'View Conversion Progress...' : 'Convert to Audiobook...'}
-                        </span>
-                        {isAudiobookConverting && (
-                          <span className="w-2 h-2 rounded-full bg-primary animate-ping ml-auto" />
-                        )}
-                      </motion.button>
-                    </motion.div>
+                    )}
                   </motion.div>
                 </>
               )}

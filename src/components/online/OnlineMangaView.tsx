@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { canSkipBrowseFailure, needsCfVerification } from "./browseFailure";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
 import { BookOpen, Loader2, Download, ArrowRight, Search, Filter, X, Flame, Clock, Trophy, Compass, Shield, ExternalLink } from "lucide-react";
@@ -45,7 +46,8 @@ import { SkeletonGrid } from "./SkeletonLoaders";
 import { type CarouselItem } from "./ContentCarousel";
 import { api, type ImportResult, type Book } from "@/lib/tauri";
 import { parsePageUrl } from "@/lib/utils";
-import { useToast } from "@/store/toastStore";
+import { openImportedBook } from "./downloadActions";
+import { useToast, useToastStore } from "@/store/toastStore";
 import { getErrorMessage, isErrorKind } from "@/lib/errors";
 import { useTombstoneConfirm } from "@/hooks/useTombstoneConfirm";
 import { invoke } from "@tauri-apps/api/core";
@@ -187,36 +189,7 @@ const CF_SOURCE_FALLBACK_URLS: Record<string, string> = {
   toonily: "https://toonily.com",
 };
 
-const CF_PROTECTED_SOURCES = new Set([
-  "mangafire",
-  "manhwaread",
-  "toongod",
-  "toonily",
-]);
-
 const BROWSER_RPC_SOURCES = new Set(["mangafire", "manhwaread", "toongod"]);
-
-function needsCfVerification(
-  sourceId: string | null | undefined,
-  message: string | null | undefined,
-): boolean {
-  if (!message) return false;
-  const lower = message.toLowerCase();
-  if (
-    /cloudflare|turnstile|just a moment|browser verification|requires verification|verify access|verify the source|verify in settings/.test(
-      lower,
-    )
-  ) {
-    return true;
-  }
-  return Boolean(
-    sourceId &&
-      CF_PROTECTED_SOURCES.has(sourceId) &&
-      (lower.includes("timed out") ||
-        lower.includes("timeout") ||
-        lower.includes("failed")),
-  );
-}
 
 function getCfVerifyUrl(
   sourceId: string | null | undefined,
@@ -253,6 +226,7 @@ export function OnlineMangaView() {
     (state) => state.clearSelection,
   );
   const [chapters, setChapters] = useState<MangaDexChapter[]>([]);
+  const [pluginPageSize, setPluginPageSize] = useState(20);
   const [pluginResults, setPluginResults] = useState<PluginSearchResult[]>([]);
   const [pluginChapters, setPluginChapters] = useState<PluginChapter[]>([]);
   const [chaptersLoading, setChaptersLoading] = useState(false);
@@ -319,7 +293,7 @@ export function OnlineMangaView() {
   const reportPluginError = useCallback(
     (sourceId: string | null | undefined, message: string) => {
       setPluginError(message);
-      if (needsCfVerification(sourceId, message)) {
+      if (needsCfVerification(message)) {
         setCfVerifyUrl(getCfVerifyUrl(sourceId, getSourceWebsite(sourceId)));
       } else {
         setCfVerifyUrl(null);
@@ -376,6 +350,7 @@ export function OnlineMangaView() {
     recent: false,
     "top-rated": false,
   });
+  const searchGeneration = useRef(0);
   const [searchLoading, setSearchLoading] = useState(false);
 
   // We determine the overall "loading" state.
@@ -394,6 +369,7 @@ export function OnlineMangaView() {
     chapterIndex?: number;
     totalChapters?: number;
   } | null>(null);
+  const importedChapters = useRef(new Map<string, string>());
   const [chapterDownloadStatus, setChapterDownloadStatus] =
     useState<ChapterDownloadStatusMap>({});
   const [downloadOptionsOpen, setDownloadOptionsOpen] =
@@ -494,6 +470,8 @@ export function OnlineMangaView() {
 
     // We want to reload if the source changes, so we reset initialized if it changed
     // But since this is simple, we can just clear and reload every time activeSource changes.
+    let rowError: string | undefined;
+    let hasRows = false;
     const loadBrowseData = async (mode: BrowseMode) => {
       // Slice 10 (instant launch): seed from the launch cache first so the
       // section paints last session's rows in a split second — no skeleton —
@@ -533,6 +511,7 @@ export function OnlineMangaView() {
         if (activeSource.id === "mangadex") {
           const data = await withRowTimeout(browseManga(mode, 20), `Browse ${mode}`);
           if (cancelled) return false;
+          if (data.length) hasRows = true;
           launchCacheSet(cacheKey, data);
           setBrowseData((prev) => ({ ...prev, [mode]: data }));
           return true;
@@ -548,6 +527,7 @@ export function OnlineMangaView() {
             description: item.summary || item.description || "",
             coverUrl: item.coverUrl || item.cover_url,
           }));
+          if (data.length) hasRows = true;
           launchCacheSet(cacheKey, data);
           setBrowseData((prev) => ({ ...prev, [mode]: data }));
           return true;
@@ -561,14 +541,19 @@ export function OnlineMangaView() {
         );
         // Surface the graceful source error (e.g. Cloudflare block) instead
         // of leaving the section silently empty.
+        if (activeSource.id !== "mangadex" && canSkipBrowseFailure(message)) {
+          rowError ??= message;
+          return true;
+        }
         reportPluginError(activeSource.id, message);
-        setBrowseData((prev) => ({ ...prev, [mode]: [] }));
         return false;
       } finally {
         if (!cancelled) setBrowseLoading((prev) => ({ ...prev, [mode]: false }));
       }
     };
 
+    setPluginError(null);
+    setBrowseLoading({ popular: false, latest: false, recent: false, "top-rated": false });
     // Reset data before fetching
     setBrowseData({ popular: [], latest: [], recent: [], "top-rated": [] });
     setBrowseInitialized(true);
@@ -589,7 +574,8 @@ export function OnlineMangaView() {
         }
         if (!(await loadBrowseData("latest")) || cancelled) return;
         if (!(await loadBrowseData("recent")) || cancelled) return;
-        await loadBrowseData("top-rated");
+        if (!(await loadBrowseData("top-rated")) || cancelled) return;
+        if (!hasRows && rowError) reportPluginError(activeSource.id, rowError);
       };
       void loadSequentially();
     }
@@ -607,24 +593,17 @@ export function OnlineMangaView() {
     };
   }, [activeSource?.id, browseReloadTrigger]); // Re-run when source ID or reload trigger changes
 
-  // Trigger search if we arrive with a pre-filled query (e.g. from AniList "Read Online")
-  useEffect(() => {
-    const trimmed = searchQuery.trim();
-    if (trimmed && !hasSearched && !isAnySearchLoading && (isMangaDexEnabled || activePluginSourceId)) {
-      void handleSearch(1, trimmed);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activePluginSourceId, isMangaDexEnabled]);
-
   // Load advanced browse data when filters change or page increments
   useEffect(() => {
     if (!activeSource || !isAdvancedFilterActive) return;
 
+    let stale = false;
     const loadAdvancedBrowse = async () => {
       if (browsePage === 1) {
         setIsAdvancedBrowseLoading(true);
       }
       try {
+        setPluginError(null);
         const mode = activeMode || "latest";
         const limit = 40;
         
@@ -664,6 +643,7 @@ export function OnlineMangaView() {
           }));
         }
         
+        if (stale) return;
         if (data.length === 0) {
           setHasMoreBrowseResults(false);
         } else {
@@ -675,24 +655,31 @@ export function OnlineMangaView() {
 
         setAdvancedBrowseResults(prev => browsePage === 1 ? data : [...prev, ...data]);
       } catch (err) {
+        if (stale) return;
         logger.error(
           `Failed to load advanced browse results for ${activeSource.id}:`,
           err,
         );
+        reportPluginError(activeSource.id, getErrorMessage(err));
         if (browsePage === 1) setAdvancedBrowseResults([]);
         setHasMoreBrowseResults(false);
       } finally {
-        setIsAdvancedBrowseLoading(false);
+        if (!stale) setIsAdvancedBrowseLoading(false);
       }
     };
 
     void loadAdvancedBrowse();
+    return () => {
+      stale = true;
+      setIsAdvancedBrowseLoading(false);
+    };
   }, [
     activeSource?.id,
     activeGenres,
     activeTypes,
     activeMode,
     isAdvancedFilterActive,
+    browseReloadTrigger,
     browsePage
   ]);
 
@@ -756,13 +743,15 @@ export function OnlineMangaView() {
     async (page: number = 1, queryOverride?: string) => {
       const query = (queryOverride ?? searchQuery).trim();
       if (!query) return;
+      window.clearTimeout(onlineMangaSearchTimeout);
+      const request = ++searchGeneration.current;
 
       if (isMangaDexEnabled) {
         logger.info("Searching MangaDex:", { query, page });
 
         const result = await searchManga(query, page, 20);
 
-        if (result) {
+        if (request === searchGeneration.current && result) {
           setResults(result.data);
           setTotalResults(result.total);
           setCurrentPage(page);
@@ -774,6 +763,7 @@ export function OnlineMangaView() {
       }
 
       if (activePluginSourceId) {
+        setSearchLoading(true);
         setPluginError(null);
         setCfVerifyUrl(null);
         setCfVerifyMsg(null);
@@ -787,19 +777,28 @@ export function OnlineMangaView() {
             query,
             sourceId: activePluginSourceId,
           });
-          const result = await pluginApi.search(
-            activePluginSourceId,
-            query,
-            page,
-          );
-          setPluginResults(result);
+          if (activePluginSourceId === "toontop") {
+            const result = await pluginApi.searchWithMeta(activePluginSourceId, query, page);
+            if (request !== searchGeneration.current) return;
+            setPluginResults(result.items);
+            setTotalResults(result.total ?? result.items.length);
+            setPluginPageSize(result.limit || 24);
+            setCurrentPage(page);
+          } else {
+            const items = await pluginApi.search(activePluginSourceId, query, page);
+            if (request !== searchGeneration.current) return;
+            setPluginResults(items);
+          }
           setHasSearched(true);
           setLastSearchedQuery(query);
         } catch (err) {
+          if (request !== searchGeneration.current) return;
           const message = getErrorMessage(err) || "Failed to search plugin source";
           logPluginFailure("Plugin manga search failed:", err);
           reportPluginError(activePluginSourceId, message);
           setPluginResults([]);
+        } finally {
+          if (request === searchGeneration.current) setSearchLoading(false);
         }
       }
     },
@@ -811,6 +810,28 @@ export function OnlineMangaView() {
       searchQuery,
     ],
   );
+
+  // Scope results and pending debounced searches to the selected source.
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    const pending = window.setTimeout(() => {
+      setPluginResults([]);
+      setResults([]);
+      setLastSearchedQuery("");
+      setHasSearched(false);
+      setSearchLoading(false);
+      if (trimmed && (isMangaDexEnabled || activePluginSourceId)) {
+        void handleSearch(1, trimmed);
+      }
+    }, 0);
+    return () => {
+      searchGeneration.current += 1;
+      window.clearTimeout(pending);
+      window.clearTimeout(onlineMangaSearchTimeout);
+    };
+    // Query edits are handled by scheduleSearch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activePluginSourceId, isMangaDexEnabled]);
 
   const visibleResults = useMemo(() => {
     if (!isMangaDexEnabled || searchQuery.trim().length === 0) return [];
@@ -830,9 +851,7 @@ export function OnlineMangaView() {
     hasSearched &&
     searchQuery.trim().length > 0 &&
     (isMangaDexEnabled || isPluginMangaSource);
-  const displayLoading = hasVisibleSearched
-    ? isAnySearchLoading
-    : isAnyBrowseLoading;
+  const displayLoading = isAnySearchLoading || (!hasVisibleSearched && isAnyBrowseLoading);
   const totalPages = Math.ceil(visibleTotalResults / 20);
 
   // Check if screen currently has no manga loaded yet
@@ -889,6 +908,9 @@ export function OnlineMangaView() {
 
       const trimmed = value.trim();
       if (!trimmed || (!isMangaDexEnabled && !isPluginMangaSource)) {
+        ++searchGeneration.current;
+        setSearchLoading(false);
+        setLastSearchedQuery("");
         setHasSearched(false);
         window.clearTimeout(onlineMangaSearchTimeout);
         return;
@@ -919,6 +941,7 @@ export function OnlineMangaView() {
     setSelectedPluginManga(manga);
     setPluginChapters([]);
     setChaptersLoading(true);
+    importedChapters.current = new Map();
     setChapterDownloadStatus({});
     setPluginError(null);
     setCfVerifyUrl(null);
@@ -990,17 +1013,14 @@ export function OnlineMangaView() {
     setPluginError(null);
     setCfVerifyMsg(null);
     setCfPopupDismissed(false);
-    if (hasVisibleSearched) {
-      scheduleSearch(searchQuery);
+    if (searchQuery.trim()) {
+      scheduleSearch(searchQuery, true);
     } else {
       setBrowseReloadTrigger((prev) => prev + 1);
     }
-  }, [hasVisibleSearched, scheduleSearch, searchQuery]);
+  }, [scheduleSearch, searchQuery]);
 
-  const isCloudflareOrSourceBlocked = useMemo(
-    () => needsCfVerification(activeSource?.id, pluginError),
-    [pluginError, activeSource?.id],
-  );
+  const isCloudflareOrSourceBlocked = needsCfVerification(pluginError);
 
   const handleViewChapters = useCallback(
     async (manga: MangaDexManga) => {
@@ -1012,6 +1032,7 @@ export function OnlineMangaView() {
       setChapters([]);
       setChaptersLoading(true);
       setPluginError(null);
+      importedChapters.current = new Map();
       setChapterDownloadStatus({});
 
       try {
@@ -1455,6 +1476,15 @@ export function OnlineMangaView() {
   }, []);
 
   const handleDownloadChapters = async (selectedChapters: UnifiedChapter[], seriesMetadata?: any) => {
+    const paths = importedChapters.current;
+    if (selectedChapters.length === 1) {
+      const path = paths.get(selectedChapters[0].id);
+      if (path && await openImportedBook(path)) return;
+      if (path) paths.delete(selectedChapters[0].id);
+    }
+    selectedChapters = selectedChapters.filter(({ id }) =>
+      !paths.has(id) && !['downloading', 'queued'].includes(chapterDownloadStatus[id] ?? '')
+    );
     if (selectedChapters.length === 0) return;
     const manga = selectedManga || selectedPluginManga;
     if (!manga) return;
@@ -1466,16 +1496,18 @@ export function OnlineMangaView() {
       : "mangadex";
     const mangaTitle = manga.title;
 
+    const byPath = new Map<string, string>();
     const pathsToImport: { path: string; chapter: string | null }[] = [];
     const downloadFailures: { chapter: string; reason: string }[] = [];
     showInfoToast(`Started downloading ${selectedChapters.length} chapters...`);
 
     // Mark the whole batch as queued so the dock can show per-chapter status.
-    setChapterDownloadStatus(
-      Object.fromEntries(
+    setChapterDownloadStatus(prev => ({
+      ...prev,
+      ...Object.fromEntries(
         selectedChapters.map((ch) => [ch.id, "queued" as ChapterDownloadStatus]),
       ),
-    );
+    }));
 
     // Chapter-level concurrency (slice F3): up to 2 chapters in parallel.
     // The backend bounds page-level concurrency (3 pages/chapter); together
@@ -1491,7 +1523,7 @@ export function OnlineMangaView() {
         const uniqueChapterTitle = buildChapterDownloadTitle(ch);
         const fullDisplayTitle = `${mangaTitle} - ${uniqueChapterTitle}`;
         try {
-          useOnlineDownloadStore.getState().registerDownload(ch.id, fullDisplayTitle, 'pages');
+          useOnlineDownloadStore.getState().registerDownload(ch.id, fullDisplayTitle, 'pages', true);
 
           setDownloadProgress({
             chapterTitle: uniqueChapterTitle,
@@ -1510,14 +1542,10 @@ export function OnlineMangaView() {
             chapterId: ch.id,
             chapterTitle: uniqueChapterTitle,
           });
-          setChapterDownloadStatus((prev) => ({ ...prev, [ch.id]: "done" }));
+          byPath.set(cbzPath, ch.id);
           useOnlineDownloadStore.getState().setDownload(ch.id, {
-            target_id: ch.id,
-            status: 'completed',
-            downloaded_bytes: 1,
-            total_bytes: 1,
-            title: fullDisplayTitle,
-            unit: 'pages',
+            ...useOnlineDownloadStore.getState().downloads[ch.id],
+            status: 'importing', managedImport: true,
           });
           pathsToImport.push({ path: cbzPath, chapter: ch.chapter !== '?' ? ch.chapter : null });
         } catch (err) {
@@ -1573,6 +1601,18 @@ export function OnlineMangaView() {
       return;
     }
 
+    const finishImport = (path: string, error?: string) => {
+      const id = byPath.get(path);
+      if (!id) return;
+      const queue = useOnlineDownloadStore.getState();
+      if (!error) paths.set(id, path);
+      if (paths === importedChapters.current) setChapterDownloadStatus(prev => ({ ...prev, [id]: error ? 'failed' : 'done' }));
+      if (queue.downloads[id]) queue.setDownload(id, {
+        ...queue.downloads[id], status: error ? 'error' : 'completed',
+        error, libraryPath: error ? undefined : path,
+      });
+    };
+
     try {
       const isPlugin = !!selectedPluginManga;
       const coverUrl = isPlugin
@@ -1591,8 +1631,15 @@ export function OnlineMangaView() {
           description: description || seriesMetadata?.description || null,
         }
       });
-      const importedCount = result.success.length;
-      const importFailedCount = result.failed.length;
+      const added = new Set([...result.success, ...result.duplicates]);
+      const failures = new Map(result.failed);
+      for (const path of byPath.keys()) {
+        finishImport(path, added.has(path) ? undefined : failures.get(path) || 'Chapter was not imported.');
+      }
+      const first = selectedChapters.map(ch => paths.get(ch.id))
+        .find(path => path && added.has(path));
+      const importedCount = added.size;
+      const importFailedCount = pathsToImport.length - importedCount;
       const totalFailedCount = importFailedCount + downloadFailures.length;
 
       if (importedCount > 0) {
@@ -1600,10 +1647,12 @@ export function OnlineMangaView() {
         void useLibraryStore.getState().loadInitialBooks();
       }
 
-      if (totalFailedCount === 0) {
-        showSuccessToast(
-          `Imported ${importedCount} chapter${importedCount === 1 ? "" : "s"} to library!`,
-        );
+      if (totalFailedCount === 0 && first) {
+        useToastStore.getState().addToast({
+          title: importedCount === 1 ? 'Chapter in library' : `${importedCount} chapters in library`,
+          description: mangaTitle, variant: 'success', duration: 6500,
+          action: { label: 'Open', onClick: () => void openImportedBook(first) },
+        });
       } else if (importedCount > 0) {
         showSuccessToast(
           `Imported ${importedCount} of ${importedCount + totalFailedCount} chapters`,
@@ -1623,6 +1672,7 @@ export function OnlineMangaView() {
         showErrorToast(`Failed to import ${fileName}`, reason);
       }
     } catch (err) {
+      for (const path of byPath.keys()) finishImport(path, getErrorMessage(err));
       showErrorToast(`Failed to import chapters: ${getErrorMessage(err)}`);
     }
   };
@@ -1763,7 +1813,7 @@ export function OnlineMangaView() {
               : () => void handleViewChapters(selectedManga!)
           }
           onVerifyCf={
-            isPlugin && needsCfVerification(sourceIdForLib, pluginError)
+            isPlugin && needsCfVerification(pluginError)
               ? () => void handleManualCfVerify()
               : undefined
           }
@@ -1963,8 +2013,7 @@ export function OnlineMangaView() {
                 <button
                   type="button"
                   onClick={() => {
-                    setSearchQuery("manga", "");
-                    setHasSearched(false);
+                    scheduleSearch("");
                   }}
                   aria-label="Clear search"
                   className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-accent transition-colors mr-1.5 cursor-pointer"
@@ -2172,7 +2221,10 @@ export function OnlineMangaView() {
                 </div>
               </div>
             ) : (
-              <div className="text-sm font-medium text-destructive">{pluginError}</div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-sm font-medium text-destructive">{pluginError}</span>
+                <Button variant="outline" size="sm" onClick={handleRetryBrowse}>Retry</Button>
+              </div>
             )}
           </div>
         )}
@@ -2258,7 +2310,7 @@ export function OnlineMangaView() {
                               animationDuration: "500ms",
                             }}
                           >
-                            <ModernBookCard
+                            <ModernBookCard action="Chapters"
                               sourceId={activeSource?.id}
                               id={manga.id}
                               title={manga.title}
@@ -2392,7 +2444,7 @@ export function OnlineMangaView() {
 
                 <div className="grid grid-cols-2 min-[480px]:grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 md:gap-6">
                   {visibleResults.map((manga) => (
-                    <ModernBookCard
+                    <ModernBookCard action="Chapters"
                       key={manga.id}
                       sourceId="mangadex"
                       id={manga.id}
@@ -2447,15 +2499,24 @@ export function OnlineMangaView() {
                   <p className="text-sm text-muted-foreground">
                     Found{" "}
                     <span className="font-medium text-foreground">
-                      {visiblePluginResults.length.toLocaleString()}
+                      {(activePluginSourceId === "toontop" ? totalResults : visiblePluginResults.length).toLocaleString()}
                     </span>{" "}
                     results
                   </p>
+                  {activePluginSourceId === "toontop" && totalResults > pluginPageSize && (
+                    <div className="flex items-center gap-2">
+                      <Button variant="outline" size="sm" disabled={currentPage <= 1}
+                        onClick={() => handleSearch(currentPage - 1)}>Previous</Button>
+                      <span>Page {currentPage} of {Math.ceil(totalResults / pluginPageSize)}</span>
+                      <Button variant="outline" size="sm" disabled={currentPage * pluginPageSize >= totalResults}
+                        onClick={() => handleSearch(currentPage + 1)}>Next</Button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 min-[480px]:grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 md:gap-6">
                   {pluginResultWithTorboxSource.map(({ item: manga }) => (
-                    <ModernBookCard
+                    <ModernBookCard action="Chapters"
                       key={manga.id}
                       sourceId={activeSource?.id}
                       id={manga.id}

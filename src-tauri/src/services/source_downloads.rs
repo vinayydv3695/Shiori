@@ -54,6 +54,8 @@ pub struct DownloadJob {
     pub reason: Option<String>,
     pub blocked_chapter_id: Option<String>,
     pub verification_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_path: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -332,6 +334,7 @@ impl SourceDownloads {
                 reason: None,
                 blocked_chapter_id: None,
                 verification_url: None,
+                library_path: None,
             },
         };
         self.persist(&cp)?;
@@ -646,6 +649,7 @@ impl SourceDownloads {
             )));
         }
         self.update(id, app, |c| {
+            c.job.library_path = result.success.first().or(result.duplicates.first()).cloned();
             c.job.status = DownloadStatus::Completed;
             c.job.reason = None;
         })

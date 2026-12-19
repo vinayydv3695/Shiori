@@ -1,3 +1,12 @@
+# Release Notes (v1.0.45)
+
+## Android & Mobile UI Polish + Online Source Fixes
+
+- **Android Reader Tap Screen, Dictionary & Add Note** — Upgraded the Android bottom quick bar into a floating glassmorphic dock with styled scrubber and icon+label actions; moved Dictionary/Translation and Add Note to proper mobile bottom sheets with fixed footer padding and safe-area support; redesigned the compact overflow menu into a quick-tile row (`Display`, `Sounds`, `Sleep`) plus a 2×2 grid (`Contents`, `Notes`, `Draw`, `Recap`) with `Book Map` and `Vocabulary Review Deck` hidden on Android and compact mobile viewports.
+- **Android Book Details & Edit Metadata** — Converted both dialogs into native mobile bottom sheets with drag handles, symmetrical padding, full-width centered action buttons, stacked icon+label secondary actions (`Match`, `Enrich`, `Edit`, `Delete`), unclipped 3-column Reading Status pills, full-width `ISBN` card, compact 2-column form fields, and balanced 50/50 footer buttons while keeping desktop unchanged.
+- **Mobile Manga Header & Spotlight Banner** — Aligned `Source`, `Filters`, and `Downloads` pills to a consistent `h-9` height and upgraded the mobile Hero Spotlight banner with a foreground poster card, ambient backdrop glow, compact `Read Now` pill, and inline carousel controls.
+- **Online Books & Manga Fixes** — Included pending online browse/download error handling and LibGen/ToonTop/ManhwaRead fixes verified by `tsc -b`, `cargo check`, and the full Vitest suite.
+
 # Release Notes (v1.0.44)
 
 ## Android Release Build Fix

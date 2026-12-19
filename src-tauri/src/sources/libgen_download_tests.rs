@@ -246,3 +246,10 @@ async fn reqwest_read_timeout_survives_slow_stream_where_total_timeout_decodes_e
     assert_eq!(&downloaded, b"helloworld");
     server.join().unwrap();
 }
+
+#[test]
+fn setup_page_is_an_outage_even_with_a_successful_http_status() {
+    let setup = "<html><head><title>Welcome to nginx!</title></head></html>";
+    assert!(LibgenSource::check_catalog(setup).unwrap_err().to_string().contains("server setup page"));
+    assert!(LibgenSource::check_catalog(include_str!("fixtures/libgen_download.html")).is_ok());
+}

@@ -134,7 +134,7 @@ export function useGlobalSearch() {
             const unified: UnifiedSearchResult[] = [];
             gutenbergRes.results.forEach((book) => {
               const epubFormat = book.formats['application/epub+zip'];
-              const downloadUrl = epubFormat || book.formats['application/x-mobipocket-ebook'];
+              const downloadUrl = epubFormat;
               if (!downloadUrl) return;
               unified.push({
                 id: downloadUrl,
@@ -142,9 +142,9 @@ export function useGlobalSearch() {
                 title: book.title,
                 author: book.authors.map(a => a.name).join(', '),
                 coverUrl: book.formats['image/jpeg'],
-                format: epubFormat ? 'epub' : 'mobi',
+                format: 'epub',
                 language: book.languages[0],
-                year: book.authors[0]?.birth_year || undefined,
+
                 downloadUrl: downloadUrl,
               });
             });

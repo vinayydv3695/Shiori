@@ -889,7 +889,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-[9990] bg-black/40 dark:bg-black/60 backdrop-blur-md pointer-events-auto select-none"
+          className="fixed inset-0 z-[9990] bg-black/45 dark:bg-black/65 backdrop-blur-sm pointer-events-auto select-none"
           aria-hidden="true"
           onPointerDown={(e) => {
             e.stopPropagation();
@@ -923,7 +923,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
           style={isAndroid ? undefined : (isModal ? { left: '50%', top: '50%' } : { left: position.x, top: position.y })}
           initial={
             isAndroid
-              ? { opacity: 0, y: 20 }
+              ? (isModal ? { opacity: 0, y: '100%' } : { opacity: 0, y: 20 })
               : isModal
               ? { opacity: 0, scale: 0.96, x: '-50%', y: '-50%' }
               : { opacity: 0, y: 8, scale: 0.96 }
@@ -937,7 +937,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
           }
           exit={
             isAndroid
-              ? { opacity: 0, y: 20 }
+              ? (isModal ? { opacity: 0, y: '100%' } : { opacity: 0, y: 20 })
               : isModal
               ? { opacity: 0, scale: 0.96, x: '-50%', y: '-50%' }
               : { opacity: 0, y: 6, scale: 0.96 }
@@ -961,6 +961,11 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
             }
           }}
         >
+          {/* Android Bottom Sheet Handle Pill */}
+          {isAndroid && isModal && (
+            <div className="w-10 h-1 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_20%,transparent)] mx-auto mb-2.5 shrink-0" />
+          )}
+
           {/* Main action buttons: Fig 3 Icon-Top + Fig 2 Sub-view on Android, Single-row on Desktop */}
           {!showNoteInput && !showTranslation && !showAICopilot && (
             isAndroid ? (
@@ -1390,7 +1395,9 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                             isAndroid ? "py-2 px-2.5" : "py-1.5 px-2.5",
                             isSelected
                               ? "bg-[var(--ui-focus)] !text-white border-transparent shadow-[0_3px_8px_-1px_rgba(0,0,0,0.2)] font-bold active:scale-98"
-                              : "border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] text-[var(--text-primary)] hover:border-[var(--ui-focus)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_8%,var(--bg-secondary))] shadow-[0_2px_5px_-1px_rgba(0,0,0,0.12),0_1px_3px_-1px_rgba(0,0,0,0.06)] font-medium active:scale-98"
+                              : isAndroid
+                                ? "border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] text-[var(--text-primary)] shadow-[0_1px_3px_rgba(0,0,0,0.06)] font-medium active:scale-98"
+                                : "border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] text-[var(--text-primary)] hover:border-[var(--ui-focus)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_8%,var(--bg-secondary))] shadow-[0_2px_5px_-1px_rgba(0,0,0,0.12),0_1px_3px_-1px_rgba(0,0,0,0.06)] font-medium active:scale-98"
                           )}
                         >
                           <div

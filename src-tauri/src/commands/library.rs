@@ -1408,6 +1408,7 @@ pub async fn download_gutenberg_epub(
             );
             crate::error::ShioriError::Other(msg)
         })?;
+    let resp = resp.error_for_status().map_err(|e| crate::error::ShioriError::Other(e.to_string()))?;
     let total_bytes = resp.content_length();
 
     let safe_title = sanitize_download_title_stem(&title_hint, "gutenberg_book");
@@ -1430,9 +1431,7 @@ pub async fn download_gutenberg_epub(
     std::fs::create_dir_all(&downloads_dir)
         .map_err(|e| crate::error::ShioriError::Other(e.to_string()))?;
 
-    let file_path = downloads_dir.join(file_name);
-
-    let mut file = std::fs::File::create(&file_path)
+    let mut file = tempfile::NamedTempFile::new_in(&downloads_dir)
         .map_err(|e| crate::error::ShioriError::Other(e.to_string()))?;
 
     let mut downloaded_bytes = 0u64;
@@ -1486,6 +1485,28 @@ pub async fn download_gutenberg_epub(
             let _ = app_handle.emit("online-book-download-progress", payload);
             last_emit = std::time::Instant::now();
         }
+    }
+
+    file.flush().map_err(|e| fail(e.to_string()))?;
+    let archive = zip::ZipArchive::new(file.reopen().map_err(|e| fail(e.to_string()))?)
+        .map_err(|_| fail("Gutenberg did not return an EPUB file.".into()))?;
+    if !archive.file_names().any(|name| name == "META-INF/container.xml") {
+        return Err(fail("The downloaded file is missing its EPUB container.".into()));
+    }
+    drop(archive);
+    // Never truncate an existing library item on a retry or title collision.
+    let mut file_path = downloads_dir.join(file_name);
+    let mut reuse = false;
+    if file_path.is_file() {
+        let identity = crate::utils::file::file_identity;
+        if identity(&file_path.to_string_lossy())? != identity(&file.path().to_string_lossy())? {
+            file_path = downloads_dir.join(format!("{safe_title}-{}.epub", uuid::Uuid::new_v4()));
+        } else {
+            reuse = true;
+        }
+    }
+    if !reuse {
+        file.persist_noclobber(&file_path).map_err(|e| fail(e.to_string()))?;
     }
 
     let completed_payload = serde_json::json!({

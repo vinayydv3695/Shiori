@@ -13,6 +13,8 @@ interface MangaContentRowProps {
   sourceId?: string;
   onItemClick?: (item: CarouselItem) => void;
   onViewAll?: () => void;
+  cardAction?: (item: CarouselItem) => 'Download' | 'Find editions';
+  downloadId?: (item: CarouselItem) => string;
 }
 
 export function MangaContentRow({
@@ -22,7 +24,7 @@ export function MangaContentRow({
   loading = false,
   sourceId,
   onItemClick,
-  onViewAll,
+  onViewAll, cardAction, downloadId,
 }: MangaContentRowProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
@@ -118,6 +120,8 @@ export function MangaContentRow({
             <div key={item.id} className="w-[128px] sm:w-[150px] md:w-[165px] lg:w-[175px] flex-shrink-0">
               <ModernBookCard
                 sourceId={sourceId}
+                action={cardAction?.(item) ?? 'Chapters'}
+                downloadId={downloadId?.(item)}
                 id={item.id}
                 title={item.title}
                 coverUrl={item.coverUrl}

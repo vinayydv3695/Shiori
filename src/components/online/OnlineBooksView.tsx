@@ -3,7 +3,7 @@ import { useIsMobile } from '@/hooks/useIsMobile';
 import { cn } from '@/lib/utils';
 import { useOnlineSearchStore } from '@/store/onlineSearchStore';
 import { useSourceStore } from '@/store/sourceStore';
-import { useGlobalSearch, type BookSourceFilter } from '@/hooks/useGlobalSearch';
+import { useGlobalSearch, type BookSourceFilter, type UnifiedSearchResult } from '@/hooks/useGlobalSearch';
 import { OnlineSearchHeader } from './OnlineSearchHeader';
 import { Compass } from 'lucide-react';
 import { OnlineBooksDashboard } from './OnlineBooksDashboard';
@@ -14,7 +14,8 @@ import { useInView } from 'react-intersection-observer';
 import { downloadAndImportGutenberg } from '@/online-books/gutenberg/importer';
 import { downloadAndImportAnnas } from '@/online-books/annas-archive/importer';
 import { useLibraryStore } from '@/store/libraryStore';
-import { useToast } from '@/store/toastStore';
+import { openImportedBook } from './downloadActions';
+import { useToast, useToastStore } from '@/store/toastStore';
 import { useOnlineDownloadStore } from '@/store/onlineDownloadStore';
 import { DownloadsButton } from './DownloadQueuePanel';
 import { invoke } from '@tauri-apps/api/core';
@@ -120,9 +121,7 @@ export function OnlineBooksView() {
     }
   }, [inView, scopeChanged, page, loading, hasSearched, hasMore, doSearch]);
 
-  const handleBookClick = (book: any) => {
-    // Determine the source and format
-    setPreviewBook({
+  const toPreview = (book: UnifiedSearchResult): PreviewBook => ({
       title: book.title,
       author: book.author,
       coverUrl: book.coverUrl,
@@ -134,8 +133,7 @@ export function OnlineBooksView() {
       language: book.language,
       size: book.size,
       mirrors: book.mirrors,
-    });
-  };
+  });
 
   const handleDownload = async (book: PreviewBook) => {
     const downloads = useOnlineDownloadStore.getState();
@@ -146,13 +144,13 @@ export function OnlineBooksView() {
     if (isSerial
       ? Object.values(downloads.downloads).some((item) => item.jobType === 'serialEpub' && item.sourceId === book.source && item.contentId === contentId && inFlight(item.status))
       : inFlight(downloads.downloads[targetId]?.status || '')) return;
-    downloads.registerDownload(targetId, book.title, isSerial ? 'chapters' : 'bytes', book.source === 'libgen');
+    downloads.registerDownload(targetId, book.title, isSerial ? 'chapters' : 'bytes', !isSerial);
     downloads.setDownload(targetId, {
       target_id: targetId,
       status: isSerial ? 'queued' : book.source === 'libgen' ? 'resolving' : 'downloading',
       downloaded_bytes: 0, total_bytes: null, title: book.title,
       ...(isSerial ? { unit: 'chapters' as const, jobType: 'serialEpub' as const, sourceId: book.source, contentId } : {}),
-      managedImport: book.source === 'libgen',
+      managedImport: !isSerial,
     });
     try {
       let result;
@@ -160,7 +158,9 @@ export function OnlineBooksView() {
         const job = await api.startSourceDownload({ kind: 'serialEpub', sourceId: book.source, contentId });
         downloads.clearDownload(targetId);
         targetId = job.jobId;
-        useOnlineDownloadStore.getState().setSourceDownloadJob(job);
+        const live = useOnlineDownloadStore.getState();
+        const existing = live.downloads[targetId];
+        if (!existing || ['paused', 'error', 'cancelled'].includes(existing.status)) live.setSourceDownloadJob(job);
         return;
       } else if (book.source === 'gutenberg') {
         result = await downloadAndImportGutenberg(book.downloadUrl, book.title);
@@ -177,30 +177,37 @@ export function OnlineBooksView() {
         throw new Error(`Downloads are not supported for ${book.source}.`);
       }
       if (result.success.length > 0 || result.duplicates.length > 0) {
-        await useLibraryStore.getState().loadInitialBooks();
+        void useLibraryStore.getState().loadInitialBooks();
         useOnlineDownloadStore.getState().setDownload(targetId, {
-          target_id: targetId, status: 'completed', downloaded_bytes: 0, total_bytes: null, title: book.title,
+          ...useOnlineDownloadStore.getState().downloads[targetId],
+          target_id: targetId, status: 'completed', title: book.title,
+          libraryPath: result.success[0] ?? result.duplicates[0],
         });
-        showSuccessToast(result.success.length ? 'Download Complete' : 'Already in Library', `${book.title} ${result.success.length ? 'added to your library' : 'is already in your library'}`);
+        const path = result.success[0] ?? result.duplicates[0];
+        useToastStore.getState().addToast({
+          title: result.success.length ? 'Added to library' : 'Already in library',
+          description: book.title, variant: 'success', duration: 6500,
+          action: { label: 'Open', onClick: () => void openImportedBook(path) },
+        });
       }
       if (result.failed && result.failed.length > 0) {
         const message = result.failed[0][1] || 'Unknown error occurred during import.';
         useOnlineDownloadStore.getState().setDownload(targetId, {
-          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, error: message,
+          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, managedImport: !isSerial, error: message,
         });
         showErrorToast(book.source === 'libgen' ? 'LibGen Import Failed' : 'Import Failed', message);
       }
       if (result.previouslyDeleted?.length && !result.success.length && !result.duplicates.length && !result.failed.length) {
         const message = 'This file was previously deleted from your library. Restore it from the library import dialog.';
         useOnlineDownloadStore.getState().setDownload(targetId, {
-          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, error: message,
+          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, managedImport: !isSerial, error: message,
         });
         showErrorToast('Import Skipped', message);
       }
       if (!result.success.length && !result.duplicates.length && !result.failed.length && !result.previouslyDeleted?.length) {
         const message = 'The download finished, but the book was not added to your library.';
         useOnlineDownloadStore.getState().setDownload(targetId, {
-          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, error: message,
+          target_id: targetId, status: 'error', downloaded_bytes: 0, total_bytes: null, title: book.title, managedImport: !isSerial, error: message,
         });
         showErrorToast('Import Failed', message);
       }
@@ -212,9 +219,10 @@ export function OnlineBooksView() {
         downloaded_bytes: 0,
         total_bytes: null,
         title: book.title,
+        managedImport: !isSerial,
         error: message,
       });
-        showErrorToast(book.source === 'libgen' ? 'LibGen Download Failed' : 'Download Failed', message);
+      showErrorToast(book.source === 'libgen' ? 'LibGen Download Failed' : 'Download Failed', message);
     }
   };
 
@@ -267,10 +275,19 @@ export function OnlineBooksView() {
         />
       </div>
 
+      <nav aria-label="Book sources" className="flex gap-2 overflow-x-auto px-3 pb-2 md:hidden">
+        {[{ id: 'all', name: 'All sources' }, ...enabledBookSources].map(s => (
+          <button key={s.id} type="button" aria-pressed={source === s.id}
+            onClick={() => setSource(s.id as BookSourceFilter)}
+            className="min-h-11 shrink-0 rounded-full bg-secondary px-4 text-xs font-semibold aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+            {SOURCE_FILTER_LABELS[s.id] ?? s.name}
+          </button>
+        ))}
+      </nav>
       {/* ── Desktop Unified Compact Toolbar ── */}
-      <div className="hidden md:flex items-center justify-between gap-4 lg:gap-6 px-6 lg:px-10 py-3.5 border-b border-border/50 bg-background/85 dark:bg-background/85 backdrop-blur-2xl sticky top-0 z-30 transition-colors shadow-xs">
+      <div className="hidden md:flex flex-wrap items-center justify-between gap-4 lg:gap-6 px-6 lg:px-10 py-3.5 border-b border-border/50 bg-background/85 dark:bg-background/85 backdrop-blur-2xl sticky top-0 z-30 transition-colors shadow-xs">
         {/* Left: Segmented Source Selector Pills */}
-        <div className="flex items-center gap-1.5 p-1.5 bg-card/85 rounded-full border border-border/60 backdrop-blur-xl shadow-xs shrink-0">
+        <div className="flex max-w-full overflow-x-auto whitespace-nowrap items-center gap-1.5 p-1.5 bg-card/85 rounded-full border border-border/60 backdrop-blur-xl shadow-xs shrink-0">
           <button
             type="button"
               onClick={() => {
@@ -382,7 +399,11 @@ export function OnlineBooksView() {
       />
 
             {source === 'all' && !searchQuery && Object.keys(filters).length === 0 ? (
-        <OnlineBooksDashboard />
+        <OnlineBooksDashboard
+          gutenbergEnabled={enabledBookSources.some(s => s.id === 'gutenberg')}
+          onDownload={handleDownload}
+          onFind={(title) => useOnlineSearchStore.getState().setQuery('online-books', title)}
+        />
       ) : (
         <div className={cn("flex-1 overflow-y-auto scroll-smooth", isMobile ? "pb-28 p-3 sm:p-6" : "p-6")}>
           <div className="max-w-[1600px] mx-auto">
@@ -411,19 +432,38 @@ export function OnlineBooksView() {
 
             {visibleResults.length > 0 ? (
               <div className="grid grid-cols-2 min-[480px]:grid-cols-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4 md:gap-6">
-                {visibleResults.map((book) => (
-                  <ModernBookCard
-                    key={`${book.source}-${book.id}`}
-                    sourceId={book.source}
-                    id={book.id}
-                    title={book.title}
-                    author={book.author}
-                    coverUrl={book.coverUrl}
-                    format={book.format}
-                    year={book.year}
-                    onClick={() => handleBookClick(book)}
-                  />
-                ))}
+                {visibleResults.map((book) => {
+                  const preview = toPreview(book);
+                  const contentId = preview.contentId || book.id;
+                  const serial = preview.downloadMode === 'serialEpub';
+                  return (
+                    <ModernBookCard
+                      key={`${book.source}-${book.id}`}
+                      sourceId={book.source}
+                      id={book.id}
+                      title={book.title}
+                      author={book.author}
+                      coverUrl={book.coverUrl}
+                      format={book.format}
+                      year={book.year}
+                      sourceLabel={SOURCE_FILTER_LABELS[book.source]}
+                      action={serial ? 'Download EPUB' : 'Download'}
+                      downloadId={serial ? `${book.source}:${contentId}` : book.source === 'libgen' ? contentId : book.id}
+                      serialId={serial ? contentId : undefined}
+                      onAction={() => void handleDownload(preview)}
+                      onFindGutenberg={book.source === 'libgen' && enabledBookSources.some(s => s.id === 'gutenberg')
+                        ? () => {
+                            const store = useOnlineSearchStore.getState();
+                            store.setFilters('online-books', {});
+                            store.setQuery('online-books', book.title);
+                            setPreviewBook(null);
+                            setSource('gutenberg');
+                          }
+                        : undefined}
+                      onClick={() => setPreviewBook(preview)}
+                    />
+                  );
+                })}
               </div>
             ) : !loading && hasSearched && !error ? (
               <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">

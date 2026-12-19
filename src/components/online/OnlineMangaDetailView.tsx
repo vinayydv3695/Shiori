@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { Play, Bookmark, BookmarkCheck, ArrowLeft, Search, Star, FileText, Globe, BookDown, X, Download, Check, Loader2, ChevronDown, ArrowUpDown } from 'lucide-react';
+import { BookOpen, Play, Bookmark, BookmarkCheck, ArrowLeft, Search, Star, FileText, Globe, BookDown, X, Download, Check, Loader2, ChevronDown, ArrowUpDown } from 'lucide-react';
 import DOMPurify from 'dompurify';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -380,7 +380,7 @@ export function OnlineMangaDetailView({
               </div>
               <span className="text-border">•</span>
               <span className="text-muted-foreground font-semibold">
-                {unifiedChapters.length} Chapters
+                {unifiedChapters.length} {unifiedChapters.length === 1 ? 'Chapter' : 'Chapters'}
               </span>
               {finalYear !== '?' && (
                 <>
@@ -601,7 +601,7 @@ export function OnlineMangaDetailView({
                       )}
 
                       {/* Bottom Meta Row: Date & Scanlation Group */}
-                      {(chapter.date || chapter.scanlationGroup || (chapter.pages && chapter.pages > 0)) && (
+                      {(chapter.date || chapter.scanlationGroup || ((chapter.pages ?? 0) > 0)) && (
                         <div className="flex items-center gap-2 text-[11px] font-medium text-muted-foreground/75 mt-1">
                           {chapter.date && chapter.date !== 'Unknown' && <span>{chapter.date}</span>}
                           {chapter.scanlationGroup && (
@@ -610,7 +610,7 @@ export function OnlineMangaDetailView({
                               <span className="truncate">{chapter.scanlationGroup}</span>
                             </>
                           )}
-                          {chapter.pages && chapter.pages > 0 && (
+                          {(chapter.pages ?? 0) > 0 && (
                             <>
                               <span>•</span>
                               <span>{chapter.pages}p</span>
@@ -629,10 +629,10 @@ export function OnlineMangaDetailView({
                           onDownloadChapter(chapter);
                         }}
                         disabled={dlStatus === 'downloading' || dlStatus === 'queued'}
-                        aria-label={`Download ${displayLabel}`}
-                        className="w-9 h-9 rounded-xl flex items-center justify-center bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground active:scale-90 transition-transform shrink-0 border border-border/40 cursor-pointer"
+                        aria-label={`${dlStatus === 'done' ? 'Open' : 'Download'} ${displayLabel}`}
+                        className="w-[44px] h-[44px] rounded-xl flex items-center justify-center bg-secondary/70 hover:bg-secondary text-muted-foreground hover:text-foreground active:scale-90 transition-transform shrink-0 border border-border/40 cursor-pointer"
                       >
-                        <ChapterDownloadStatusIcon status={dlStatus} />
+                        {dlStatus === 'done' ? <BookOpen className="h-4 w-4 text-primary" /> : <ChapterDownloadStatusIcon status={dlStatus} />}
                       </button>
                     )}
                   </div>
@@ -949,7 +949,7 @@ export function OnlineMangaDetailView({
                               )}
                             </div>
                             {onDownloadChapter && (
-                              <AppTooltip content="Download this chapter" side="left">
+                              <AppTooltip content={chStatus === 'done' ? 'Open in reader' : 'Download this chapter'} side="left">
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -957,11 +957,11 @@ export function OnlineMangaDetailView({
                                     onDownloadChapter(ch);
                                   }}
                                   disabled={chStatus === 'downloading' || chStatus === 'queued'}
-                                  aria-label={`Download ${chapterDisplayLabel(ch)}`}
+                                  aria-label={`${chStatus === 'done' ? 'Open' : 'Download'} ${chapterDisplayLabel(ch)}`}
                                   data-status={chStatus ?? 'idle'}
                                   className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors hover:bg-primary/15 hover:text-primary disabled:opacity-60 disabled:pointer-events-none"
                                 >
-                                  <ChapterDownloadStatusIcon status={chStatus} />
+                                  {chStatus === 'done' ? <BookOpen className="h-4 w-4 text-primary" /> : <ChapterDownloadStatusIcon status={chStatus} />}
                                 </button>
                               </AppTooltip>
                             )}
@@ -1089,7 +1089,7 @@ export function OnlineMangaDetailView({
                                           )}
                                         </div>
                                         {onDownloadChapter && (
-                                          <AppTooltip content="Download this chapter">
+                                          <AppTooltip content={chStatus === 'done' ? 'Open in reader' : 'Download this chapter'}>
                                             <button
                                               type="button"
                                               onClick={(e) => {
@@ -1097,11 +1097,11 @@ export function OnlineMangaDetailView({
                                                 onDownloadChapter(ch);
                                               }}
                                               disabled={chStatus === 'downloading' || chStatus === 'queued'}
-                                              aria-label={`Download ${chapterDisplayLabel(ch)}`}
+                                              aria-label={`${chStatus === 'done' ? 'Open' : 'Download'} ${chapterDisplayLabel(ch)}`}
                                               data-status={chStatus ?? 'idle'}
                                               className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors hover:bg-primary/15 hover:text-primary disabled:opacity-60 disabled:pointer-events-none"
                                             >
-                                              <ChapterDownloadStatusIcon status={chStatus} />
+                                              {chStatus === 'done' ? <BookOpen className="h-4 w-4 text-primary" /> : <ChapterDownloadStatusIcon status={chStatus} />}
                                             </button>
                                           </AppTooltip>
                                         )}

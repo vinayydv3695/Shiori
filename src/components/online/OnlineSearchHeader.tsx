@@ -148,7 +148,7 @@ export function OnlineSearchHeader({
                   <button
                     onClick={onSubmit}
                     disabled={loading || disabled || (!searchValue.trim() && !hasFilters)}
-                    className="h-7 px-3 rounded-full bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 disabled:opacity-30 transition-all shadow-2xs active:scale-95 shrink-0 cursor-pointer"
+                    className="h-8 px-3.5 rounded-full bg-primary text-primary-foreground text-xs font-bold hover:bg-primary/90 disabled:bg-secondary disabled:text-muted-foreground disabled:opacity-100 transition-all shadow-2xs active:scale-95 shrink-0 cursor-pointer"
                   >
                     Search
                   </button>
@@ -160,7 +160,7 @@ export function OnlineSearchHeader({
                   <OnlineSourceSelector
                     kind={kind}
                     variant="secondary"
-                    className="h-8 px-3 rounded-full text-xs font-semibold bg-secondary/60 hover:bg-secondary border border-border/50 shrink-0 shadow-2xs"
+                    className="h-9 min-h-0 min-w-0 px-3.5 rounded-full max-md:rounded-full text-xs font-semibold bg-card/85 hover:bg-secondary border border-border/60 shrink-0 shadow-2xs"
                   />
 
                   {/* Filter Pill */}
@@ -170,10 +170,10 @@ export function OnlineSearchHeader({
                       onClick={() => kind === 'books' ? setAdvancedOpen(true) : onMobileFilterClick?.()}
                       aria-label="Filters"
                       className={cn(
-                        "h-8 px-3 rounded-full flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 active:scale-95 border cursor-pointer",
+                        "h-9 px-3.5 rounded-full flex items-center gap-1.5 text-xs font-semibold transition-all shrink-0 active:scale-95 border cursor-pointer",
                         (kind === 'books' && hasFilters) || (kind === 'manga' && hasFilters)
                           ? "bg-primary text-primary-foreground border-primary/50 shadow-2xs"
-                          : "bg-secondary/60 hover:bg-secondary text-foreground/80 border-border/50 shadow-2xs"
+                          : "bg-card/85 hover:bg-secondary text-foreground/85 border-border/60 shadow-2xs"
                       )}
                       disabled={disabled}
                     >
@@ -187,7 +187,7 @@ export function OnlineSearchHeader({
 
                   {/* Downloads Queue on Right */}
                   <div className="ml-auto shrink-0">
-                    <DownloadsButton iconOnly className="w-8 h-8 rounded-full shadow-2xs" />
+                    <DownloadsButton iconOnly className="w-9 h-9 min-h-0 min-w-0 rounded-full max-md:rounded-full bg-card/85 border border-border/60 shadow-2xs" />
                   </div>
                 </div>
               </div>

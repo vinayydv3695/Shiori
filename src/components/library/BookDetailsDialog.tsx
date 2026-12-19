@@ -216,9 +216,14 @@ export const BookDetailsDialog = ({
         <Dialog.Overlay className="dialog-overlay fixed inset-0 bg-black/60 backdrop-blur-xl z-[200] transition-all data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 duration-200" />
         <Dialog.Content 
           aria-describedby={undefined} 
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[92vw] max-w-xl md:max-w-4xl lg:max-w-5xl max-h-[90vh] md:h-[680px] lg:h-[720px] md:max-h-[85vh] bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col md:flex-row overflow-hidden focus:outline-none transition-all duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[92vw] max-w-xl md:max-w-4xl lg:max-w-5xl max-h-[90vh] md:h-[680px] lg:h-[720px] md:max-h-[85vh] bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col md:flex-row overflow-hidden focus:outline-none transition-all duration-200 max-md:left-0 max-md:right-0 max-md:top-auto max-md:bottom-0 max-md:translate-x-0 max-md:translate-y-0 max-md:w-full max-md:max-w-full max-md:max-h-[92dvh] max-md:rounded-b-none max-md:rounded-t-[26px] max-md:border-x-0 max-md:border-b-0 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 md:data-[state=closed]:zoom-out-95 md:data-[state=open]:zoom-in-95 md:data-[state=closed]:slide-out-to-left-1/2 md:data-[state=closed]:slide-out-to-top-[48%] md:data-[state=open]:slide-in-from-left-1/2 md:data-[state=open]:slide-in-from-top-[48%] max-md:data-[state=open]:slide-in-from-bottom max-md:data-[state=closed]:slide-out-to-bottom"
           style={{ backgroundColor: 'hsl(var(--card))', opacity: 1 }}
         >
+          {/* Mobile Bottom Sheet Handle */}
+          <div className="md:hidden flex justify-center pt-2.5 pb-1 shrink-0">
+            <div className="w-10 h-1 rounded-full bg-muted-foreground/30" />
+          </div>
+
           {/* Accessible Title & Description for Screen Readers & Radix */}
           <Dialog.Title className="sr-only">Book Details - {book?.title}</Dialog.Title>
           <Dialog.Description className="sr-only">{book?.title || 'Book Details'}</Dialog.Description>
@@ -406,12 +411,12 @@ export const BookDetailsDialog = ({
               <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
                 {/* Scrollable Content Body */}
                 <div 
-                  className="flex-1 overflow-y-auto pt-6 sm:pt-7 pr-12 sm:pr-14 pl-5 sm:pl-7 pb-6 custom-scrollbar space-y-5 sm:space-y-6"
+                  className="flex-1 overflow-y-auto pt-3 md:pt-7 px-4 sm:px-5 md:pl-7 md:pr-14 pb-6 custom-scrollbar space-y-4 sm:space-y-6"
                   style={{ paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 24px)' }}
                 >
                   {/* MOBILE HERO (Hidden on Desktop) */}
-                  <div className="md:hidden space-y-4">
-                    <div className="flex items-start gap-3.5">
+                  <div className="md:hidden space-y-3.5">
+                    <div className="flex items-start gap-3.5 pr-10">
                       <div className="relative group w-24 min-[360px]:w-28 aspect-[2/3] rounded-2xl overflow-hidden shadow-lg border border-border/50 bg-muted/20 shrink-0">
                         {coverSrc ? (
                           <img
@@ -470,24 +475,28 @@ export const BookDetailsDialog = ({
                     )}
 
                     {book.file_format && !['epub', 'online-manga', 'cbz', 'cbr'].includes(book.file_format.toLowerCase()) && (
-                      <ConvertToEpubMenuItem
-                        bookId={bookId}
-                        bookTitle={book.title}
-                        format={book.file_format}
-                        variant="button"
-                        onDone={() => { void loadBook(); }}
-                      />
+                      <div className="w-full [&>button]:w-full [&>button]:justify-center [&>button]:h-11 [&>button]:rounded-2xl">
+                        <ConvertToEpubMenuItem
+                          bookId={bookId}
+                          bookTitle={book.title}
+                          format={book.file_format}
+                          variant="button"
+                          onDone={() => { void loadBook(); }}
+                        />
+                      </div>
                     )}
 
                     {!['online-manga', 'cbz', 'cbr'].includes(book.file_format?.toLowerCase() || '') && (
-                      <ConvertToAudiobookMenuItem
-                        bookId={bookId}
-                        bookTitle={book.title}
-                        bookAuthor={book.authors?.map((a) => a.name).join(', ')}
-                        coverUrl={coverSrc}
-                        format={book.file_format}
-                        variant="button"
-                      />
+                      <div className="w-full [&>button]:w-full [&>button]:justify-center [&>button]:h-11 [&>button]:rounded-2xl">
+                        <ConvertToAudiobookMenuItem
+                          bookId={bookId}
+                          bookTitle={book.title}
+                          bookAuthor={book.authors?.map((a) => a.name).join(', ')}
+                          coverUrl={coverSrc}
+                          format={book.file_format}
+                          variant="button"
+                        />
+                      </div>
                     )}
                   </div>
 
@@ -540,7 +549,7 @@ export const BookDetailsDialog = ({
                     <FeatureHint featureId="metadata-search" title="Find Metadata" description="Search online for covers and details.">
                       <button 
                         type="button"
-                        className="w-full flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs" 
+                        className="w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 py-2.5 px-1 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs"
                         onClick={() => setMetadataDialogOpen(true)}
                       >
                         <Search className="w-4 h-4 text-primary shrink-0"/>
@@ -550,7 +559,7 @@ export const BookDetailsDialog = ({
 
                     <button 
                       type="button"
-                      className="w-full flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs disabled:opacity-50" 
+                      className="w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 py-2.5 px-1 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs disabled:opacity-50"
                       disabled={autoEnrichLoading} 
                       onClick={() => api.enrichBookMetadata(bookId)}
                     >
@@ -565,7 +574,7 @@ export const BookDetailsDialog = ({
                     {onEdit && (
                       <button 
                         type="button"
-                        className="w-full flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs" 
+                        className="w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 py-2.5 px-1 sm:px-3 rounded-2xl bg-muted/40 hover:bg-muted active:bg-muted/80 border border-border/60 text-foreground transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs"
                         onClick={() => { onOpenChange(false); onEdit(); }}
                       >
                         <Pencil className="w-4 h-4 text-primary shrink-0"/>
@@ -576,7 +585,7 @@ export const BookDetailsDialog = ({
                     {onDelete && (
                       <button 
                         type="button"
-                        className="w-full flex items-center justify-center gap-1.5 sm:gap-2 py-2.5 px-2 sm:px-3 rounded-2xl bg-destructive/10 hover:bg-destructive/20 border border-destructive/30 text-destructive transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs" 
+                        className="w-full flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 py-2.5 px-1 sm:px-3 rounded-2xl bg-destructive/10 hover:bg-destructive/20 border border-destructive/30 text-destructive transition-all cursor-pointer active:scale-95 text-center font-bold text-[11px] sm:text-xs"
                         onClick={() => { onOpenChange(false); onDelete(); }}
                       >
                         <Trash2 className="w-4 h-4 shrink-0"/>
@@ -591,7 +600,7 @@ export const BookDetailsDialog = ({
                       <BookmarkCheck className="w-3.5 h-3.5 text-primary shrink-0" />
                       <span>Reading Status</span>
                     </div>
-                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar sm:flex-wrap">
+                    <div className="grid grid-cols-3 gap-1.5 sm:flex sm:items-center sm:flex-wrap">
                       {READING_STATUSES.map((status) => {
                         const Icon = status.icon;
                         const isActive = readingStatus === status.value;
@@ -600,14 +609,14 @@ export const BookDetailsDialog = ({
                             key={status.value}
                             type="button"
                             onClick={() => handleStatusChange(status.value)}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer active:scale-95 shrink-0 select-none ${
+                            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-2 sm:py-1.5 rounded-full text-[11px] sm:text-xs font-bold transition-all cursor-pointer active:scale-95 min-w-0 select-none ${
                               isActive
                                 ? 'bg-primary text-primary-foreground shadow-sm shadow-primary/25 ring-1 ring-primary/40'
                                 : 'bg-muted/40 hover:bg-muted text-muted-foreground hover:text-foreground border border-border/60'
                             }`}
                           >
-                            <Icon className={`w-3.5 h-3.5 ${isActive ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
-                            <span>{status.label}</span>
+                            <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-primary-foreground' : 'text-muted-foreground'}`} />
+                            <span className="truncate">{status.label}</span>
                           </button>
                         );
                       })}
@@ -699,12 +708,12 @@ export const BookDetailsDialog = ({
                       ) : null}
 
                       {book.isbn ? (
-                        <div className="bg-muted/30 hover:bg-muted/50 border border-border/60 rounded-2xl p-3 flex flex-col gap-1 transition-all">
+                        <div className="col-span-2 min-[440px]:col-span-1 bg-muted/30 hover:bg-muted/50 border border-border/60 rounded-2xl p-3 flex flex-col gap-1 transition-all">
                           <div className="flex items-center gap-1 text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
                             <Hash className="w-3 h-3 text-primary/70" />
                             <span>ISBN</span>
                           </div>
-                          <span className="text-xs font-semibold text-foreground font-mono truncate">{book.isbn}</span>
+                          <span className="text-xs font-semibold text-foreground font-mono break-all sm:truncate">{book.isbn}</span>
                         </div>
                       ) : null}
                     </div>

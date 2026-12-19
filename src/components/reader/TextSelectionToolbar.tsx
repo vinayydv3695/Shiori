@@ -923,7 +923,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
           style={isAndroid ? undefined : (isModal ? { left: '50%', top: '50%' } : { left: position.x, top: position.y })}
           initial={
             isAndroid
-              ? (isModal ? { opacity: 0, y: '100%' } : { opacity: 0, y: 20 })
+              ? (isModal ? { opacity: 0, y: 28, scale: 0.98 } : { opacity: 0, y: 20 })
               : isModal
               ? { opacity: 0, scale: 0.96, x: '-50%', y: '-50%' }
               : { opacity: 0, y: 8, scale: 0.96 }
@@ -937,7 +937,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
           }
           exit={
             isAndroid
-              ? (isModal ? { opacity: 0, y: '100%' } : { opacity: 0, y: 20 })
+              ? (isModal ? { opacity: 0, y: 28, scale: 0.98 } : { opacity: 0, y: 20 })
               : isModal
               ? { opacity: 0, scale: 0.96, x: '-50%', y: '-50%' }
               : { opacity: 0, y: 6, scale: 0.96 }

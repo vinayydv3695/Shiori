@@ -254,8 +254,8 @@ select {
   min-height: calc(52px + env(safe-area-inset-top, 0px)) !important;
   padding-top: max(6px, env(safe-area-inset-top, 0px)) !important;
   padding-bottom: 8px !important;
-  padding-left: max(env(safe-area-inset-left, 0px), 16px) !important;
-  padding-right: max(env(safe-area-inset-right, 0px), 16px) !important;
+  padding-left: max(env(safe-area-inset-left, 0px), 8px) !important;
+  padding-right: max(env(safe-area-inset-right, 0px), 8px) !important;
   background: var(--bg-elevated) !important;
   border-top: none !important;
   border-left: none !important;
@@ -297,6 +297,7 @@ select {
   display: flex !important;
   align-items: center !important;
   gap: 2px !important;
+  flex: 0 0 auto !important;
   flex-shrink: 0 !important;
 }
 
@@ -3334,7 +3335,7 @@ select {
    Floating popup on text selection with highlight/note/copy/bookmark
    ═══════════════════════════════════════════════════════════ */
 
-.text-selection-toolbar--android {
+.text-selection-toolbar--android:not(.text-selection-toolbar--note-active):not(:has(textarea:focus)):not(:has(.text-selection-note-input)):not(:has(.translation-popup)) {
   position: fixed !important;
   left: 50% !important;
   right: auto !important;
@@ -3377,26 +3378,25 @@ select {
   box-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.4), 0 6px 18px -2px rgba(0, 0, 0, 0.22) !important;
 }
 
-/* When modal is open (Note, Translation/Define, AI Copilot) on Android — Bottom Sheet */
+/* When modal is open (Note, Translation/Define, AI Copilot) on Android — Compact Centered Floating Sheet */
 .text-selection-toolbar.text-selection-toolbar--android.text-selection-toolbar--note-active,
 .text-selection-toolbar.text-selection-toolbar--android:has(textarea:focus),
 .text-selection-toolbar.text-selection-toolbar--android:has(.text-selection-note-input),
 .text-selection-toolbar.text-selection-toolbar--android:has(.translation-popup) {
   position: fixed !important;
-  left: 0 !important;
-  right: 0 !important;
+  left: 12px !important;
+  right: 12px !important;
   margin: 0 auto !important;
   top: auto !important;
-  bottom: 0 !important;
-  width: 100vw !important;
-  max-width: 520px !important;
-  max-height: 85dvh !important;
-  padding: 12px 18px calc(18px + env(safe-area-inset-bottom, 0px)) !important;
-  border-radius: 26px 26px 0 0 !important;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px) !important;
+  width: auto !important;
+  max-width: 420px !important;
+  max-height: 62dvh !important;
+  padding: 10px 14px 14px !important;
+  border-radius: 22px !important;
   background: var(--bg-elevated) !important;
   border: 1px solid var(--ui-border) !important;
-  border-bottom: none !important;
-  box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.28), 0 -4px 16px rgba(0, 0, 0, 0.12) !important;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.32), 0 6px 18px rgba(0, 0, 0, 0.14) !important;
   backdrop-filter: blur(28px) !important;
   -webkit-backdrop-filter: blur(28px) !important;
   z-index: 10001 !important;
@@ -3415,27 +3415,27 @@ select {
   border: none !important;
   background: transparent !important;
   box-shadow: none !important;
-  gap: 12px !important;
+  gap: 10px !important;
 }
 
 .text-selection-toolbar--android .text-selection-toolbar-note {
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
-  max-height: calc(85dvh - 42px) !important;
+  max-height: calc(62dvh - 36px) !important;
   overflow-y: auto !important;
   box-sizing: border-box !important;
   padding: 0 !important;
   border-top: none !important;
   margin-top: 0 !important;
-  gap: 12px !important;
+  gap: 10px !important;
 }
 
 .text-selection-toolbar--android .text-selection-note-input {
-  font-size: 14px !important;
+  font-size: 13.5px !important;
   border-radius: 14px !important;
-  padding: 12px 14px !important;
-  min-height: 80px !important;
+  padding: 10px 12px !important;
+  min-height: 68px !important;
 }
 
 .text-selection-toolbar--android .text-selection-toolbar-actions {

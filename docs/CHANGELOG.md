@@ -1,3 +1,10 @@
+# Release Notes (v1.0.46)
+
+## Android Reader Sheet Centering & Top Bar Spacing Fix
+
+- **Android Dictionary & Add Note Sheets** — Removed the inherited `translateX(-50%)` transform that shifted modal sheets 50% off the left edge of the screen, and resized them to compact centered floating sheets (`max-width: 420px`, `max-height: 62dvh`, tighter padding and textarea height) matching the bottom quick bar.
+- **Android Top & Bottom Bar Spacing** — Added `flex: 0 0 auto` to `.premium-top-bar--android .premium-top-bar-right` and reduced side padding so the book title and chapter subtitle fill the full available width instead of leaving a large blank gap before the action icons; left-aligned the chapter title beside the `Ch. X / Y` badge in the Android bottom quick bar to remove the empty gap before `%`.
+
 # Release Notes (v1.0.45)
 
 ## Android & Mobile UI Polish + Online Source Fixes

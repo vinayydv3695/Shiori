@@ -3369,13 +3369,15 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           <div
             className={`premium-android-bottom-bar ${isTopBarVisible ? '' : 'premium-android-bottom-bar--hidden'}`}
           >
-            <div className="flex items-center justify-between gap-2.5 mb-2">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)]">
-                Ch. {activeChapterIdx + 1} / {totalChapters}
-              </span>
-              <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)] flex-1 text-right">
-                {chapterSubtitle}
-              </span>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)]">
+                  Ch. {activeChapterIdx + 1} / {totalChapters}
+                </span>
+                <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
+                  {chapterSubtitle}
+                </span>
+              </div>
               {typeof progressPercentage === 'number' && progressPercentage > 0 && (
                 <span className="shrink-0 text-[11px] font-bold tabular-nums text-[var(--text-primary)]">
                   {Math.round(progressPercentage)}%

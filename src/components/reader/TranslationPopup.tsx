@@ -159,7 +159,7 @@ export function TranslationPopup({
     <motion.div
       className={cn(
         "translation-popup select-none flex flex-col",
-        isAndroid ? "h-auto max-h-[calc(84dvh-40px)]" : "h-full max-h-[min(calc(100vh-48px),640px)]"
+        isAndroid ? "h-auto max-h-[calc(62dvh-36px)]" : "h-full max-h-[min(calc(100vh-48px),640px)]"
       )}
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}

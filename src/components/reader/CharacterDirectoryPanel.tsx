@@ -2,13 +2,13 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
 import { Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, List, FileText, Edit3, RotateCcw } from 'lucide-react';
-import { scanBookCharacters, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData } from '@/lib/characterTracker';
+import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData } from '@/lib/characterTracker';
 import { useCharacterPortrait, type CharacterPortrait } from '@/lib/characterImageService';
 import {
   getCharacterOverrides,
   getCharacterOverride,
   removeCharacterOverride,
-  applyOverridesToCharacters,
+  applyOverridesToNetwork,
   type CharacterOverride,
 } from '@/lib/characterOverrideService';
 import { CharacterRemapModal } from './CharacterRemapModal';
@@ -362,12 +362,12 @@ function CharacterDetailModal({
             {currentOverride && (
               <div className="flex items-center gap-2 pt-0.5">
                 <span className="text-[10.5px] font-medium text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded-lg border border-amber-500/20">
-                  Remapped from "{char.name}"
+                  Remapped from "{currentOverride.originalName}"
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    if (bookId) removeCharacterOverride(bookId, char.name);
+                    if (bookId) removeCharacterOverride(bookId, currentOverride.originalName, bookTitle);
                     setCurrentOverride(null);
                     onCharacterRemapped?.(char.name, null);
                   }}
@@ -406,6 +406,8 @@ function CharacterDetailModal({
             </div>
 
             {points.length > 0 ? (
+              <details className="text-xs text-[var(--text-secondary)]">
+                <summary className="cursor-pointer py-2">Show biography · may contain spoilers</summary>
               <div className="p-4 rounded-2xl bg-[color-mix(in_srgb,var(--bg-secondary)_75%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--ui-border)_65%,transparent)] shadow-2xs">
                 <motion.ul
                   variants={detailsListVariants}
@@ -425,6 +427,7 @@ function CharacterDetailModal({
                   ))}
                 </motion.ul>
               </div>
+            </details>
             ) : isPortraitLoading ? (
               <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-xs text-[var(--text-secondary)] flex items-center justify-center gap-2">
                 <Loader2 size={13} className="animate-spin text-[var(--ui-focus)]" />
@@ -492,7 +495,7 @@ function CharacterDetailModal({
           <button
             type="button"
             onClick={() => {
-              onNavigateToFirstMention(char.firstMention.chapterIndex, char.name, char.firstMention.sentenceSnippet);
+              onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet);
               onClose();
             }}
             className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[var(--ui-focus)] text-white hover:opacity-90 shadow-sm transition-all cursor-pointer flex items-center gap-2 ml-auto active:scale-98"
@@ -507,7 +510,7 @@ function CharacterDetailModal({
           <CharacterRemapModal
             isOpen={isRemapOpen}
             onClose={() => setIsRemapOpen(false)}
-            originalName={char.name}
+            originalName={char.originalExtractedName || char.name}
             currentDisplayName={displayName}
             bookId={bookId}
             bookTitle={bookTitle}
@@ -705,7 +708,7 @@ function CharacterItem({
       {/* Jump to first mention button */}
       <button
         type="button"
-        onClick={() => onNavigateToFirstMention(char.firstMention.chapterIndex, char.name, char.firstMention.sentenceSnippet)}
+        onClick={() => onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet)}
         className="w-full py-1.5 px-3 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] hover:bg-[var(--ui-focus)] hover:text-white border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] hover:border-transparent text-xs font-semibold text-[var(--text-primary)] transition-all flex items-center justify-between cursor-pointer shadow-2xs group/btn active:scale-98"
       >
         <span className="flex items-center gap-1.5">
@@ -727,8 +730,12 @@ export function CharacterDirectoryPanel({
   onNavigateToFirstMention,
   bookTitle: initialBookTitle,
 }: CharacterDirectoryPanelProps) {
-  const [characters, setCharacters] = useState<TrackedCharacter[]>([]);
-  const [networkData, setNetworkData] = useState<CharacterNetworkData>({ characters: [], edges: [] });
+  const [raw, setRaw] = useState<CharacterNetworkData>({ characters: [], edges: [] });
+  const [corrections, refreshCorrections] = React.useReducer((n: number) => n+1, 0);
+  const [attempt, retry] = React.useReducer((n: number) => n+1, 0);
+  const networkData = useMemo(() => applyOverridesToNetwork(bookId, raw), [bookId, raw, corrections]);
+  const current = useMemo(() => networkThrough(networkData, currentChapterIndex), [networkData, currentChapterIndex]);
+  const characters = current.characters;
   const [viewMode, setViewMode] = useState<'list' | 'network'>('list');
   const [isGraphFullscreen, setIsGraphFullscreen] = useState(false);
   const [bookTitle, setBookTitle] = useState<string>(initialBookTitle || '');
@@ -747,41 +754,30 @@ export function CharacterDirectoryPanel({
   const themeVars = (READER_THEME_COLORS[readerTheme] || READER_THEME_COLORS.paper) as React.CSSProperties;
 
   useEffect(() => {
-    if (initialBookTitle) {
-      setBookTitle(initialBookTitle);
-      return;
-    }
-    api.getBook(bookId)
-      .then((b) => {
-        if (b?.title) setBookTitle(b.title);
-      })
-      .catch(() => {});
-  }, [bookId, initialBookTitle]);
-
-  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setIsLoading(true);
-    scanBookCharacterNetwork(bookId, totalChapters, setScanProgress)
-      .then((data) => {
-        const remapped = applyOverridesToCharacters(bookId, data.characters);
-        setCharacters(remapped);
-        setNetworkData({
-          ...data,
-          characters: remapped,
-        });
-        setIsLoading(false);
-      })
-      .catch(() => {
-        setIsLoading(false);
-      });
-  }, [bookId, totalChapters]);
+    setScanProgress(0);
+    setRaw({ characters: [], edges: [] });
+    async function scan() {
+      const book = await api.getBook(bookId).catch(() => null);
+      if (signal.aborted) return;
+      setBookTitle(initialBookTitle || book?.title || '');
+      const revision = book ? JSON.stringify([book.uuid, book.file_hash || book.modified_date, book.file_size]) : '';
+      const data = await scanBookCharacterNetwork(bookId, totalChapters, setScanProgress, revision, signal, attempt > 0);
+      if (!signal.aborted) setRaw(data);
+    }
+    scan().catch(() => {
+      if (!signal.aborted) setRaw({ characters: [], edges: [], skippedChapters: [0] });
+    }).finally(() => { if (!signal.aborted) setIsLoading(false); });
+    return () => controller.abort();
+  }, [bookId, initialBookTitle, totalChapters, attempt]);
 
   useEffect(() => {
-    const handleOverrideChanged = () => {
-      setCharacters((prev) => applyOverridesToCharacters(bookId, prev));
-    };
+    const handleOverrideChanged = () => refreshCorrections();
     window.addEventListener('shiori-character-overrides-changed', handleOverrideChanged);
     return () => window.removeEventListener('shiori-character-overrides-changed', handleOverrideChanged);
-  }, [bookId]);
+  }, []);
 
   const filteredCharacters = useMemo(() => {
     if (!searchQuery.trim()) return characters;
@@ -866,6 +862,16 @@ export function CharacterDirectoryPanel({
         </div>
       )}
 
+      {!isLoading && (
+        <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+          <span role="status">{raw.skippedChapters?.length
+            ? `Incomplete scan · ${raw.skippedChapters.length} skipped`
+            : `Through chapter ${currentChapterIndex + 1}`}</span>
+          <button type="button" onClick={retry} className="flex items-center gap-1 p-2 text-[var(--ui-focus)]">
+            <RotateCcw size={12}/> {raw.skippedChapters?.length ? 'Retry' : 'Rescan'}
+          </button>
+        </div>
+      )}
       {/* Mode 1: Interactive Relationship Network Launcher */}
       {viewMode === 'network' && (
         <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] shadow-2xs space-y-3.5 text-center my-1">
@@ -875,7 +881,7 @@ export function CharacterDirectoryPanel({
           <div className="space-y-1">
             <h4 className="text-sm font-bold text-[var(--text-primary)] m-0">Character Relationship Web</h4>
             <p className="text-xs text-[var(--text-tertiary)] leading-relaxed m-0">
-              Explore character alliances, interactions, and dialogue quotes in an Obsidian-style full-screen force-directed graph.
+              Links show names that appear close together in a passage. Select a link to read the evidence. Relationship labels are estimates.
             </p>
           </div>
           <div className="flex items-center justify-center gap-2 text-xs font-mono text-[var(--text-secondary)] font-medium">
@@ -884,7 +890,7 @@ export function CharacterDirectoryPanel({
             </span>
             <span>•</span>
             <span className="px-2 py-0.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--ui-border)]">
-              {networkData.edges.length} interactions
+              {current.edges.length} connections
             </span>
           </div>
           <button
@@ -947,7 +953,7 @@ export function CharacterDirectoryPanel({
             <div className="text-center py-10 space-y-2">
               <Users size={32} className="mx-auto text-[var(--text-tertiary)] opacity-40" />
               <p className="text-xs text-[var(--text-tertiary)]">
-                {searchQuery ? `No characters matched "${searchQuery}".` : 'No distinct characters found.'}
+                {searchQuery ? `No characters matched "${searchQuery}".` : 'No characters found through this chapter yet.'}
               </p>
             </div>
           ) : (
@@ -988,37 +994,14 @@ export function CharacterDirectoryPanel({
               onNavigateToFirstMention(chapIdx, charName, snippet);
             }}
             aiEnabled={aiEnabled}
-            onCharacterRemapped={(originalName, override) => {
-              setCharacters((prev) =>
-                prev.map((c) => {
-                  if (c.name === originalName || (c.originalExtractedName && c.originalExtractedName === originalName)) {
-                    if (override) {
-                      return {
-                        ...c,
-                        name: override.resolvedName,
-                        nativeName: override.nativeName || c.nativeName,
-                        imageUrl: override.imageUrl !== undefined ? (override.imageUrl || undefined) : c.imageUrl,
-                        originalExtractedName: originalName,
-                      };
-                    } else {
-                      return {
-                        ...c,
-                        name: originalName,
-                        originalExtractedName: undefined,
-                      };
-                    }
-                  }
-                  return c;
-                })
-              );
-            }}
+            onCharacterRemapped={() => refreshCorrections()}
           />
         )}
       </AnimatePresence>
 
 
       {/* Fullscreen Relationship Web Modal */}
-      {isGraphFullscreen && typeof document !== 'undefined' && createPortal(
+      {isGraphFullscreen && !isLoading && typeof document !== 'undefined' && createPortal(
         <AnimatePresence>
           <motion.div
             key="graph-fullscreen"
@@ -1039,7 +1022,7 @@ export function CharacterDirectoryPanel({
             <CharacterNetworkGraph
               networkData={networkData}
               currentChapterIndex={currentChapterIndex}
-              totalChapters={totalChapters}
+              totalChapters={networkData.chapterCount || totalChapters}
               bookTitle={bookTitle}
               isFullscreen={true}
               onOpenCharacterDetail={(char, portrait) => setSelectedDetail({ char, portrait })}

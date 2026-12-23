@@ -30,13 +30,14 @@ import {
   Route,
   Sparkles,
 } from 'lucide-react';
+import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { useToastStore } from '@/store/toastStore';
 import { isTauri } from '@/lib/tauri';
 import { save } from '@tauri-apps/plugin-dialog';
 import { writeFile } from '@tauri-apps/plugin-fs';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { useReadingSettings } from '@/store/premiumReaderStore';
-import type { TrackedCharacter, CharacterNetworkData } from '@/lib/characterTracker';
+import { networkThrough, type TrackedCharacter, type CharacterNetworkData } from '@/lib/characterTracker';
 import type { CharacterPortrait } from '@/lib/characterImageService';
 import {
   getCachedCharacterPortrait,
@@ -171,26 +172,28 @@ export function getSemanticRelationship(quotes: { quote: string }[] = []): Seman
   if (!quotes || quotes.length === 0) {
     return {
       type: 'neutral',
-      label: 'Acquaintances',
+      label: 'Shared passage',
       color: 'var(--ui-focus)',
       glowColor: 'var(--ui-focus)',
     };
   }
 
-  const text = quotes.map((q) => q.quote).join(' ').toLowerCase();
+  // Count independent passages, not repetitions in one sentence.
+  const evidence = [...new Set(quotes.map(q=>q.quote.trim().toLowerCase()))];
+  const support = (pattern: RegExp) => evidence.filter(text=>pattern.test(text)).length;
 
   // High-precision semantic indicators - strictly excludes common dialogue/narrative filler (smile, nodded, blade, agreed, lady, maid)
-  const conflictScore = (text.match(/\b(rival|rivalry|nemesis|enemy|opponent|antagonist|duel|feud|vendetta|clash|clashed|hate|hatred|despise|loathe|hostile|hostility|furious|wrath|rage|murder|murderous|slay|kill|spite)\b/g) || []).length;
-  const fealtyScore = (text.match(/\b(master|liege|retainer|vassal|servant|contract|contracted|oath|sworn|swear|vow|vowed|pledge|pledged|obey|obedience|subordinate|fealty|loyalty)\b/g) || []).length;
-  const bondScore = (text.match(/\b(love|beloved|affection|cherish|tenderly|kiss|kissed|kissing|blush|blushed|sweetheart|darling|hug|hugged|adore|adoring|devoted|romance|romantic|infatuation|sister|brother|father|mother|daughter|son|husband|wife|spouse)\b/g) || []).length;
-  const allyScore = (text.match(/\b(ally|allies|comrade|comrades|companion|companions|partner|partners|team|teamwork|alliance|cooperate|brother-in-arms|comradeship)\b/g) || []).length;
+  const conflictScore = support(/\b(rival|rivalry|nemesis|enemy|opponent|antagonist|duel|feud|vendetta|clash|clashed|hate|hatred|despise|loathe|hostile|hostility|furious|wrath|rage|murder|murderous|slay|kill|spite)\b/);
+  const fealtyScore = support(/\b(master|liege|retainer|vassal|servant|contract|contracted|oath|sworn|swear|vow|vowed|pledge|pledged|obey|obedience|subordinate|fealty|loyalty)\b/);
+  const bondScore = support(/\b(love|beloved|affection|cherish|tenderly|kiss|kissed|kissing|blush|blushed|sweetheart|darling|hug|hugged|adore|adoring|devoted|romance|romantic|infatuation|sister|brother|father|mother|daughter|son|husband|wife|spouse)\b/);
+  const allyScore = support(/\b(ally|allies|comrade|comrades|companion|companions|partner|partners|team|teamwork|alliance|cooperate|brother-in-arms|comradeship)\b/);
 
   const max = Math.max(conflictScore, fealtyScore, bondScore, allyScore);
   // Require at least 2 distinct semantic occurrences so incidental co-occurrences remain clean neutral theme lines
-  if (max < 2) {
+  if (max < 2 || [conflictScore, fealtyScore, bondScore, allyScore].filter(score=>score===max).length > 1) {
     return {
       type: 'neutral',
-      label: 'Acquaintances',
+      label: 'Shared passage',
       color: 'var(--ui-focus)',
       glowColor: 'var(--ui-focus)',
     };
@@ -199,7 +202,7 @@ export function getSemanticRelationship(quotes: { quote: string }[] = []): Seman
   if (bondScore === max) {
     return {
       type: 'bond',
-      label: 'Love & Affection',
+      label: 'Possible personal bond',
       color: '#d94677',
       glowColor: 'rgba(217, 70, 119, 0.25)',
     };
@@ -207,7 +210,7 @@ export function getSemanticRelationship(quotes: { quote: string }[] = []): Seman
   if (conflictScore === max) {
     return {
       type: 'conflict',
-      label: 'Rivals & Conflict',
+      label: 'Possible conflict',
       color: '#c2410c',
       glowColor: 'rgba(194, 65, 12, 0.25)',
     };
@@ -215,14 +218,14 @@ export function getSemanticRelationship(quotes: { quote: string }[] = []): Seman
   if (fealtyScore === max) {
     return {
       type: 'fealty',
-      label: 'Fealty & Devotion',
+      label: 'Possible loyalty',
       color: '#b45309',
       glowColor: 'rgba(180, 83, 9, 0.25)',
     };
   }
   return {
     type: 'ally',
-    label: 'Comrades & Allies',
+    label: 'Possible alliance',
     color: '#2e7d32',
     glowColor: 'rgba(46, 125, 50, 0.25)',
   };
@@ -351,7 +354,7 @@ const sceneCardVariants: Variants = {
 };
 
 export function CharacterNetworkGraph({
-  networkData,
+  networkData: fullNetwork,
   currentChapterIndex = 0,
   totalChapters,
   bookTitle,
@@ -362,25 +365,22 @@ export function CharacterNetworkGraph({
 }: CharacterNetworkGraphProps) {
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Progressive Spoiler-Guard Slider:
-  // If opening a new book or at chapter 0, default to totalChapters so relationships are immediately visible!
-  const [maxChapter, setMaxChapter] = useState<number>(() => {
-    if (!currentChapterIndex || currentChapterIndex <= 0) {
-      return Math.max(1, totalChapters || 1);
-    }
-    const hasPriorInteractions = networkData.edges.some((e) =>
-      e.chapters.some((c) => c <= currentChapterIndex)
-    );
-    if (!hasPriorInteractions && networkData.edges.length > 0) {
-      return Math.max(1, totalChapters || 1);
-    }
-    return Math.max(1, Math.min(totalChapters || 1, currentChapterIndex + 1));
-  });
+  // Opening the web never opts the reader into later chapters, even on a cover page.
+  const [maxChapter, setMaxChapter] = useState(() => Math.max(1, Math.min(totalChapters || 1, currentChapterIndex + 1)));
+  const networkData = useMemo(() => networkThrough(fullNetwork, maxChapter - 1), [fullNetwork, maxChapter]);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const phone = useMediaQuery('(max-width: 639px)');
+  const [showAll, setShowAll] = useState(false);
+  const limit = phone && !showAll ? 12 : 45;
   const [minWeight, setMinWeight] = useState(1);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
-  const [selectedEdge, setSelectedEdge] = useState<SimLink | null>(null);
+  const [edgeSelection, setSelectedEdge] = useState<SimLink | null>(null);
+  const selectedEdge = useMemo(() => {
+    if (!edgeSelection) return null;
+    const edge = networkData.edges.find(e=>e.source===edgeSelection.source.id && e.target===edgeSelection.target.id);
+    return edge && edge.weight>=minWeight ? {...edgeSelection,weight:edge.weight,chapters:edge.chapters,sampleQuotes:edge.sampleQuotes} : null;
+  }, [edgeSelection,networkData,minWeight]);
   const [expandedConnName, setExpandedConnName] = useState<string | null>(null);
   const [entityFilter, setEntityFilter] = useState<'all' | 'individuals' | 'major'>('all');
   const [hoveredEdge, setHoveredEdge] = useState<{ link: SimLink; x: number; y: number } | null>(null);
@@ -404,15 +404,23 @@ export function CharacterNetworkGraph({
   // Layout cache key for instant 0ms recall of settled coordinates
   const layoutCacheKey = useMemo(() => {
     return bookTitle
-      ? `shiori-char-layout-${bookTitle.slice(0, 36).replace(/[^a-zA-Z0-9_-]/g, '_')}`
+      ? `shiori-char-layout-v2-${phone ? "phone" : "wide"}-${bookTitle.slice(0, 36).replace(/[^a-zA-Z0-9_-]/g, '_')}`
       : null;
-  }, [bookTitle]);
+  }, [bookTitle, phone]);
 
   // Reset expanded connection and pathfinder target when switching character focus
   useEffect(() => {
     setExpandedConnName(null);
     setPathfinderTargetId(null);
   }, [selectedNodeId]);
+
+  // Keep the map responsive, but search the entire indexed directory.
+  const ranked = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const priority = (c: TrackedCharacter) => c.name === selectedNodeId ? 2 :
+      query && c.name.toLowerCase().includes(query) ? 1 : 0;
+    return [...networkData.characters].sort((a,b) => priority(b)-priority(a));
+  }, [networkData.characters, searchQuery, selectedNodeId]);
 
   // Portrait cache state for nodes and cards
   const [portraitMap, setPortraitMap] = useState<Record<string, CharacterPortrait>>(() => {
@@ -425,12 +433,14 @@ export function CharacterNetworkGraph({
   });
 
   useEffect(() => {
-    const charNames = networkData.characters.map((c) => c.name);
+    const charNames = ranked.slice(0,limit).map((c) => c.name);
     if (charNames.length === 0) return;
+    let stale = false;
     prefetchCharacterPortraits(charNames, bookTitle).then((fetched) => {
-      setPortraitMap((prev) => ({ ...prev, ...fetched }));
+      if (!stale) setPortraitMap((prev) => ({ ...prev, ...fetched }));
     });
-  }, [networkData.characters, bookTitle]);
+    return () => { stale = true; };
+  }, [ranked, limit, bookTitle]);
 
   // Tiered dismiss on Escape (Scenes -> Edge Dossier -> Pathfinder -> Bond Filter -> Character -> Fullscreen)
   useEffect(() => {
@@ -498,6 +508,14 @@ export function CharacterNetworkGraph({
     return () => clearInterval(interval);
   }, [isPlayingRecap, totalChapters]);
 
+  useEffect(() => {
+    setHoveredEdge(null);
+    setHoverCodex(null);
+    if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    setPathfinderTargetId(null);
+    if (selectedNodeId && !networkData.characters.some(c=>c.name===selectedNodeId)) setSelectedNodeId(null);
+  }, [networkData, selectedNodeId]);
+
   // Update slider if reader moves to a later chapter
   useEffect(() => {
     const currentProgress = currentChapterIndex + 1;
@@ -537,7 +555,8 @@ export function CharacterNetworkGraph({
     // Filter characters who have already appeared by maxChapter
     const nodeMap = new Map<string, SimNode>();
 
-    networkData.characters.forEach((char) => {
+    ranked.forEach((char) => {
+      if (nodeMap.size>=limit) return;
       if (char.firstMention.chapterIndex <= maxZeroIndex) {
         const isSelected = selectedNodeId === char.name;
         if (!isSelected) {
@@ -575,7 +594,7 @@ export function CharacterNetworkGraph({
       if (activeChapters.length === 0) continue;
 
       const activeQuotes = edge.sampleQuotes.filter((q) => q.chapterIndex <= maxZeroIndex);
-      const effectiveWeight = Math.min(edge.weight, activeChapters.length * 2);
+      const effectiveWeight = edge.weight;
 
       if (effectiveWeight >= minWeight) {
         filteredLinks.push({
@@ -583,7 +602,7 @@ export function CharacterNetworkGraph({
           target: tgtNode,
           weight: effectiveWeight,
           chapters: activeChapters,
-          sampleQuotes: activeQuotes.length > 0 ? activeQuotes : edge.sampleQuotes,
+          sampleQuotes: activeQuotes,
         });
       }
     }
@@ -592,7 +611,7 @@ export function CharacterNetworkGraph({
       visibleNodes: Array.from(nodeMap.values()),
       visibleLinks: filteredLinks,
     };
-  }, [networkData, maxChapter, minWeight, entityFilter, selectedNodeId, isPluralFamilyGroup]);
+  }, [networkData, maxChapter, minWeight, entityFilter, selectedNodeId, isPluralFamilyGroup, ranked, limit]);
 
   // ── Instant Static Constellation Layout (Zero Collision, Spoke Breathing Room) ──
   const staticPositions = useMemo(() => {
@@ -646,8 +665,8 @@ export function CharacterNetworkGraph({
 
       // 1. Center gravity pull (gentle, keeps graph centered without crushing)
       for (const n of nodeState) {
-        n.vx += -n.x * 0.008 * alpha;
-        n.vy += -n.y * 0.008 * alpha;
+        n.vx += -n.x * (phone ? 0.065 : 0.014) * alpha;
+        n.vy += -n.y * (phone ? 0.016 : 0.032) * alpha;
       }
 
       // 2. Electrostatic repulsion with generous collision buffers for labels and avatars
@@ -663,7 +682,7 @@ export function CharacterNetworkGraph({
           // Buffer accounts for avatar radius and text label widths below the circles
           const labelWidthA = Math.min(65, Math.max(30, a.name.length * 4.2));
           const labelWidthB = Math.min(65, Math.max(30, b.name.length * 4.2));
-          const minDist = a.radius + b.radius + labelWidthA + labelWidthB + 40;
+          const minDist = a.radius + b.radius + labelWidthA + labelWidthB + 15;
 
           if (dist < minDist) {
             const push = ((minDist - dist) / minDist) * 28 * alpha;
@@ -674,7 +693,7 @@ export function CharacterNetworkGraph({
             b.vx -= fx;
             b.vy -= fy;
           } else {
-            const repulseForce = Math.min(24, (minDist * minDist * 18) / distSq) * alpha;
+            const repulseForce = Math.min(24, (minDist * minDist * 4) / distSq) * alpha;
             const fx = (dx / dist) * repulseForce;
             const fy = (dy / dist) * repulseForce;
             a.vx += fx;
@@ -698,7 +717,7 @@ export function CharacterNetworkGraph({
         const dy = tgt.y - src.y;
         const dist = Math.sqrt(dx * dx + dy * dy) + 0.1;
         // Expanded target distance to allow wide breathing room around central hubs
-        const targetDist = Math.max(220, 360 - Math.min(link.weight, 10) * 12);
+        const targetDist = Math.max(145, 230 - Math.min(link.weight, 10) * 8);
 
         const springForce = (dist - targetDist) * 0.025 * alpha;
         const fx = (dx / dist) * springForce;
@@ -730,7 +749,7 @@ export function CharacterNetworkGraph({
           const dist = Math.sqrt(dx * dx + dy * dy) || 0.01;
           const labelWidthA = Math.min(60, Math.max(25, a.name.length * 4.0));
           const labelWidthB = Math.min(60, Math.max(25, b.name.length * 4.0));
-          const reqDist = a.radius + b.radius + labelWidthA + labelWidthB + 30;
+          const reqDist = a.radius + b.radius + labelWidthA + labelWidthB + 6;
 
           if (dist < reqDist) {
             const overlap = (reqDist - dist) / 2;
@@ -755,7 +774,7 @@ export function CharacterNetworkGraph({
       } catch {}
     }
     return posMap;
-  }, [visibleNodes, visibleLinks, layoutCacheKey]);
+  }, [visibleNodes, visibleLinks, layoutCacheKey, phone]);
 
   // Position resolver combining static placement with user drag offsets
   const getNodePos = useCallback(
@@ -807,7 +826,7 @@ export function CharacterNetworkGraph({
   }, [shortestPath]);
 
   // Canvas dimensions in SVG user coordinate space
-  const viewBoxW = isFullscreen ? 1200 : 900;
+  const viewBoxW = phone ? 480 : isFullscreen ? 1200 : 900;
   const viewBoxH = isFullscreen ? 800 : 640;
   const viewBoxX = -viewBoxW / 2;
   const viewBoxY = -viewBoxH / 2;
@@ -859,7 +878,7 @@ export function CharacterNetworkGraph({
     }
     setTransform((prev) => ({
       ...prev,
-      scale: Math.max(0.35, Math.min(2.8, prev.scale + delta)),
+      scale: Math.max(0.18, Math.min(2.8, prev.scale + delta)),
     }));
   };
 
@@ -892,9 +911,9 @@ export function CharacterNetworkGraph({
       const targetCenterX = (minX + maxX) / 2;
       const targetCenterY = (minY + maxY) / 2;
 
-      const baseW = isFullscreen ? 1100 : 760;
-      const baseH = isFullscreen ? 720 : 540;
-      const scale = Math.min(1.8, Math.max(0.4, Math.min(baseW / width, baseH / height) * 0.88));
+      const baseW = phone ? 470 : isFullscreen ? 1160 : 760;
+      const baseH = isFullscreen ? 706 : 540;
+      const scale = Math.min(1.8, Math.max(0.18, Math.min(baseW / width, baseH / height) * 0.98));
       const targetX = -targetCenterX * scale;
       const targetY = -targetCenterY * scale;
 
@@ -904,7 +923,7 @@ export function CharacterNetworkGraph({
         setTransform({ x: targetX, y: targetY, scale });
       }
     },
-    [visibleNodes, getNodePos, isFullscreen, animateCameraTo]
+    [visibleNodes, getNodePos, isFullscreen, animateCameraTo, phone]
   );
 
   // Export high-resolution constellation poster with native save dialog and theme-aware canvas rendering
@@ -1108,7 +1127,7 @@ export function CharacterNetworkGraph({
           const isConnectedToSelected =
             Boolean(selectedNodeId) &&
             (link.source.id === selectedNodeId || link.target.id === selectedNodeId);
-          const sceneWeight = Math.min(10, Math.max(1, link.sampleQuotes.length || link.weight));
+          const sceneWeight = Math.min(10, Math.max(1, link.weight));
           const strokeWidth = isConnectedToSelected
             ? Math.max(3.5, sceneWeight * 1.3 * scale)
             : Math.max(1.4, sceneWeight * 0.7 * scale);
@@ -1314,11 +1333,11 @@ export function CharacterNetworkGraph({
 
   // Auto-fit on initial mount or fullscreen toggle
   useEffect(() => {
-    if (visibleNodes.length > 0) {
+    if (visibleNodes.length > 0 && !selectedNodeId) {
       handleFitView(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFullscreen]);
+  }, [isFullscreen, maxChapter, entityFilter, limit, searchQuery, minWeight]);
 
   // Smoothly select character and auto-zoom camera onto focus
   const handleSelectNode = useCallback(
@@ -1422,17 +1441,18 @@ export function CharacterNetworkGraph({
   };
 
   const handleBackgroundPointerMove = (e: React.PointerEvent) => {
+    const unit = svgRef.current?.getScreenCTM()?.a || 1;
     if (isPanning) {
-      const dx = e.clientX - panStartRef.current.x;
-      const dy = e.clientY - panStartRef.current.y;
+      const dx = (e.clientX - panStartRef.current.x) / unit;
+      const dy = (e.clientY - panStartRef.current.y) / unit;
       setTransform((prev) => ({
         ...prev,
         x: panStartRef.current.tx + dx,
         y: panStartRef.current.ty + dy,
       }));
     } else if (draggingNodeId) {
-      const dx = (e.clientX - dragStartPos.current.x) / transform.scale;
-      const dy = (e.clientY - dragStartPos.current.y) / transform.scale;
+      const dx = (e.clientX - dragStartPos.current.x) / (unit * transform.scale);
+      const dy = (e.clientY - dragStartPos.current.y) / (unit * transform.scale);
       setDragOffsets((prev) => {
         const cur = prev[draggingNodeId] || { x: 0, y: 0 };
         return {
@@ -1503,7 +1523,7 @@ export function CharacterNetworkGraph({
           otherNode: link.target,
           otherCharacter: otherChar,
           link: { ...link, sampleQuotes: quotes },
-          sharedScenes: quotes.length > 0 ? quotes.length : link.weight,
+          sharedScenes: link.weight,
           chapters: link.chapters,
         });
       } else if (link.target.id === selectedCharacter.name) {
@@ -1513,7 +1533,7 @@ export function CharacterNetworkGraph({
           otherNode: link.source,
           otherCharacter: otherChar,
           link: { ...link, sampleQuotes: quotes },
-          sharedScenes: quotes.length > 0 ? quotes.length : link.weight,
+          sharedScenes: link.weight,
           chapters: link.chapters,
         });
       }
@@ -1529,7 +1549,7 @@ export function CharacterNetworkGraph({
     const srcChar = networkData.characters.find((c) => c.name === edge.source.id);
     const tgtChar = networkData.characters.find((c) => c.name === edge.target.id);
     const quotes = deduplicateSampleQuotes(edge.sampleQuotes);
-    const sceneCount = quotes.length > 0 ? quotes.length : edge.weight;
+    const sceneCount = edge.weight;
 
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden p-4 font-sans">
@@ -1863,7 +1883,7 @@ export function CharacterNetworkGraph({
                   <ReaderTooltip content={`Jump to debut in Chapter ${char.firstMention.chapterIndex + 1}`}>
                     <button
                       type="button"
-                      onClick={() => onNavigateToChapter(char.firstMention.chapterIndex, getDistinctiveQuoteTerm(char.firstMention.sentenceSnippet, char.name), char.firstMention.sentenceSnippet)}
+                      onClick={() => onNavigateToChapter(char.firstMention.chapterIndex, getDistinctiveQuoteTerm(char.firstMention.sentenceSnippet, char.firstForm || char.name), char.firstMention.sentenceSnippet)}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] hover:bg-[var(--ui-focus)] hover:text-white transition-all cursor-pointer shadow-2xs"
                     >
                       <BookOpen size={10} />
@@ -2300,7 +2320,7 @@ export function CharacterNetworkGraph({
       style={{ backgroundColor: 'var(--bg-primary)' }}
     >
       {/* ─── Premium Elegant Top Control Bar ─── */}
-      <div className="flex items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2 border-b border-[color-mix(in_srgb,var(--ui-border)_55%,transparent)] bg-[color-mix(in_srgb,var(--bg-elevated)_95%,var(--bg-secondary))] z-20 shrink-0 min-h-[50px] shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 px-3 sm:px-4 py-2 border-b border-[color-mix(in_srgb,var(--ui-border)_55%,transparent)] bg-[color-mix(in_srgb,var(--bg-elevated)_95%,var(--bg-secondary))] z-20 shrink-0 min-h-[50px] shadow-2xs">
         {/* Left: Back button & Title Context */}
         <div className="flex items-center gap-2.5 shrink-0">
           {isFullscreen && onToggleFullscreen && (
@@ -2319,7 +2339,7 @@ export function CharacterNetworkGraph({
           <div className="flex flex-col min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-bold text-[var(--text-primary)] tracking-tight whitespace-nowrap">
-                Character Constellation
+                <span className="hidden sm:inline">Character Constellation</span><span className="sm:hidden">Cast</span>
               </span>
               <span className="hidden xl:inline text-[10.5px] text-[var(--text-tertiary)] font-mono">
                 · {visibleNodes.length} cast · {visibleLinks.length} ties
@@ -2327,7 +2347,7 @@ export function CharacterNetworkGraph({
             </div>
             {bookTitle && (
               <span
-                className="text-[10.5px] text-[var(--text-tertiary)] truncate max-w-[130px] sm:max-w-[180px] md:max-w-[240px]"
+                className="hidden sm:block text-[10.5px] text-[var(--text-tertiary)] truncate max-w-[130px] sm:max-w-[180px] md:max-w-[240px]"
                 title={bookTitle}
               >
                 {bookTitle}
@@ -2389,6 +2409,7 @@ export function CharacterNetworkGraph({
 
           <input
             type="range"
+            aria-label="Show relationships through chapter"
             min={1}
             max={Math.max(1, totalChapters)}
             value={maxChapter}
@@ -2435,7 +2456,12 @@ export function CharacterNetworkGraph({
         </div>
 
         {/* Right: Search, Unified Filters & Tools */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 max-w-full overflow-x-auto">
+          {phone && networkData.characters.length > 12 && (
+            <button type="button" className="shrink-0 px-2 py-2 rounded-lg bg-[var(--bg-secondary)] text-xs" aria-pressed={showAll} onClick={() => setShowAll(v=>!v)}>
+              {showAll ? 'Top 12' : 'More cast'}
+            </button>
+          )}
           {/* Search Input */}
           <div className="relative">
             <Search
@@ -2444,10 +2470,10 @@ export function CharacterNetworkGraph({
             />
             <input
               type="text"
-              placeholder="Find character..."
+              aria-label="Find character" placeholder="Find character..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-24 sm:w-32 md:w-36 lg:w-40 pl-7 pr-6 py-1 rounded-lg text-xs bg-[var(--bg-secondary)]/90 focus:bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--ui-focus)] shadow-2xs transition-all"
+              className="w-36 sm:w-32 md:w-36 lg:w-40 pl-7 pr-6 py-1 rounded-lg text-xs bg-[var(--bg-secondary)]/90 focus:bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] text-[var(--text-primary)] placeholder-[var(--text-tertiary)] focus:outline-none focus:border-[var(--ui-focus)] shadow-2xs transition-all"
             />
             {searchQuery && (
               <ReaderTooltip content="Clear search">
@@ -2571,7 +2597,7 @@ export function CharacterNetworkGraph({
         {/* Interactive Force-Directed Canvas */}
         <div
           id="graph-canvas-bg"
-          className="flex-1 h-full relative cursor-grab active:cursor-grabbing overflow-hidden min-w-0 bg-[var(--bg-primary)]"
+          className="flex-1 h-full relative touch-none cursor-grab active:cursor-grabbing overflow-hidden min-w-0 bg-[var(--bg-primary)]"
           style={{ backgroundColor: 'var(--bg-primary)' }}
           onPointerDown={handleBackgroundPointerDown}
           onPointerMove={handleBackgroundPointerMove}
@@ -2583,6 +2609,11 @@ export function CharacterNetworkGraph({
             handleFitView(true);
           }}
         >
+          {!visibleNodes.length && (
+            <p className="absolute inset-x-6 top-1/2 -translate-y-1/2 text-center text-sm text-[var(--text-secondary)] pointer-events-none">
+              {networkData.characters.length ? 'No characters match this filter.' : 'No characters found yet. The chapter slider controls how far the map reads.'}
+            </p>
+          )}
           {/* ─── Pathfinder Shortest Connection Banner ─── */}
           {shortestPath && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-4 py-1.5 rounded-full bg-[var(--bg-elevated)]/95 backdrop-blur-md border border-[var(--ui-focus)] text-xs font-semibold shadow-lg select-none">
@@ -2680,7 +2711,7 @@ export function CharacterNetworkGraph({
                   activeFocusId && (link.source.id === activeFocusId || link.target.id === activeFocusId);
                 const isConnectedToHover =
                   hoveredNodeId && (link.source.id === hoveredNodeId || link.target.id === hoveredNodeId);
-                const isThisEdgeSelected = selectedEdge === link;
+                const isThisEdgeSelected = selectedEdge?.source.id === link.source.id && selectedEdge?.target.id === link.target.id;
                 const isThisEdgeHovered = hoveredEdge?.link === link;
                 const isExpandedSceneLink =
                   Boolean(expandedConnName) &&
@@ -2723,7 +2754,7 @@ export function CharacterNetworkGraph({
                   ? 0.02
                   : activeFocusId || hoveredNodeId
                   ? 0.035
-                  : 0.22;
+                  : 0.38;
 
                 // Default theme color for idle and focused constellation ties (Image 2 clean aesthetic);
                 // semantic bond color ONLY for inspected edge or active bond filter
@@ -2735,7 +2766,7 @@ export function CharacterNetworkGraph({
                   ? rel.color
                   : isConnectedToFocus || isConnectedToHover || isExpandedSceneLink
                   ? 'var(--ui-focus)'
-                  : 'var(--ui-border)';
+                  : 'var(--text-secondary)';
 
                 return (
                   <g key={`${link.source.id}-${link.target.id}-${idx}`} className="pointer-events-auto">
@@ -2783,7 +2814,8 @@ export function CharacterNetworkGraph({
                       x2={tgtPos.x}
                       y2={tgtPos.y}
                       stroke={strokeColor}
-                      strokeWidth={strokeWidth}
+                      strokeWidth={Math.max(1, strokeWidth)}
+                      vectorEffect="non-scaling-stroke"
                       strokeOpacity={strokeOpacity}
                       strokeLinecap="round"
                       className="transition-[stroke-opacity,stroke-width] duration-200"
@@ -2826,7 +2858,7 @@ export function CharacterNetworkGraph({
                   />
                   {(() => {
                     const rel = getSemanticRelationship(hoveredEdge.link.sampleQuotes);
-                    const count = hoveredEdge.link.sampleQuotes.length || hoveredEdge.link.weight;
+                    const count = hoveredEdge.link.weight;
                     return (
                       <g>
                         <circle cx={-68} cy={0} r={4.5} fill={rel.color} />
@@ -2834,7 +2866,7 @@ export function CharacterNetworkGraph({
                           textAnchor="start"
                           x={-56}
                           y={4}
-                          fontSize={10.5}
+                          fontSize={phone ? 14 : 11.5}
                           fontWeight="bold"
                           fill="var(--text-primary)"
                           fontFamily="sans-serif"
@@ -3113,7 +3145,7 @@ export function CharacterNetworkGraph({
                         <text
                           textAnchor="middle"
                           dy="3.2"
-                          fontSize={10.5}
+                          fontSize={phone ? 14 : 11.5}
                           fontWeight={isConnectedNeighbor || isHovered ? '700' : '600'}
                           fill={isConnectedNeighbor || isHovered ? 'var(--text-primary)' : 'var(--text-secondary)'}
                           style={{
@@ -3220,7 +3252,7 @@ export function CharacterNetworkGraph({
                 </button>
               </ReaderTooltip>
 
-              <ReaderTooltip content={activeBondFilter === 'bond' ? 'Show all ties' : 'Isolate Love & Affection ties'}>
+              <ReaderTooltip content={activeBondFilter === 'bond' ? 'Show all ties' : 'Filter possible family or personal bonds'}>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3234,7 +3266,7 @@ export function CharacterNetworkGraph({
                   }`}
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-[#d94677]" />
-                  <span>Love</span>
+                  <span>Bonds</span>
                 </button>
               </ReaderTooltip>
 

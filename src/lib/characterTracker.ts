@@ -10,6 +10,9 @@ export interface CharacterFirstMention {
 export interface TrackedCharacter {
   name: string;
   totalMentions: number;
+  mentionsByChapter?: Record<number, number>;
+  firstForm?: string;
+  namedIn?: number;
   firstMention: CharacterFirstMention;
   chapters: number[];
   avatarColor: string;
@@ -29,67 +32,438 @@ export interface CharacterInteractionEdge {
   weight: number;
   chapters: number[];
   sampleQuotes: CharacterInteractionQuote[];
+  scenesByChapter?: Record<number, number>;
 }
 
 export interface CharacterNetworkData {
   characters: TrackedCharacter[];
   edges: CharacterInteractionEdge[];
+  chapterCount?: number;
+  skippedChapters?: number[];
 }
 
 // Pronouns that must never be considered character names
 const PRONOUNS = new Set([
-  'she', 'he', 'it', 'we', 'they', 'you', 'i', 'her', 'him', 'his', 'hers',
-  'himself', 'herself', 'its', 'itself', 'them', 'theirs', 'themselves',
-  'our', 'ours', 'ourselves', 'my', 'me', 'myself', 'your', 'yours', 'yourself', 'yourselves',
-  'someone', 'somebody', 'something', 'anyone', 'anybody', 'anything',
-  'everyone', 'everybody', 'everything', 'nobody', 'nothing', 'none',
-  'who', 'whom', 'whose', 'whoever', 'whomever', 'whatever', 'whichever',
+  'she',
+  'he',
+  'it',
+  'we',
+  'they',
+  'you',
+  'i',
+  'her',
+  'him',
+  'his',
+  'hers',
+  'himself',
+  'herself',
+  'its',
+  'itself',
+  'them',
+  'theirs',
+  'themselves',
+  'our',
+  'ours',
+  'ourselves',
+  'my',
+  'me',
+  'myself',
+  'your',
+  'yours',
+  'yourself',
+  'yourselves',
+  'someone',
+  'somebody',
+  'something',
+  'anyone',
+  'anybody',
+  'anything',
+  'everyone',
+  'everybody',
+  'everything',
+  'nobody',
+  'nothing',
+  'none',
+  'who',
+  'whom',
+  'whose',
+  'whoever',
+  'whomever',
+  'whatever',
+  'whichever',
 ]);
 
 // Non-person object/location suffixes that should not be classified as characters
 const OBJECT_OR_LOCATION_SUFFIXES = new Set([
-  'island', 'islands', 'town', 'city', 'mountain', 'mountains', 'river', 'sea',
-  'ocean', 'world', 'kingdom', 'country', 'empire', 'street', 'castle', 'forest',
-  'valley', 'port', 'bay', 'ship', 'fruit', 'hat', 'cap', 'sword', 'gun', 'story',
-  'piece', 'novel', 'family', 'blue', 'cleaner', 'palace', 'house', 'room', 'inn',
-  'drive', 'lane', 'road', 'avenue', 'boulevard', 'station', 'express', 'thousand',
-  'hundred', 'hall', 'corridor', 'cupboard', 'stairs', 'dungeon', 'office', 'ground',
-  'grounds', 'pitch', 'dormitory', 'classroom', 'shop', 'pub', 'alley', 'bank',
+  'island',
+  'islands',
+  'town',
+  'city',
+  'mountain',
+  'mountains',
+  'river',
+  'sea',
+  'ocean',
+  'world',
+  'kingdom',
+  'country',
+  'empire',
+  'street',
+  'castle',
+  'forest',
+  'valley',
+  'port',
+  'bay',
+  'ship',
+  'fruit',
+  'hat',
+  'cap',
+  'sword',
+  'gun',
+  'story',
+  'piece',
+  'novel',
+  'family',
+  'blue',
+  'cleaner',
+  'palace',
+  'house',
+  'room',
+  'inn',
+  'drive',
+  'lane',
+  'road',
+  'avenue',
+  'boulevard',
+  'station',
+  'express',
+  'thousand',
+  'hundred',
+  'hall',
+  'corridor',
+  'cupboard',
+  'stairs',
+  'dungeon',
+  'office',
+  'ground',
+  'grounds',
+  'pitch',
+  'dormitory',
+  'classroom',
+  'shop',
+  'pub',
+  'alley',
+  'bank',
 ]);
 
 const CALENDAR_WORDS = new Set([
-  'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
-  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august',
-  'september', 'october', 'november', 'december', 'chapter', 'book', 'part', 'act', 'scene',
+  'monday',
+  'tuesday',
+  'wednesday',
+  'thursday',
+  'friday',
+  'saturday',
+  'sunday',
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+  'chapter',
+  'book',
+  'part',
+  'act',
+  'scene',
 ]);
 
 const COMMON_NON_NAMES = new Set([
-  'not', 'whoa', 'stop', 'listen', 'wait', 'look', 'come', 'take', 'tell', 'keep',
-  'let', 'leave', 'damn', 'please', 'hello', 'hey', 'yes', 'no', 'oh', 'ah', 'alas',
-  'unable', 'especially', 'suddenly', 'immediately', 'meanwhile', 'perhaps', 'maybe',
-  'unfortunately', 'certainly', 'naturally', 'obviously', 'actually', 'indeed',
-  'finally', 'slowly', 'quickly', 'quietly', 'gently', 'softly', 'loudly', 'silently',
-  'somewhere', 'anywhere', 'nowhere', 'everywhere', 'somehow', 'anyhow',
-  'don', 'yeah', 'yep', 'nope', 'okay', 'well', 'fine', 'alright',
-  'sure', 'true', 'false', 'good', 'bad', 'never', 'ever', 'always', 'sometimes',
-  'still', 'even', 'though', 'although', 'because', 'since', 'after', 'before',
-  'while', 'when', 'where', 'why', 'what', 'how', 'who', 'which', 'that', 'this',
-  'these', 'those', 'such', 'only', 'same', 'than', 'too', 'very', 'can', 'will',
-  'just', 'should', 'would', 'could', 'about', 'around', 'across', 'against', 'along',
-  'among', 'behind', 'below', 'beneath', 'beside', 'between', 'beyond', 'during',
-  'except', 'inside', 'outside', 'through', 'toward', 'towards', 'under', 'within', 'without',
+  'ladyship',
+  'lordship',
+  'whenever',
+  'presently',
+  'little',
+  'young',
+  'poor',
+  'old',
+  'however',
+  'thank',
+  'great',
+  'ugh',
+  'hush',
+  'nay',
+  'soo',
+  'truly',
+  'yet',
+  'why',
+  'st',
+  'an',
+  'the',
+  'and',
+  'but',
+  'or',
+  'for',
+  'nor',
+  'as',
+  'in',
+  'on',
+  'at',
+  'of',
+  'to',
+  'from',
+  'with',
+  'if',
+  'then',
+  'now',
+  'thus',
+  'there',
+  'here',
+  'so',
+  'dear',
+  'upon',
+  'do',
+  'does',
+  'did',
+  'was',
+  'were',
+  'had',
+  'has',
+  'have',
+  'is',
+  'are',
+  'be',
+  'being',
+  'one',
+  'two',
+  'all',
+  'some',
+  'more',
+  'another',
+  'last',
+  'first',
+  'every',
+  'most',
+  'out',
+  'up',
+  'down',
+  'said',
+  'cried',
+  'asked',
+  'replied',
+  'answered',
+  'soon',
+  'much',
+  'mr',
+  'mrs',
+  'ms',
+  'dr',
+  'sir',
+  'miss',
+  'lady',
+  'lord',
+  'captain',
+  'professor',
+  'majesty',
+  'not',
+  'whoa',
+  'stop',
+  'listen',
+  'wait',
+  'look',
+  'come',
+  'take',
+  'tell',
+  'keep',
+  'let',
+  'leave',
+  'damn',
+  'please',
+  'hello',
+  'hey',
+  'yes',
+  'no',
+  'oh',
+  'ah',
+  'alas',
+  'unable',
+  'especially',
+  'suddenly',
+  'immediately',
+  'meanwhile',
+  'perhaps',
+  'maybe',
+  'unfortunately',
+  'certainly',
+  'naturally',
+  'obviously',
+  'actually',
+  'indeed',
+  'finally',
+  'slowly',
+  'quickly',
+  'quietly',
+  'gently',
+  'softly',
+  'loudly',
+  'silently',
+  'somewhere',
+  'anywhere',
+  'nowhere',
+  'everywhere',
+  'somehow',
+  'anyhow',
+  'don',
+  'yeah',
+  'yep',
+  'nope',
+  'okay',
+  'well',
+  'fine',
+  'alright',
+  'sure',
+  'true',
+  'false',
+  'good',
+  'bad',
+  'never',
+  'ever',
+  'always',
+  'sometimes',
+  'still',
+  'even',
+  'though',
+  'although',
+  'because',
+  'since',
+  'after',
+  'before',
+  'while',
+  'when',
+  'where',
+  'why',
+  'what',
+  'how',
+  'who',
+  'which',
+  'that',
+  'this',
+  'these',
+  'those',
+  'such',
+  'only',
+  'same',
+  'than',
+  'too',
+  'very',
+  'can',
+  'will',
+  'just',
+  'should',
+  'would',
+  'could',
+  'about',
+  'around',
+  'across',
+  'against',
+  'along',
+  'among',
+  'behind',
+  'below',
+  'beneath',
+  'beside',
+  'between',
+  'beyond',
+  'during',
+  'except',
+  'inside',
+  'outside',
+  'through',
+  'toward',
+  'towards',
+  'under',
+  'within',
+  'without',
 ]);
 
 // Common nouns, anatomical parts, food, materials, sins/authorities, concepts, collective nouns
 const NON_CHARACTER_NOUNS = new Set([
-  'heart', 'mind', 'soul', 'spirit', 'body', 'head', 'face', 'eyes', 'ears', 'mouth', 'throat', 'chest', 'stomach', 'belly', 'breath', 'blood', 'flesh', 'bone', 'bones',
-  'lye', 'salt', 'sugar', 'bread', 'meat', 'water', 'wine', 'beer', 'tea', 'coffee', 'fire', 'ice', 'stone', 'earth', 'wind', 'shadow', 'light', 'darkness', 'thunder',
-  'gluttony', 'sloth', 'lust', 'wrath', 'pride', 'greed', 'envy', 'vanity', 'vainglory', 'melancholy',
-  'cor leonis', 'al shamak', 'minya', 'murak', 'ur goa', 'el goa',
-  'soldiers', 'guards', 'knights', 'officers', 'citizens', 'villagers', 'bandits', 'monsters', 'beasts', 'servants', 'people', 'maids', 'children',
+  'heart',
+  'mind',
+  'soul',
+  'spirit',
+  'body',
+  'head',
+  'face',
+  'eyes',
+  'ears',
+  'mouth',
+  'throat',
+  'chest',
+  'stomach',
+  'belly',
+  'breath',
+  'blood',
+  'flesh',
+  'bone',
+  'bones',
+  'lye',
+  'salt',
+  'sugar',
+  'bread',
+  'meat',
+  'water',
+  'wine',
+  'beer',
+  'tea',
+  'coffee',
+  'fire',
+  'ice',
+  'stone',
+  'earth',
+  'wind',
+  'shadow',
+  'light',
+  'darkness',
+  'thunder',
+  'gluttony',
+  'sloth',
+  'lust',
+  'wrath',
+  'pride',
+  'greed',
+  'envy',
+  'vanity',
+  'vainglory',
+  'melancholy',
+  'cor leonis',
+  'al shamak',
+  'minya',
+  'murak',
+  'ur goa',
+  'el goa',
+  'soldiers',
+  'guards',
+  'knights',
+  'officers',
+  'citizens',
+  'villagers',
+  'bandits',
+  'monsters',
+  'beasts',
+  'servants',
+  'people',
+  'maids',
+  'children',
 ]);
 
-const PLURAL_OR_COLLECTIVE_HONORIFIC = /^(?:Mr|Mrs|Ms|Miss|Dr|Lord|Lady|Sir|Captain|Professor)\.?\s+(?:soldiers|guards|knights|officers|citizens|villagers|bandits|monsters|beasts|servants|people|men|women|children|maids)\b/i;
+const PLURAL_OR_COLLECTIVE_HONORIFIC =
+  /^(?:Mr|Mrs|Ms|Miss|Dr|Lord|Lady|Sir|Captain|Professor)\.?\s+(?:soldiers|guards|knights|officers|citizens|villagers|bandits|monsters|beasts|servants|people|men|women|children|maids)\b/i;
 
 // Theme-harmonized avatar palettes — rich antique bookplate & parchment leather tones
 const AVATAR_PALETTES = [
@@ -160,6 +534,7 @@ function extractCleanSentence(text: string, matchIndex: number, matchLength: num
     }
   }
 
+  if (matchIndex - start > 145) return excerpt(text, matchIndex, matchIndex + matchLength);
   if (sentence.length > 200) {
     return sentence.slice(0, 190).replace(/\s+\S*$/, '') + '...';
   }
@@ -167,555 +542,459 @@ function extractCleanSentence(text: string, matchIndex: number, matchLength: num
   return sentence;
 }
 
-/**
- * Checks whether a sentence contains explicit character introduction or human action cues
- */
-function checkHumanCues(sentence: string, name: string): boolean {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const patterns = [
-    new RegExp(`\\b(?:by\\s+the\\s+name\\s+of|named|called|known\\s+as|this\\s+was|it\\s+was)\\s+${escaped}\\b`, 'i'),
-    new RegExp(`\\b(?:Mr|Mrs|Ms|Miss|Dr|Doctor|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen)\\.?\\s+${escaped}\\b`, 'i'),
-    new RegExp(`\\b${escaped}\\s+(?:said|asked|replied|shouted|whispered|laughed|sighed|smiled|frowned|nodded|turned|stood|stepped|walked|looked|thought|wondered|remembered|felt|knew|held|took|saw|leaned|sipped|rounded|arrived|entered|spoke|yelled|cried|grabbed|pulled|pushed|sat|jumped|ran|stared)\\b`, 'i'),
-    new RegExp(`\\b(?:said|asked|replied|shouted|whispered|answered)\\s+${escaped}\\b`, 'i'),
-    new RegExp(`\\b(?:Hey|Oh|Dear|Farewell|Listen|Wait|Welcome),\\s+${escaped}\\b`, 'i'),
-    new RegExp(`\\b${escaped}'s\\s+(?:father|mother|sister|brother|son|daughter|crew|ship|eyes|face|hand|voice|sword|hair|smile)\\b`, 'i'),
-    // Addressed inside dialogue quotes: e.g. "..., Law" or "Law, are you..."
-    new RegExp(`["“][^"”]*\\b${escaped}\\b[^"”]*["”]`, 'i'),
-  ];
-  return patterns.some((p) => p.test(sentence));
+// Keep internal apostrophes, accents and hyphens. A token cannot start inside
+// a longer word, even if that word contains a capital letter.
+const WORD = /[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*/gu;
+const PROPER = /^\p{Lu}[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*$/u;
+const TITLE =
+  /^(Mr|Mrs|Ms|Miss|Madame|Dr|Doctor|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen)$/;
+const SPEECH =
+  /^(?:said|asked|replied|answered|cried|shouted|whispered|muttered|exclaimed|called|continued|remarked|added|began|spoke|laughed|sighed|smiled|frowned|nodded|turned|stood|stepped|walked|looked|thought|wondered|remembered|felt|knew|held|took|saw|leaned|sipped|arrived|entered|yelled|grabbed|pulled|pushed|sat|jumped|ran|stared|approached|listened|bowed|greeted|returned|watched|waved|waited|left|opened|whispered)\b/i;
+const INTRO =
+  /\b(?:said|asked|replied|answered|cried|whispered|shouted|exclaimed|named|known as|called|greeted|met|told|dear|addressed|consulted)\s+$/i;
+const keyOf = (s: string) => s.replace(/’/g, "'").replace(/\./g, '').toLowerCase();
+const compact = (s: string) => s.replace(/\s+/g, ' ').trim();
+const bare = (s: string) => s.replace(/[’']s$/i, '');
+
+function validWord(s: string) {
+  const lower = s.toLowerCase();
+  return (
+    PROPER.test(s) &&
+    /\p{Ll}/u.test(s) &&
+    !PRONOUNS.has(lower) &&
+    !COMMON_NON_NAMES.has(lower) &&
+    !NON_CHARACTER_NOUNS.has(lower) &&
+    !CALENDAR_WORDS.has(lower) &&
+    !OBJECT_OR_LOCATION_SUFFIXES.has(lower)
+  );
 }
 
-// In-memory cache for character networks to prevent redundant scans across renders
-const networkMemoryCache = new Map<number, CharacterNetworkData>();
+type Hit = { key: string; start: number; end: number };
+type Passage = { text: string; offset: number; chapter: number; hits: Hit[] };
+type Candidate = {
+  name: string;
+  count: number;
+  cues: number;
+  locations: number;
+  titled: boolean;
+  parts: string[];
+};
 
-/**
- * Helper to escape special regex characters
- */
-function escapeRegex(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * Clear in-memory character network cache (useful for testing or cache refreshes)
- */
-export function clearCharacterNetworkMemoryCache(bookId?: number): void {
-  if (bookId !== undefined) {
-    networkMemoryCache.delete(bookId);
-  } else {
-    networkMemoryCache.clear();
+// Traverse once, including short dialogue and mixed div/p markup. Reading
+// textContent on both a blockquote and its children would double the evidence.
+function paragraphs(html: string): string[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (/^THE FULL PROJECT GUTENBERG/i.test(doc.title)) return [];
+  // Some editions put the critical introduction and the novel in the same spine item.
+  const start = doc.querySelector('[id="Chapter_I"],[id="chapter_1"],[id="chap01"]')?.closest('h1,h2,h3');
+  if (start && doc.querySelector('#PREFACE,#LIST_OF_ILLUSTRATIONS')) {
+    const front = doc.createRange();
+    front.setStart(doc.body, 0);
+    front.setEndBefore(start);
+    front.deleteContents();
   }
+  doc
+    .querySelectorAll(
+      'script,style,nav,header,footer,aside,.toc,#pg-header,#pg-footer,h1,h2,h3,h4,h5,h6,[hidden],[aria-hidden="true"]',
+    )
+    .forEach((el) => el.remove());
+  for (const table of doc.querySelectorAll('table')) {
+    if (table.querySelectorAll('a[href*="#"]').length >= 3 && !table.querySelector('p')) table.remove();
+  }
+  const blocks = new Set([
+    'P',
+    'DIV',
+    'SECTION',
+    'BLOCKQUOTE',
+    'LI',
+    'DD',
+    'BR',
+    'HR',
+    'ARTICLE',
+    'PRE',
+    'TR',
+  ]);
+  const result: string[] = [];
+  let buffer = '';
+  function flush() {
+    for (const line of buffer.split(/\n\s*\n/)) {
+      const text = compact(line).normalize('NFC');
+      if (text) result.push(text);
+    }
+    buffer = '';
+  }
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  let parent: Node | null = null;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (blocks.has(node.nodeName)) {
+      flush();
+      if (node.nodeName === 'HR') result.push('');
+      parent = node;
+    } else if (node.nodeType === Node.TEXT_NODE) {
+      if (parent && !parent.contains(node)) {
+        flush();
+        parent = null;
+      }
+      buffer += node.nodeValue ?? '';
+    }
+  }
+  flush();
+  return result;
 }
 
-/**
- * Scan and return full character network graph data (nodes + interaction edges).
- * This is the primary, authoritative character and relationship scanning pipeline.
- */
+function indexText(text: string, candidates: Map<string, Candidate>, lower: Map<string, number>) {
+  const tokens = Array.from(text.matchAll(WORD));
+  const hits: Hit[] = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const word = bare(token[0]);
+    if (!PROPER.test(word)) {
+      if (/^\p{Ll}/u.test(word)) lower.set(keyOf(word), (lower.get(keyOf(word)) ?? 0) + 1);
+      continue;
+    }
+    const start = token.index;
+    let end = start + word.length;
+    const monthInName =
+      CALENDAR_WORDS.has(word.toLowerCase()) &&
+      !!tokens[i + 1] &&
+      validWord(bare(tokens[i + 1][0])) &&
+      /^\s+$/.test(text.slice(end, tokens[i + 1].index)) &&
+      /^(?:January|February|March|April|May|June|July|August|September|October|November|December)$/.test(
+        word,
+      );
+    const titled =
+      TITLE.test(word) &&
+      !!tokens[i + 1] &&
+      /^\.?\s+$/.test(text.slice(end, tokens[i + 1].index)) &&
+      validWord(bare(tokens[i + 1][0]));
+    if (!monthInName && !titled && !validWord(word)) continue;
+    let parts = titled ? 0 : 1;
+    while (parts < 3 && tokens[i + 1]) {
+      const next = tokens[i + 1];
+      if (!(parts === 0 ? /^\.?\s+$/ : /^\s+$/).test(text.slice(end, next.index))) break;
+      const nextWord = bare(next[0]);
+      if (!validWord(nextWord) || (parts > 0 && TITLE.test(nextWord))) break;
+      end = next.index + nextWord.length;
+      parts++;
+      i++;
+    }
+    const name = text.slice(start, end);
+    const key = keyOf(name);
+    if (
+      /^(Little|Young|Poor|Old|Dear|Great|Good|Thank) /.test(name) ||
+      name.length > 60 ||
+      PLURAL_OR_COLLECTIVE_HONORIFIC.test(name) ||
+      NON_CHARACTER_NOUNS.has(key) ||
+      (/ing$/i.test(word) && word.length >= 5 && !titled)
+    )
+      continue;
+    const before = text.slice(Math.max(0, start - 48), start);
+    const after = text.slice(end, end + 42);
+    const location = /\b(?:in|into|from|near|towards|through|at|to|of|city called|town called)\s+$/i.test(
+      before,
+    );
+    const cue =
+      titled ||
+      /\b(?:sister|brother|cousin|friend|son|daughter|uncle|aunt|darling|wife|husband)[, ]+$/i.test(before) ||
+      (!location &&
+        (/^,? (?:who|came|reached|joined|promised|wrote|brought|became|seemed|wished|believed|loved|offered|exclaimed|seized|returned|died|answered|heard|left|wore|spoke)\b/i.test(
+          after,
+        ) ||
+          INTRO.test(before) ||
+          SPEECH.test(after.trimStart()))) ||
+      /^[’']s\s+(?:father|mother|sister|brother|son|daughter|eyes|face|hand|voice|hair|smile)\b/i.test(
+        after,
+      ) ||
+      (/(?:hey|oh|listen|welcome|farewell),\s+$/i.test(before) && /^[!?”.,]/.test(after));
+    const entry = candidates.get(key) ?? {
+      name,
+      count: 0,
+      cues: 0,
+      locations: 0,
+      titled,
+      parts: key.split(' ').slice(titled ? 1 : 0),
+    };
+    entry.count++;
+    if (
+      /\b(?:in|into|from|near|towards|through|at|visit|visited|across|outside|city called|town called)\s+$/i.test(
+        before,
+      )
+    )
+      entry.locations++;
+    if (cue) entry.cues++;
+    candidates.set(key, entry);
+    hits.push({ key, start, end });
+  }
+  return hits;
+}
+
+function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, number>) {
+  const owners = new Map<string, Set<string>>();
+  const names = new Map<string, string>();
+  function own(token: string, name: string) {
+    const group = owners.get(token) ?? new Set<string>();
+    group.add(name);
+    owners.set(token, group);
+  }
+  function qualified(key: string, c: Candidate) {
+    if (c.titled) return true;
+    // Repeated geographic contexts are stronger evidence than one coincidental verb.
+    if (c.locations >= 2 && c.locations > c.cues * 2) return false;
+    return c.count >= 2 && c.cues > 0 && (lower.get(key) ?? 0) <= c.count;
+  }
+  // Register supported full forms first, regardless of their order in the text.
+  for (const [key, c] of candidates) {
+    if (c.parts.length < 2) continue;
+    const first = c.parts[0],
+      last = c.parts[c.parts.length - 1];
+    const supported = c.parts.some((p) => (candidates.get(p)?.cues ?? 0) > 0);
+    if (!qualified(key, c) && !(supported && (c.cues || c.count >= 2))) continue;
+    const base = candidates.get(c.parts.join(' '));
+    const name = c.titled && base ? base.name : c.name;
+    names.set(key, name);
+    if (base) names.set(c.parts.join(' '), name);
+    own(first, name);
+    own(last, name);
+  }
+  const titles = new Map<string, number>();
+  for (const c of candidates.values()) {
+    if (c.titled && c.parts.length === 1) titles.set(c.parts[0], (titles.get(c.parts[0]) ?? 0) + 1);
+  }
+  for (const [key, c] of candidates) {
+    if (!c.titled || c.parts.length !== 1) continue;
+    const part = c.parts[0];
+    const single = candidates.get(part);
+    const matches = owners.get(part);
+    const full = matches?.size === 1 ? Array.from(matches)[0] : undefined;
+    let canonical = c.name;
+    if (
+      full &&
+      titles.get(part) === 1 &&
+      !TITLE.test(full.split(' ')[0].replace('.', '')) &&
+      (!/^(?:Mrs|Madame|Miss|Ms|Mr)\b/.test(c.name) || keyOf(full).startsWith(part + ' '))
+    ) {
+      canonical = full;
+    } else if (
+      !matches &&
+      titles.get(part) === 1 &&
+      single &&
+      qualified(part, single) &&
+      c.count < single.count &&
+      !/^(Mrs|Madame|Ms)\b/.test(c.name)
+    ) {
+      canonical = single.name;
+    }
+    names.set(key, canonical);
+    own(part, canonical);
+  }
+  for (const [key, c] of candidates) {
+    if (c.titled || c.parts.length !== 1) continue;
+    const matches = owners.get(key);
+    const full = matches?.size === 1 ? Array.from(matches)[0] : undefined;
+    if (full && !/^(?:Mrs|Madame|Ms)\b/.test(full)) names.set(key, full);
+    // Keep independently attested names when there are several possible
+    // expansions. Never assign a shared surname to the first family member.
+    else if (qualified(key, c)) names.set(key, c.name);
+  }
+  return names;
+}
+
+type IndexedCharacter = TrackedCharacter & { mentionsByChapter: Record<number, number> };
+type IndexedEdge = CharacterInteractionEdge & { scenesByChapter: Record<number, number> };
+
+function excerpt(text: string, start: number, end: number) {
+  const left = Math.max(0, Math.min(start - 70, text.length - 240));
+  if (end - left > 240) return text.slice(start, start + 105) + ' … ' + text.slice(end - 105, end);
+  return text.slice(left, left + 240).trim();
+}
+
+function buildNetwork(passages: Passage[], names: Map<string, string>) {
+  const nodes = new Map<string, IndexedCharacter>();
+  const edges = new Map<string, IndexedEdge>();
+  for (const { chapter, text, offset, hits } of passages) {
+    const seen = new Map<string, Hit>();
+    const linked = new Set<string>();
+    for (const hit of hits) {
+      const name = names.get(hit.key);
+      if (!name) continue;
+      let node = nodes.get(name);
+      if (!node) {
+        node = {
+          name,
+          firstForm: text.slice(hit.start, hit.end),
+          totalMentions: 0,
+          mentionsByChapter: {},
+          chapters: [],
+          avatarColor: getAvatarColor(name),
+          firstMention: {
+            chapterIndex: chapter,
+            charOffset: offset + hit.start,
+            sentenceSnippet: extractCleanSentence(text, hit.start, hit.end - hit.start),
+          },
+        };
+        nodes.set(name, node);
+      }
+      if (node.namedIn === undefined && keyOf(name) === hit.key) node.namedIn = chapter;
+      node.totalMentions++;
+      if (!node.mentionsByChapter[chapter]) node.chapters.push(chapter);
+      node.mentionsByChapter[chapter] = (node.mentionsByChapter[chapter] ?? 0) + 1;
+      // Only nearby, explicit mentions in the same paragraph. A chapter
+      // or two unrelated paragraphs alone are not evidence of a scene.
+      for (const [other, prior] of seen) {
+        if (name === other || hit.end - prior.start > 360) continue;
+        const [source, target] = name < other ? [name, other] : [other, name];
+        const key = source + ':::' + target;
+        if (linked.has(key)) continue;
+        linked.add(key);
+        let edge = edges.get(key);
+        if (!edge) {
+          edge = { source, target, weight: 0, chapters: [], sampleQuotes: [], scenesByChapter: {} };
+          edges.set(key, edge);
+        }
+        edge.weight++;
+        if (!edge.scenesByChapter[chapter]) edge.chapters.push(chapter);
+        edge.scenesByChapter[chapter] = (edge.scenesByChapter[chapter] ?? 0) + 1;
+        if (edge.sampleQuotes.length < 250)
+          edge.sampleQuotes.push({ chapterIndex: chapter, quote: excerpt(text, prior.start, hit.end) });
+      }
+      seen.set(name, hit);
+    }
+  }
+  const characters = [...nodes.values()].sort((a, b) => b.totalMentions - a.totalMentions);
+  return { characters, edges: [...edges.values()].sort((a, b) => b.weight - a.weight) };
+}
+
+// Project before ranking or drawing so later chapters cannot inflate early
+// node radii, link strengths, portrait requests or visible evidence.
+export function networkThrough(data: CharacterNetworkData, chapter: number): CharacterNetworkData {
+  const display = new Map<string, string>();
+  const characters = data.characters
+    .filter((c) => c.firstMention.chapterIndex <= chapter)
+    .map((c) => {
+      const chapters = c.chapters.filter((i) => i <= chapter);
+      const totalMentions = c.mentionsByChapter
+        ? chapters.reduce((n, i) => n + c.mentionsByChapter![i], 0)
+        : chapters.length;
+      const name =
+        !c.originalExtractedName && c.firstForm && c.namedIn !== undefined && c.namedIn > chapter
+          ? c.firstForm
+          : c.name;
+      display.set(c.name, name);
+      return { ...c, name, chapters, totalMentions };
+    })
+    .sort(
+      (a, b) =>
+        b.totalMentions - a.totalMentions ||
+        a.firstMention.chapterIndex - b.firstMention.chapterIndex ||
+        a.firstMention.charOffset - b.firstMention.charOffset,
+    );
+
+  const edges = data.edges
+    .flatMap((e) => {
+      const source = display.get(e.source),
+        target = display.get(e.target);
+      if (!source || !target || source === target) return [];
+      const chapters = e.chapters.filter((i) => i <= chapter);
+      const sampleQuotes = e.sampleQuotes.filter((q) => q.chapterIndex <= chapter);
+      const weight = e.scenesByChapter
+        ? chapters.reduce((n, i) => n + e.scenesByChapter![i], 0)
+        : sampleQuotes.length;
+      return weight ? [{ ...e, source, target, chapters, sampleQuotes, weight }] : [];
+    })
+    .sort((a, b) => b.weight - a.weight);
+  return { ...data, characters, edges };
+}
+
+const memory = new Map<number, { signature: string; data: CharacterNetworkData }>();
+export function clearCharacterNetworkMemoryCache(bookId?: number) {
+  if (bookId === undefined) memory.clear();
+  else memory.delete(bookId);
+}
+
 export async function scanBookCharacterNetwork(
   bookId: number,
   totalChapters: number,
-  onProgress?: (progress: number) => void
+  onProgress?: (progress: number) => void,
+  revision = '',
+  signal?: AbortSignal,
+  refresh = false,
 ): Promise<CharacterNetworkData> {
-  // 1. Fast in-memory cache check
-  if (networkMemoryCache.has(bookId)) {
-    const mem = networkMemoryCache.get(bookId)!;
-    if (mem.characters.length > 0 && (mem.edges.length > 0 || mem.characters.length < 2)) {
-      if (onProgress) onProgress(100);
-      return mem;
-    }
-  }
-
-  // 2. Persistent storage cache check (v14 to flush legacy false-positive non-characters)
-  const networkCacheKey = `shiori-char-network-v14-${bookId}`;
+  let chapterCount = Math.max(1, totalChapters || 1);
   try {
-    localStorage.removeItem(`shiori-char-network-v13-${bookId}`);
-    localStorage.removeItem(`shiori-char-network-v12-${bookId}`);
+    const actual = await api.getBookChapterCount(bookId);
+    if (Number.isSafeInteger(actual) && actual > 0) chapterCount = actual;
   } catch {
-    // Ignore legacy cleanup errors
+    /* Use the reader's chapter count when metadata is unavailable. */
   }
-  try {
-    const cached = localStorage.getItem(networkCacheKey);
-    if (cached) {
-      const parsed = JSON.parse(cached);
-      if (
-        parsed &&
-        Array.isArray(parsed.characters) &&
-        parsed.characters.length > 0 &&
-        Array.isArray(parsed.edges) &&
-        (parsed.edges.length > 0 || parsed.characters.length < 2)
-      ) {
-        networkMemoryCache.set(bookId, parsed);
-        if (onProgress) onProgress(100);
-        return parsed as CharacterNetworkData;
+  const signature = JSON.stringify([chapterCount, revision]);
+  const key = 'shiori-char-network-v15-' + bookId;
+  signal?.throwIfAborted();
+  if (!refresh) {
+    let cached = memory.get(bookId);
+    if (cached?.signature !== signature) {
+      try {
+        localStorage.removeItem('shiori-char-network-v14-' + bookId);
+        cached = JSON.parse(localStorage.getItem(key) ?? 'null');
+      } catch {
+        /* Storage may be unavailable. */
       }
     }
-  } catch {
-    // Cache miss, proceed to scan
-  }
-
-  // 3. Resolve true chapter count if totalChapters is unset or 1
-  let resolvedChapters = totalChapters;
-  if (!resolvedChapters || resolvedChapters <= 1) {
-    try {
-      const count = await api.getBookChapterCount(bookId);
-      if (count && count > 1) {
-        resolvedChapters = count;
-      }
-    } catch {
-      // Fallback to provided totalChapters
+    if (
+      cached?.signature === signature &&
+      Array.isArray(cached.data?.characters) &&
+      Array.isArray(cached.data.edges)
+    ) {
+      onProgress?.(100);
+      return cached.data;
     }
   }
-
-  // Regex specifically capturing MID-SENTENCE capitalized proper nouns
-  const midSentenceNameRegex = /(?:[a-z,;:\-—]\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})\b/g;
-
-  // Regex for honorific-prefixed names anywhere (e.g. "Captain Tashigi", "Dr. Watson")
-  const honoredNameRegex = /\b(?:(?:Mr|Mrs|Ms|Miss|Dr|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen)\.?\s+)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}\b/g;
-
-  const characterMap = new Map<string, {
-    totalMentions: number;
-    midSentenceMentions: number;
-    firstMention?: CharacterFirstMention;
-    hasHumanSignals: boolean;
-    chapters: Set<number>;
-  }>();
-
-  // Scan up to first 30 chapters for depth and relationship coverage
-  const chaptersToScan = Math.max(1, Math.min(resolvedChapters || 1, 30));
-
-  // Store structured paragraphs for scene and co-occurrence extraction
-  const chapterParagraphs: { chapIdx: number; paragraphs: string[] }[] = [];
-
-  for (let chapIdx = 0; chapIdx < chaptersToScan; chapIdx++) {
+  const candidates = new Map<string, Candidate>();
+  const lower = new Map<string, number>();
+  const passages: Passage[] = [];
+  const skippedChapters: number[] = [];
+  let lastYield = performance.now();
+  for (let chapter = 0; chapter < chapterCount; chapter++) {
+    signal?.throwIfAborted();
     try {
-      const chapter = await api.getBookChapter(bookId, chapIdx);
-      if (!chapter?.content) continue;
-
-      // Extract DOM paragraphs
-      const doc = new DOMParser().parseFromString(chapter.content, 'text/html');
-      doc.querySelectorAll('script, style, nav, header, footer').forEach((el) => el.remove());
-
-      const paragraphs: string[] = [];
-      doc.querySelectorAll('p, blockquote, li, dd').forEach((el) => {
-        const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-        if (text.length >= 20) {
-          paragraphs.push(text);
-        }
-      });
-
-      // Fallback for HTML/EPUB using <div> blocks without child block tags
-      if (paragraphs.length === 0) {
-        doc.querySelectorAll('div, section').forEach((el) => {
-          if (!el.querySelector('p, div, blockquote, ul, ol')) {
-            const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-            if (text.length >= 20) {
-              paragraphs.push(text);
-            }
-          }
-        });
-      }
-
-      // Final fallback: split on multiple newlines
-      if (paragraphs.length === 0) {
-        const rawText = doc.body.textContent || '';
-        const lines = rawText.split(/(?:\r?\n\s*){2,}|\s{4,}/);
-        for (const l of lines) {
-          const trimmed = l.replace(/\s+/g, ' ').trim();
-          if (trimmed.length >= 20) paragraphs.push(trimmed);
-        }
-      }
-
-      chapterParagraphs.push({ chapIdx, paragraphs });
-      const plain = paragraphs.join('\n\n');
-
-      // 1. Scan mid-sentence occurrences
-      let match: RegExpExecArray | null;
-      while ((match = midSentenceNameRegex.exec(plain)) !== null) {
-        const rawName = match[1].trim().replace(/^["'“‘]+|["'”’.,:;!?]+$/g, '').replace(/(?:'s|’s)$/i, '').trim();
-        const lower = rawName.toLowerCase();
-        const parts = lower.split(/\s+/);
-
-        // Discard pronouns, single stopwords, or calendar words
-        if (parts.length === 1 && (PRONOUNS.has(parts[0]) || COMMON_NON_NAMES.has(parts[0]) || NON_CHARACTER_NOUNS.has(parts[0]))) continue;
-        if (parts.some((p) => PRONOUNS.has(p) || COMMON_NON_NAMES.has(p))) continue;
-        if (CALENDAR_WORDS.has(lower) || CALENDAR_WORDS.has(parts[0])) continue;
-        if (NON_CHARACTER_NOUNS.has(lower)) continue;
-        if (OBJECT_OR_LOCATION_SUFFIXES.has(parts[parts.length - 1])) continue;
-        if (parts[0].endsWith('ing') && parts[0].length >= 5) continue;
-        if (rawName.length < 3 || rawName.length > 30) continue;
-
-        // Verify that single-word candidates aren't just common lowercase vocabulary
-        if (parts.length === 1) {
-          const lowerCount = (plain.match(new RegExp(`\\b${escapeRegex(lower)}\\b`, 'g')) || []).length;
-          const capsCount = (plain.match(new RegExp(`\\b${escapeRegex(rawName)}\\b`, 'g')) || []).length;
-          if (lowerCount > capsCount) continue;
-        }
-
-        const sentence = extractCleanSentence(plain, match.index, rawName.length);
-        const hasHuman = checkHumanCues(sentence, rawName);
-
-        let entry = characterMap.get(rawName);
-        if (!entry) {
-          entry = {
-            totalMentions: 1,
-            midSentenceMentions: 1,
-            firstMention: {
-              chapterIndex: chapIdx,
-              sentenceSnippet: sentence,
-              charOffset: match.index,
-            },
-            hasHumanSignals: hasHuman,
-            chapters: new Set([chapIdx]),
-          };
-          characterMap.set(rawName, entry);
-        } else {
-          entry.totalMentions++;
-          entry.midSentenceMentions++;
-          entry.chapters.add(chapIdx);
-          if (hasHuman) {
-            entry.hasHumanSignals = true;
-          }
-        }
-      }
-
-      // 2. Scan honored names (e.g. "Captain Tashigi", "Lord Voldemort")
-      while ((match = honoredNameRegex.exec(plain)) !== null) {
-        const rawName = match[0].trim().replace(/^["'“‘]+|["'”’.,:;!?]+$/g, '').replace(/(?:'s|’s)$/i, '').trim();
-        if (rawName.length < 3 || rawName.length > 30) continue;
-        if (PLURAL_OR_COLLECTIVE_HONORIFIC.test(rawName)) continue;
-        if (NON_CHARACTER_NOUNS.has(rawName.toLowerCase())) continue;
-
-        const sentence = extractCleanSentence(plain, match.index, rawName.length);
-        let entry = characterMap.get(rawName);
-        if (!entry) {
-          entry = {
-            totalMentions: 1,
-            midSentenceMentions: 1,
-            firstMention: {
-              chapterIndex: chapIdx,
-              sentenceSnippet: sentence,
-              charOffset: match.index,
-            },
-            hasHumanSignals: true,
-            chapters: new Set([chapIdx]),
-          };
-          characterMap.set(rawName, entry);
-        } else {
-          entry.totalMentions++;
-          entry.chapters.add(chapIdx);
-          entry.hasHumanSignals = true;
+      const page = await api.getBookChapter(bookId, chapter);
+      if (!page || typeof page.content !== 'string') throw new Error('Chapter unavailable');
+      let offset = 0;
+      for (const text of paragraphs(page.content)) {
+        const hits = indexText(text, candidates, lower);
+        if (hits.length) passages.push({ text, hits, chapter, offset });
+        offset += text.length + 2;
+        if (performance.now() - lastYield > 24) {
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          signal?.throwIfAborted();
+          lastYield = performance.now();
         }
       }
     } catch (err) {
-      logger.warn(`[CharacterTracker] Error scanning chapter ${chapIdx}:`, err);
+      signal?.throwIfAborted();
+      skippedChapters.push(chapter);
+      logger.warn('[CharacterTracker] Cannot index chapter ' + chapter, err);
     }
-
-    if (onProgress) {
-      onProgress(Math.round(((chapIdx + 1) / chaptersToScan) * 75));
-    }
+    onProgress?.(Math.round((90 * (chapter + 1)) / chapterCount));
   }
-
-  // Filter raw candidates:
-  const rawList: TrackedCharacter[] = [];
-  for (const [name, data] of characterMap.entries()) {
-    const lower = name.toLowerCase();
-    if (NON_CHARACTER_NOUNS.has(lower)) continue;
-    const parts = lower.split(/\s+/);
-    if (parts.length === 1 && NON_CHARACTER_NOUNS.has(parts[0])) continue;
-    if (parts[0].endsWith('ing') && parts[0].length >= 5) continue;
-    if (PLURAL_OR_COLLECTIVE_HONORIFIC.test(name)) continue;
-
-    const isHonored = /^(Mr|Mrs|Ms|Miss|Dr|Lord|Lady|Sir|Captain|Professor)\b/i.test(name);
-    if ((data.midSentenceMentions >= 2 && data.hasHumanSignals) || isHonored) {
-      rawList.push({
-        name,
-        totalMentions: data.totalMentions,
-        firstMention: data.firstMention!,
-        chapters: Array.from(data.chapters).sort((a, b) => a - b),
-        avatarColor: getAvatarColor(name),
-      });
-    }
-  }
-
-  // Deduplicate and merge partial names (e.g. "Hermione" -> "Hermione Granger", "Potter" -> "Harry Potter")
-  const mergedMap = new Map<string, TrackedCharacter>();
-  rawList.sort((a, b) => b.name.length - a.name.length);
-
-  for (const item of rawList) {
-    let absorbed = false;
-    for (const [canonicalName, canonicalChar] of mergedMap.entries()) {
-      const canonicalLower = canonicalName.toLowerCase();
-      const itemLower = item.name.toLowerCase();
-
-      const canonicalTokens = canonicalLower.split(/\s+/);
-      const isSub = canonicalTokens.includes(itemLower) || (item.name.length >= 4 && canonicalLower.includes(itemLower));
-
-      if (isSub) {
-        canonicalChar.totalMentions += item.totalMentions;
-        for (const ch of item.chapters) {
-          if (!canonicalChar.chapters.includes(ch)) {
-            canonicalChar.chapters.push(ch);
-          }
-        }
-        canonicalChar.chapters.sort((a, b) => a - b);
-        absorbed = true;
-        break;
-      }
-    }
-
-    if (!absorbed) {
-      mergedMap.set(item.name, { ...item, chapters: [...item.chapters] });
-    }
-  }
-
-  const results = Array.from(mergedMap.values());
-  results.sort((a, b) => b.totalMentions - a.totalMentions);
-  const topCharacters = results.slice(0, 45);
-
-  // ──────────────────────────────────────────────────────────────────────────
-  // Extract Character Interaction Edges (Paragraph & Scene Co-occurrence)
-  // ──────────────────────────────────────────────────────────────────────────
-  const edgeMap = new Map<string, {
-    source: string;
-    target: string;
-    weight: number;
-    chapters: Set<number>;
-    sampleQuotes: CharacterInteractionQuote[];
-  }>();
-
-  // Track token frequency across characters to safely match unique vs shared tokens
-  const tokenFreq = new Map<string, number>();
-
-  const charTokensList = topCharacters.map((c) => {
-    const rawClean = c.name
-      .replace(/^(mr|mrs|ms|miss|dr|lord|lady|sir|captain|professor)\.?\s+/i, '')
-      .trim();
-
-    // Distinct tokens (e.g. "Ron", "Weasley", "Harry", "Potter", "Law", "Luffy")
-    const tokens = rawClean
-      .split(/\s+/)
-      .map((t) => t.trim())
-      .filter((t) => {
-        const lower = t.toLowerCase();
-        return (
-          t.length >= 2 &&
-          !COMMON_NON_NAMES.has(lower) &&
-          !PRONOUNS.has(lower) &&
-          !CALENDAR_WORDS.has(lower) &&
-          !OBJECT_OR_LOCATION_SUFFIXES.has(lower)
-        );
-      });
-
-    for (const t of tokens) {
-      const lower = t.toLowerCase();
-      tokenFreq.set(lower, (tokenFreq.get(lower) || 0) + 1);
-    }
-
-    return {
-      name: c.name,
-      lowerName: c.name.toLowerCase(),
-      tokens,
-    };
-  });
-
-  for (const { chapIdx, paragraphs } of chapterParagraphs) {
-    const pAppearances: { pIdx: number; chars: string[]; text: string }[] = [];
-
-    for (let pIdx = 0; pIdx < paragraphs.length; pIdx++) {
-      const pText = paragraphs[pIdx];
-      const pLower = pText.toLowerCase();
-
-      const foundChars = new Set<string>();
-
-      for (const ct of charTokensList) {
-        // 1. Direct full name match
-        if (pLower.includes(ct.lowerName)) {
-          foundChars.add(ct.name);
-          continue;
-        }
-
-        // 2. Token match with word boundary
-        for (const token of ct.tokens) {
-          const lowerToken = token.toLowerCase();
-          const freq = tokenFreq.get(lowerToken) || 1;
-
-          // If token is unique across all characters, word-boundary match in paragraph
-          if (freq === 1) {
-            const tokenRegex = new RegExp(`\\b${escapeRegex(lowerToken)}\\b`, 'i');
-            if (tokenRegex.test(pText)) {
-              foundChars.add(ct.name);
-              break;
-            }
-          } else {
-            // If token is shared (e.g. family surname like "Potter"), require full name match
-            const fullRegex = new RegExp(`\\b${escapeRegex(ct.lowerName)}\\b`, 'i');
-            if (fullRegex.test(pLower)) {
-              foundChars.add(ct.name);
-              break;
-            }
-          }
-        }
-      }
-
-      if (foundChars.size > 0) {
-        pAppearances.push({ pIdx, chars: Array.from(foundChars), text: pText });
-      }
-    }
-
-    // 1. Direct Same-Paragraph Interactions (Weight +3)
-    for (const app of pAppearances) {
-      if (app.chars.length >= 2) {
-        for (let i = 0; i < app.chars.length; i++) {
-          for (let j = i + 1; j < app.chars.length; j++) {
-            const charA = app.chars[i];
-            const charB = app.chars[j];
-            const [src, tgt] = charA.localeCompare(charB) < 0 ? [charA, charB] : [charB, charA];
-            const pairKey = `${src}:::${tgt}`;
-
-            let edge = edgeMap.get(pairKey);
-            if (!edge) {
-              edge = {
-                source: src,
-                target: tgt,
-                weight: 3,
-                chapters: new Set([chapIdx]),
-                sampleQuotes: [],
-              };
-              edgeMap.set(pairKey, edge);
-            } else {
-              edge.weight += 3;
-              edge.chapters.add(chapIdx);
-            }
-
-            // Allow all authentic shared scenes without the artificial 5-scene bottleneck (up to 250 safety ceiling)
-            if (edge.sampleQuotes.length < 250) {
-              const quoteSnippet = app.text.slice(0, 240).trim() + (app.text.length > 240 ? '...' : '');
-              if (!edge.sampleQuotes.some((q) => q.quote === quoteSnippet)) {
-                edge.sampleQuotes.push({ chapterIndex: chapIdx, quote: quoteSnippet });
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // 2. Sliding Scene Window Interactions (Adjacent Paragraphs <= 2 apart, Weight +1)
-    for (let i = 0; i < pAppearances.length; i++) {
-      for (let j = i + 1; j < pAppearances.length; j++) {
-        if (pAppearances[j].pIdx - pAppearances[i].pIdx > 2) break;
-
-        const charsA = pAppearances[i].chars;
-        const charsB = pAppearances[j].chars;
-
-        for (const charA of charsA) {
-          for (const charB of charsB) {
-            if (charA === charB) continue;
-            const [src, tgt] = charA.localeCompare(charB) < 0 ? [charA, charB] : [charB, charA];
-            const pairKey = `${src}:::${tgt}`;
-
-            let edge = edgeMap.get(pairKey);
-            if (!edge) {
-              edge = {
-                source: src,
-                target: tgt,
-                weight: 1,
-                chapters: new Set([chapIdx]),
-                sampleQuotes: [],
-              };
-              edgeMap.set(pairKey, edge);
-            } else {
-              edge.weight += 1;
-              edge.chapters.add(chapIdx);
-            }
-
-            // Allow all authentic shared scenes without the artificial 5-scene bottleneck (up to 250 safety ceiling)
-            if (edge.sampleQuotes.length < 250) {
-              const combinedText = `${pAppearances[i].text.slice(0, 140)} ... ${pAppearances[j].text.slice(0, 140)}`.trim();
-              if (!edge.sampleQuotes.some((q) => q.quote.includes(pAppearances[i].text.slice(0, 60)))) {
-                edge.sampleQuotes.push({ chapterIndex: chapIdx, quote: combinedText });
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 3. Fallback: Chapter Co-presence (if few or no direct paragraph interactions found)
-  if (edgeMap.size < 5 && topCharacters.length >= 2) {
-    for (let i = 0; i < topCharacters.length; i++) {
-      for (let j = i + 1; j < topCharacters.length; j++) {
-        const charA = topCharacters[i];
-        const charB = topCharacters[j];
-        const sharedChaps = charA.chapters.filter((ch) => charB.chapters.includes(ch));
-        if (sharedChaps.length >= 1) {
-          const [src, tgt] = charA.name.localeCompare(charB.name) < 0 ? [charA.name, charB.name] : [charB.name, charA.name];
-          const pairKey = `${src}:::${tgt}`;
-          if (!edgeMap.has(pairKey)) {
-            edgeMap.set(pairKey, {
-              source: src,
-              target: tgt,
-              weight: sharedChaps.length,
-              chapters: new Set(sharedChaps),
-              sampleQuotes: [],
-            });
-          }
-        }
-      }
-    }
-  }
-
-  const edges: CharacterInteractionEdge[] = Array.from(edgeMap.values()).map((e) => ({
-    source: e.source,
-    target: e.target,
-    weight: e.weight,
-    chapters: Array.from(e.chapters).sort((a, b) => a - b),
-    sampleQuotes: e.sampleQuotes,
-  }));
-
-  edges.sort((a, b) => b.weight - a.weight);
-
-  const networkData: CharacterNetworkData = {
-    characters: topCharacters,
-    edges,
-  };
-
-  // Cache in-memory for instant reuse
-  networkMemoryCache.set(bookId, networkData);
-
-  // Cache persistently to localStorage with quota-safe cleanup
-  try {
-    localStorage.setItem(networkCacheKey, JSON.stringify(networkData));
-  } catch {
+  signal?.throwIfAborted();
+  const data = { ...buildNetwork(passages, resolveNames(candidates, lower)), chapterCount, skippedChapters };
+  if (!skippedChapters.length) {
+    if (memory.size >= 4) memory.delete(memory.keys().next().value!);
+    memory.set(bookId, { signature, data });
     try {
-      // Clear legacy/stale character caches to free space
-      for (let i = localStorage.length - 1; i >= 0; i--) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith('shiori-characters-') || k.startsWith('shiori-char-network-'))) {
-          localStorage.removeItem(k);
-        }
-      }
-      localStorage.setItem(networkCacheKey, JSON.stringify(networkData));
+      localStorage.setItem(key, JSON.stringify({ signature, data }));
     } catch {
-      // In-memory cache continues to serve the current session smoothly
+      /* Keep the session copy. */
     }
   }
-
-  if (onProgress) {
-    onProgress(100);
-  }
-
-  return networkData;
+  onProgress?.(100);
+  return data;
 }
 
-/**
- * Scan chapters of a book to discover and index authentic characters.
- * Delegates directly to scanBookCharacterNetwork to ensure characters and edges stay 100% in sync.
- */
 export async function scanBookCharacters(
   bookId: number,
   totalChapters: number,
-  onProgress?: (progress: number) => void
-): Promise<TrackedCharacter[]> {
-  const network = await scanBookCharacterNetwork(bookId, totalChapters, onProgress);
-  return network.characters;
+  onProgress?: (progress: number) => void,
+) {
+  return (await scanBookCharacterNetwork(bookId, totalChapters, onProgress)).characters;
 }

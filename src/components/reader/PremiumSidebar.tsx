@@ -1077,6 +1077,7 @@ export function PremiumSidebar({
           {/* Characters Tab */}
           {sidebarTab === 'characters' && (
             <CharacterDirectoryPanel
+              key={bookId}
               bookId={bookId}
               totalChapters={totalChapters || toc.length || 1}
               currentChapterIndex={currentIndex}

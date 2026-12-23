@@ -11,8 +11,8 @@ export interface CharacterPortrait {
 }
 
 const MEMORY_CACHE = new Map<string, CharacterPortrait>();
-// Bumped cache key to v13 to flush stale book-cover image entries and rebuild character dossiers
-const LOCAL_STORAGE_KEY = 'shiori-char-portraits-v13';
+// Keep old unverified cross-book matches out of the current cache.
+const LOCAL_STORAGE_KEY = 'shiori-char-portraits-v14';
 const IN_FLIGHT_REQUESTS = new Map<string, Promise<CharacterPortrait>>();
 const NEGATIVE_CACHE = new Map<string, number>(); // cacheKey -> expiresAt timestamp
 let anilistCooldownUntil = 0;
@@ -132,6 +132,35 @@ export function cleanBookTitle(title?: string): string {
     .replace(/[_-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// Match complete words. A shared article ("the") or a substring ("It" in
+// "Little") is never enough to identify an edition or a character.
+function words(value: string): string[] {
+  return value.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+export function matchesBookContext(book: string, candidate: string): boolean {
+  const title = words(cleanBookTitle(book));
+  if (!title.length) return false;
+  const tokens = words(candidate);
+  if (!tokens.length) return false;
+  const phrase = title.join(' ');
+  if ((' '+tokens.join(' ')+' ').includes(' '+phrase+' ')) {
+    return phrase.length > 2 || tokens.length === title.length;
+  }
+  const meaningful = [...new Set(title.filter(w =>
+    w.length >= 3 && !['the','and','for','from','with','novel','volume','book'].includes(w)))];
+  return meaningful.length >= 2 &&
+    meaningful.filter(w=>tokens.includes(w)).length >= Math.max(2,Math.ceil(meaningful.length*0.6));
+}
+
+function relatedCharacter(page: {title?:string;extract?:string}, name:string, book?:string) {
+  const title=words(page.title || '');
+  if (!words(name).some(w=>title.includes(w))) return false;
+  const text=page.extract || '';
+  return book ? matchesBookContext(book, (page.title || '')+' '+text)
+    : /fictional character|protagonist|character in|character created by/i.test(text);
 }
 
 /**
@@ -621,7 +650,7 @@ async function queryAniListScored(
     const candidates = json?.data?.Page?.characters || [];
     if (!candidates.length) return null;
 
-    const lowerBook = (bookTitle || '').toLowerCase();
+    const lowerBook = cleanBookTitle(bookTitle).toLowerCase();
     const lowerIntro = (introductionLine || '').toLowerCase();
 
     const introKeywords = lowerIntro
@@ -631,11 +660,10 @@ async function queryAniListScored(
 
     let bestCandidate = candidates[0];
     let highestScore = -1;
-    let highestMediaMatchScore = 0;
 
     for (const c of candidates) {
       let score = 0;
-      let mediaScore = 0;
+
       const allTitles = (c.media?.nodes || [])
         .flatMap((n: any) => [n.title?.romaji, n.title?.english, n.title?.userPreferred])
         .filter(Boolean)
@@ -643,22 +671,19 @@ async function queryAniListScored(
         .toLowerCase();
       const desc = (c.description || '').toLowerCase();
 
-      // Check media match against book title
-      if (lowerBook) {
-        const bookWords = lowerBook.split(/\s+/).filter((w) => w.length >= 3);
-        for (const bw of bookWords) {
-          if (allTitles.includes(bw)) {
-            score += 40;
-            mediaScore += 40;
-          }
-        }
-      }
+      const aliases = [c.name?.full, c.name?.native, ...(c.name?.alternative || [])];
+      const requested = words(name);
+      if (!requested.length || !aliases.some(alias => {
+        const tokens = words(alias || '');
+        return requested.every(w => tokens.includes(w));
+      })) continue;
+      if (lowerBook && !matchesBookContext(lowerBook, allTitles)) continue;
+      if (lowerBook) score += 60;
 
       // Check candidate media & description against introduction line
       for (const kw of introKeywords) {
         if (allTitles.includes(kw)) {
           score += 30;
-          mediaScore += 30;
         }
         if (desc.includes(kw)) score += 15;
       }
@@ -671,12 +696,11 @@ async function queryAniListScored(
       if (score > highestScore) {
         highestScore = score;
         bestCandidate = c;
-        highestMediaMatchScore = mediaScore;
+
       }
     }
 
-    // Require non-zero score when book title is present
-    if (lowerBook && highestMediaMatchScore === 0 && !detectFranchise(bookTitle, introductionLine)) {
+    if (highestScore < 0) {
       return null;
     }
 
@@ -740,7 +764,7 @@ async function getBookCastMap(bookTitle?: string): Promise<Record<string, CastMe
       const candidatePages: string[] = [];
       for (const r of rawPages) {
         const t = r.title as string;
-        if (!t) continue;
+        if (!t || !matchesBookContext(cleanBook, t)) continue;
         const lowerT = t.toLowerCase();
         if (
           !lowerT.includes('soundtrack') &&
@@ -900,7 +924,7 @@ async function getBookWikipediaText(bookTitle?: string): Promise<string | null> 
       const searchRes = await safeFetch(searchUrl);
       if (!searchRes.ok) return null;
       const searchJson = await searchRes.json();
-      const firstResult = searchJson.query?.search?.[0]?.title;
+      const firstResult = searchJson.query?.search?.find((p: {title:string})=>matchesBookContext(cleanBook,p.title))?.title;
       if (!firstResult) return null;
 
       const parseUrl = `https://en.wikipedia.org/w/api.php?action=parse&page=${encodeURIComponent(firstResult)}&prop=text&format=json&origin=*&redirects=1`;
@@ -1079,7 +1103,7 @@ async function queryWikipediaGeneratorSearch(
     const pages = Object.values(json.query?.pages || {}) as any[];
     if (!pages.length) return null;
 
-    const scored = pages.map((p) => ({
+    const scored = pages.filter(p => relatedCharacter(p, characterName, bookContext)).map((p) => ({
       page: p,
       score: scoreWikipediaPage(p, characterName, bookContext),
     }));
@@ -1120,6 +1144,7 @@ async function queryWikipediaExactTitles(name: string, bookTitle?: string): Prom
     const pages = Object.values(json.query?.pages || {}) as any[];
     for (const p of pages) {
       if (p.missing !== undefined || p.pageid < 0) continue;
+      if (!relatedCharacter(p, name, bookTitle)) continue;
       const isChar = isCharacterArticle(p.title, name);
       if (!isChar) continue;
 
@@ -1344,11 +1369,8 @@ async function fetchCharacterPortraitInternal(
     NEGATIVE_CACHE.set(cacheKey, Date.now() + 5 * 60 * 1000);
   }
 
-  const emptyResult: CharacterPortrait = { imageUrl: null };
-  if (cacheKey) {
-    MEMORY_CACHE.set(cacheKey, emptyResult);
-  }
-  return emptyResult;
+  // A failed lookup has a short TTL, never a permanent in-memory entry.
+  return { imageUrl: null };
 }
 
 /**

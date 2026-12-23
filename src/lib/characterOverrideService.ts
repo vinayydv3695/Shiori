@@ -6,7 +6,7 @@ import {
   type CharacterPortrait,
 } from './characterImageService';
 import { logger } from './logger';
-import type { TrackedCharacter } from './characterTracker';
+import type { TrackedCharacter, CharacterNetworkData, CharacterInteractionEdge } from './characterTracker';
 
 export interface CharacterSearchResult {
   id: string | number;
@@ -414,4 +414,42 @@ export function applyOverridesToCharacters(
       ...(ov.originalName !== ov.resolvedName ? { originalExtractedName: ov.originalName } : {}),
     };
   });
+}
+
+// Apply corrections to both ends of every link from the original scan.
+// Rebuilding from the originals also makes reverting a correction lossless.
+export function applyOverridesToNetwork(bookId: number, data: CharacterNetworkData): CharacterNetworkData {
+  const mapped = applyOverridesToCharacters(bookId, data.characters);
+  if (mapped === data.characters) return data;
+  const names = new Map(data.characters.map((c, i) => [c.name, mapped[i].name]));
+  const nodes = new Map<string, TrackedCharacter>();
+  const edges = new Map<string, CharacterInteractionEdge>();
+  for (const c of mapped) {
+    const old = nodes.get(c.name);
+    if (!old) {
+      nodes.set(c.name, {...c, mentionsByChapter: {...c.mentionsByChapter}});
+      continue;
+    }
+    old.totalMentions += c.totalMentions;
+    old.chapters = [...new Set([...old.chapters, ...c.chapters])].sort((a,b)=>a-b);
+    for (const i of c.chapters) old.mentionsByChapter![i] = (old.mentionsByChapter![i] ?? 0) + (c.mentionsByChapter?.[i] ?? 1);
+    const a = c.firstMention, b = old.firstMention;
+    if (a.chapterIndex < b.chapterIndex || (a.chapterIndex===b.chapterIndex && a.charOffset < b.charOffset)) old.firstMention=a;
+    old.originalExtractedName ||= c.originalExtractedName;
+  }
+  for (const e of data.edges) {
+    const [source,target] = [names.get(e.source),names.get(e.target)].sort();
+    if (!source || !target || source===target) continue;
+    const key = source+':::'+target;
+    const old = edges.get(key);
+    if (!old) {
+      edges.set(key,{...e,source,target,scenesByChapter:{...e.scenesByChapter}});
+      continue;
+    }
+    old.weight+=e.weight;
+    old.chapters=[...new Set([...old.chapters,...e.chapters])].sort((a,b)=>a-b);
+    for (const i of e.chapters) old.scenesByChapter![i]=(old.scenesByChapter![i] ?? 0)+(e.scenesByChapter?.[i] ?? 1);
+    old.sampleQuotes=[...old.sampleQuotes,...e.sampleQuotes].sort((a,b)=>a.chapterIndex-b.chapterIndex).slice(0,250);
+  }
+  return {...data,characters:[...nodes.values()],edges:[...edges.values()]};
 }

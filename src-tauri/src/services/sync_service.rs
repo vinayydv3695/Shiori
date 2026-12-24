@@ -168,7 +168,7 @@ impl SyncService {
         self.server_handle = None;
 
         // Ensure pairing token is generated before listening
-        let _ = self.ensure_pairing_token();
+        self.ensure_pairing_token()?;
 
         let state = AppState {
             db: self.db.clone(),
@@ -1301,6 +1301,39 @@ mod tests {
             .query_row("SELECT note_content FROM annotations WHERE book_id = 7", [], |r| r.get(0))
             .unwrap();
         assert_eq!(note, "Great part");
+    }
+
+    #[tokio::test]
+    async fn companion_round_trip_requires_host_token_and_syncs_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = Database::new(dir.path().join("desktop.db")).unwrap();
+        let phone = Database::new(dir.path().join("phone.db")).unwrap();
+        for (db, uuid) in [(&desktop, "desktop-id"), (&phone, "phone-id")] {
+            let conn = db.get_connection().unwrap();
+            conn.execute("INSERT INTO books (uuid, title, file_path, file_format, file_hash)
+                VALUES (?1, 'Sample', 'sample.epub', 'epub', 'same-file')", [uuid]).unwrap();
+        }
+        let mut server = SyncService::new(desktop.clone(), Some(0));
+        server.start_server().await.unwrap();
+        let endpoint = format!("http://127.0.0.1:{}/sync/p2p", server.port);
+        let client = reqwest::Client::builder().no_proxy()
+            .timeout(std::time::Duration::from_secs(5)).build().unwrap();
+        let payload = {
+            let conn = phone.get_connection().unwrap();
+            conn.execute("INSERT INTO reading_progress (book_id, current_location, progress_percent)
+                SELECT id, 'chapter_3', 42 FROM books", []).unwrap();
+            extract_local_sync_data(&conn, None).unwrap()
+        };
+        let denied = client.post(&endpoint).bearer_auth("wrong-token").json(&payload)
+            .send().await.unwrap();
+        assert_eq!(denied.status().as_u16(), 401);
+        let response = client.post(&endpoint).bearer_auth(server.get_pairing_token().unwrap())
+            .json(&payload).send().await.unwrap().error_for_status().unwrap()
+            .json::<PeerSyncResponse>().await.unwrap();
+        assert_eq!(response.synced_books, 1);
+        assert_eq!(response.host_data.books[0].book_uuid, "desktop-id");
+        assert_eq!(response.host_data.books[0].progress.as_ref().unwrap().current_location, "chapter_3");
+        server.stop_server().await.unwrap();
     }
 
     #[tokio::test]

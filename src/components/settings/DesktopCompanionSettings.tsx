@@ -26,7 +26,11 @@ interface LocalIp {
 }
 
 export function DesktopCompanionSettings() {
-  const [isBroadcasting, setIsBroadcasting] = useState(true);
+  const [running, setRunning] = useState(false);
+  const [selectedIp, setSelectedIp] = useState('');
+  const [peer, setPeer] = useState<CompanionInstance | null>(null);
+  const [peerToken, setPeerToken] = useState('');
+  const [busy, setBusy] = useState(false);
   const [localIps, setLocalIps] = useState<LocalIp[]>([]);
   const [qrCodeSvg, setQrCodeSvg] = useState<string | null>(null);
   const [port] = useState(8081);
@@ -35,6 +39,7 @@ export function DesktopCompanionSettings() {
   const toast = useToast();
 
   const {
+    savedHost,
     discoveredDevices,
     isScanning,
     isSyncing,
@@ -47,17 +52,14 @@ export function DesktopCompanionSettings() {
   const fetchIpsAndToken = async () => {
     try {
       const running = await SyncClient.getServerStatus().catch(() => false);
-      setIsBroadcasting(running);
+      setRunning(running);
 
       const t = await SyncClient.getPairingToken();
       setToken(t);
 
       const ips = await invoke<LocalIp[]>('get_local_ips');
       setLocalIps(ips);
-      if (ips.length > 0) {
-        const svg = await invoke<string>('generate_pairing_qr', { ip: ips[0].ip, port, token: t });
-        setQrCodeSvg(svg);
-      }
+      setSelectedIp(current => ips.some(item => item.ip === current) ? current : ips[0]?.ip ?? '');
     } catch (e) {
       console.error('Failed to init companion settings', e);
     }
@@ -68,14 +70,19 @@ export function DesktopCompanionSettings() {
     void scanDevices();
   }, [port, scanDevices]);
 
+  useEffect(() => {
+    let stale = false;
+    setQrCodeSvg(null);
+    if (!running || !token || !selectedIp) return;
+    invoke<string>('generate_pairing_qr', { ip: selectedIp, port, token })
+      .then(svg => { if (!stale) setQrCodeSvg(svg); })
+      .catch(() => { if (!stale) setQrCodeSvg(''); });
+    return () => { stale = true; };
+  }, [selectedIp, token, port, running]);
+
   const rotateToken = async () => {
     try {
-      const newT = await SyncClient.rotatePairingToken();
-      setToken(newT);
-      if (localIps.length > 0) {
-        const svg = await invoke<string>('generate_pairing_qr', { ip: localIps[0].ip, port, token: newT });
-        setQrCodeSvg(svg);
-      }
+      setToken(await SyncClient.rotatePairingToken());
       toast.success('Pairing token rotated.');
     } catch {
       toast.error('Failed to rotate token');
@@ -83,41 +90,51 @@ export function DesktopCompanionSettings() {
   };
 
   const toggleBroadcast = async () => {
+    setBusy(true);
     try {
-      if (isBroadcasting) {
-        await invoke('stop_companion_broadcast');
+      if (running) {
         await SyncClient.stopServer();
-        setIsBroadcasting(false);
-        toast.info('Sync server and broadcast stopped.');
+        setRunning(false);
+        await invoke('stop_companion_broadcast');
       } else {
         await SyncClient.startServer();
-        await invoke('start_companion_broadcast', { port });
-        setIsBroadcasting(true);
-        toast.success('Sync server active and broadcasting on local network.');
+        setRunning(true);
+        await fetchIpsAndToken();
+        await invoke('start_companion_broadcast', { port }).catch(() =>
+          toast.info('Server running. Use the QR code or enter the address manually.'));
       }
-    } catch (e) {
-      console.error('Failed to toggle broadcast', e);
-      toast.error('Failed to toggle Sync Server.');
+    } catch {
+      toast.error(running ? 'Could not stop all sync services.' : 'Could not start sync. Check if port 8081 is already in use.');
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleDeviceSync = async (device: CompanionInstance) => {
-    if (!token) return;
-    try {
-      await syncWithDevice(device.ip, device.port, token, device.name);
-    } catch {
-      // Handled in store
+  const handleDeviceSync = async (device: CompanionInstance, supplied?: string) => {
+    const saved = savedHost?.ip === device.ip && savedHost.port === device.port ? savedHost.token : undefined;
+    const remoteToken = supplied?.trim() || saved;
+    if (remoteToken) {
+      try {
+        await syncWithDevice(device.ip, device.port, remoteToken, device.name);
+        setPeer(null);
+        setPeerToken('');
+        return;
+      } catch {
+        // Prompt again if the other device has rotated its token.
+      }
     }
+    setPeer(device);
+    setPeerToken('');
   };
 
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
         <h2 className="text-lg font-semibold flex items-center gap-2">
-          <MonitorSmartphone className="w-5 h-5 text-primary" /> Local P2P Sync (LocalSend-style)
+          <MonitorSmartphone className="w-5 h-5 text-primary" /> Sync over Wi-Fi
         </h2>
         <p className="text-sm text-muted-foreground mt-1">
-          Zero-config peer-to-peer sync: sync reading progress, bookmarks, and streaks with your phone or laptop over local Wi-Fi.
+          Open the same book on both devices to sync reading progress, bookmarks and sessions. Book files are not transferred.
         </p>
       </div>
 
@@ -127,7 +144,7 @@ export function DesktopCompanionSettings() {
           <div className="flex items-center gap-3">
             <div
               className={`p-2.5 rounded-xl ${
-                isBroadcasting
+                running
                   ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
                   : 'bg-muted-foreground/10 text-muted-foreground'
               }`}
@@ -137,10 +154,10 @@ export function DesktopCompanionSettings() {
             <div>
               <div className="font-semibold text-sm flex items-center gap-2">
                 <span>P2P Sync Server</span>
-                {isBroadcasting ? (
+                {running ? (
                   <span className="text-[10px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-medium px-2 py-0.5 rounded-full flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    Broadcasting on Wi-Fi (Port {port})
+                    Listening on port {port}
                   </span>
                 ) : (
                   <span className="text-[10px] bg-muted text-muted-foreground px-2 py-0.5 rounded-full">
@@ -149,19 +166,19 @@ export function DesktopCompanionSettings() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {isBroadcasting
-                  ? 'Companion devices on the same Wi-Fi detect this desktop automatically.'
-                  : 'Start broadcast so phones on your Wi-Fi can discover this machine.'}
+                {running
+                  ? 'Use a trusted Wi-Fi network. If discovery fails, scan the QR code.'
+                  : 'Start the server before pairing your phone.'}
               </p>
             </div>
           </div>
           <Button
-            variant={isBroadcasting ? 'outline' : 'default'}
+            variant={running ? 'outline' : 'default'}
             size="sm"
-            onClick={toggleBroadcast}
+            onClick={toggleBroadcast} disabled={busy}
             className="text-xs h-8"
           >
-            {isBroadcasting ? 'Stop Broadcast' : 'Start Broadcast'}
+            {running ? 'Stop server' : 'Start server'}
           </Button>
         </div>
 
@@ -170,20 +187,20 @@ export function DesktopCompanionSettings() {
           {/* QR Code */}
           <div className="flex flex-col items-center justify-center border rounded-2xl p-6 bg-card shadow-sm space-y-4">
             <h3 className="text-sm font-semibold flex items-center gap-2">
-              <QrCode className="w-4 h-4 text-primary" /> Scan with Mobile Companion
+              <QrCode className="w-4 h-4 text-primary" /> Pair your phone
             </h3>
-            {qrCodeSvg ? (
+            {running && qrCodeSvg ? (
               <div
                 className="bg-white p-3 rounded-2xl shadow-sm border border-border/50 [&>svg]:w-44 [&>svg]:h-44"
                 dangerouslySetInnerHTML={{ __html: qrCodeSvg }}
               />
             ) : (
-              <div className="w-48 h-48 bg-muted animate-pulse rounded-2xl flex items-center justify-center">
-                <span className="text-muted-foreground text-xs">Loading QR...</span>
+              <div className="w-48 h-48 text-center bg-muted rounded-2xl flex items-center justify-center">
+                <span className="text-muted-foreground text-xs">{!running ? 'Server stopped' : !selectedIp ? 'Connect to Wi-Fi and refresh addresses.' : qrCodeSvg === '' ? 'Use manual pairing.' : 'Loading QR…'}</span>
               </div>
             )}
             <p className="text-xs text-muted-foreground text-center max-w-[240px]">
-              Open Shiori on your Android phone → Settings → Mobile Companion → Scan QR for 1-tap instant setup.
+              On your phone, open Settings → Wi-Fi Sync → Scan QR.
             </p>
           </div>
 
@@ -199,19 +216,17 @@ export function DesktopCompanionSettings() {
                   <span className="font-mono font-medium">{port}</span>
                 </div>
                 <div>
-                  <span className="text-muted-foreground block mb-1">Available Wi-Fi IP Addresses</span>
+                  <button type="button" onClick={() => void fetchIpsAndToken()} className="mb-2 text-primary underline">Refresh addresses</button>
+                  <p className="mb-2">Choose the address on your phone’s Wi-Fi network to update the QR code.</p>
                   <div className="flex flex-wrap gap-1.5">
-                    {localIps.map((ip, idx) => (
-                      <span
-                        key={idx}
-                        className="font-mono bg-muted/60 px-2 py-0.5 rounded text-[11px] border border-border/40"
-                      >
-                        {ip.ip}
-                      </span>
+                    {localIps.map(({ ip }) => (
+                      <button key={ip} type="button" aria-pressed={selectedIp === ip}
+                        onClick={() => setSelectedIp(ip)}
+                        className="font-mono bg-muted/60 px-2 py-2 rounded text-xs border aria-pressed:bg-primary aria-pressed:text-primary-foreground">
+                        {ip}
+                      </button>
                     ))}
-                    {localIps.length === 0 && (
-                      <span className="text-xs text-muted-foreground">Scanning network interfaces...</span>
-                    )}
+                    {!localIps.length && <span>No IPv4 address found.</span>}
                   </div>
                 </div>
               </div>
@@ -280,7 +295,7 @@ export function DesktopCompanionSettings() {
 
           {discoveredDevices.length === 0 ? (
             <div className="text-center py-6 text-xs text-muted-foreground">
-              {isScanning ? 'Scanning Wi-Fi network...' : 'No other companion instances detected nearby.'}
+              {isScanning ? 'Scanning Wi-Fi network...' : 'No other servers found. To pair a phone, scan the QR code above from your phone.'}
             </div>
           ) : (
             <div className="space-y-2">
@@ -314,6 +329,19 @@ export function DesktopCompanionSettings() {
             </div>
           )}
 
+          {peer && (
+            <form className="flex flex-wrap gap-2" onSubmit={event => {
+              event.preventDefault();
+              void handleDeviceSync(peer, peerToken);
+            }}>
+              <label className="text-sm">Pairing token from {peer.name}
+                <input type="password" autoComplete="off" className="block p-2 rounded border bg-background"
+                  value={peerToken} onChange={event => setPeerToken(event.target.value)} />
+              </label>
+              <Button disabled={!peerToken.trim() || isSyncing} type="submit">Pair and sync</Button>
+              <Button type="button" variant="outline" onClick={() => { setPeer(null); setPeerToken(''); }}>Cancel</Button>
+            </form>
+          )}
           {lastSyncSummary && (
             <div className="flex items-center gap-1.5 text-xs text-emerald-600 dark:text-emerald-400 pt-2 border-t">
               <CheckCircle2 className="w-3.5 h-3.5" />

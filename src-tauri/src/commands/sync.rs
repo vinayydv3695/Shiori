@@ -71,6 +71,13 @@ pub async fn sync_with_companion(
         return Err("Pairing token cannot be empty".to_string());
     }
 
+    let ip = ip.trim().parse::<std::net::Ipv4Addr>()
+        .map_err(|_| "Enter the IPv4 address shown on your desktop.".to_string())?;
+    if port == 0 || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+        return Err("Invalid companion address or port.".to_string());
+    }
+    let ip = ip.to_string();
+
     // 1. Extract local sync payload to send to peer
     let local_payload: PeerSyncPayload = {
         let conn = state.db.get_connection().map_err(|e| e.to_string())?;
@@ -81,6 +88,8 @@ pub async fn sync_with_companion(
 
     // 2. Perform HTTP request to companion device
     let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;

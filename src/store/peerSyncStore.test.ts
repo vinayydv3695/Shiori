@@ -96,3 +96,17 @@ describe('usePeerSyncStore', () => {
     expect(localStorage.getItem('shiori_peer_auto_sync')).toBe('true');
   });
 });
+
+it('holds one Android multicast lock during overlapping scans and releases it after failure', async () => {
+  const setScanning = vi.fn();
+  vi.stubGlobal('ShioriDiscovery', { setScanning });
+  try {
+    vi.mocked(SyncClient.scanForCompanions).mockRejectedValueOnce(new Error('Unavailable'));
+    const scan = usePeerSyncStore.getState().scanDevices;
+    await Promise.all([scan(), scan()]);
+    expect(setScanning.mock.calls).toEqual([[true], [false]]);
+    expect(usePeerSyncStore.getState().isScanning).toBe(false);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

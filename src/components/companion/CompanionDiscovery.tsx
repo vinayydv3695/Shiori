@@ -1,5 +1,4 @@
-import React, { useState, useEffect } from 'react';
-import { invoke } from '@tauri-apps/api/core';
+import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
@@ -58,6 +57,7 @@ export function CompanionDiscovery() {
   useEffect(() => {
     let scanner: Html5QrcodeScanner | null = null;
     let cancelled = false;
+    let scanned = false;
 
     if (activeTab !== 'qr') {
       setQrError(null);
@@ -99,15 +99,19 @@ export function CompanionDiscovery() {
       scanner.render(
         (decodedText) => {
           try {
-            if (decodedText.startsWith('shiori://companion')) {
+            if (cancelled || scanned) return;
+            if (decodedText.startsWith('shiori://companion?')) {
               const url = new URL(decodedText);
               const ip = url.searchParams.get('ip');
               const port = parseInt(url.searchParams.get('port') || '8081', 10);
               const token = url.searchParams.get('token');
               if (ip && token) {
-                if (scanner) void scanner.clear();
+                scanned = true;
+                setManualIp(ip);
+                setManualPort(String(port));
+                setManualToken(token);
                 setActiveTab('radar');
-                void syncWithDevice(ip, port, token);
+                void syncWithDevice(ip, port, token).catch(() => setActiveTab('manual'));
               }
             }
           } catch (e) {
@@ -118,7 +122,9 @@ export function CompanionDiscovery() {
       );
     };
 
-    void initScanner();
+    void initScanner().catch(() => {
+      if (!cancelled) setQrError('Could not start the scanner. Try manual pairing.');
+    });
 
     return () => {
       cancelled = true;
@@ -129,13 +135,17 @@ export function CompanionDiscovery() {
   }, [activeTab, syncWithDevice]);
 
   const handleManualConnect = async () => {
-    if (!manualIp || !manualToken) {
+    if (!manualIp.trim() || !manualToken.trim()) {
       toast.error('IP address and pairing token are required.');
       return;
     }
-    const port = parseInt(manualPort, 10) || 8081;
+    const port = Number(manualPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      toast.error('Enter the port shown on the desktop, usually 8081.');
+      return;
+    }
     try {
-      await syncWithDevice(manualIp, port, manualToken);
+      await syncWithDevice(manualIp.trim(), port, manualToken.trim());
       setActiveTab('radar');
     } catch {
       // Error handled by store
@@ -144,9 +154,13 @@ export function CompanionDiscovery() {
 
   const handleDeviceCardSync = async (device: CompanionInstance) => {
     // If device matches savedHost, we already have the token
-    if (savedHost && savedHost.ip === device.ip) {
-      await syncWithDevice(device.ip, device.port, savedHost.token, device.name);
-      return;
+    if (savedHost && savedHost.ip === device.ip && savedHost.port === device.port) {
+      try {
+        await syncWithDevice(device.ip, device.port, savedHost.token, device.name);
+        return;
+      } catch {
+        // The desktop may have rotated its pairing token. Allow re-pairing.
+      }
     }
 
     // Prompt for pairing token
@@ -206,8 +220,8 @@ export function CompanionDiscovery() {
               <Zap className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-base font-semibold">Local P2P Sync</h2>
-              <p className="text-xs text-muted-foreground">LocalSend-style zero-config Wi-Fi sync</p>
+              <h2 className="text-base font-semibold">Wi-Fi Sync</h2>
+              <p className="text-xs text-muted-foreground">Sync progress and notes for books on both devices.</p>
             </div>
           </div>
           <Button
@@ -244,7 +258,7 @@ export function CompanionDiscovery() {
               <Button
                 size="sm"
                 className="h-8 gap-1.5 font-medium shadow-sm"
-                onClick={() => void syncWithSavedHost()}
+                onClick={() => void syncWithSavedHost().catch(() => setActiveTab('manual'))}
                 disabled={isSyncing}
               >
                 <ArrowUpDown className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
@@ -325,7 +339,8 @@ export function CompanionDiscovery() {
                   {isScanning ? 'Searching for Shiori devices on your Wi-Fi...' : 'No companion devices detected'}
                 </p>
                 <p className="text-xs text-muted-foreground max-w-xs mx-auto">
-                  Ensure Shiori is running on your desktop on the same Wi-Fi network.
+                  Open Settings → Wi-Fi Sync on your desktop and check that the server is running.
+                  On the same Wi-Fi, try Scan QR or Manual IP if discovery is blocked.
                 </p>
               </div>
               <Button
@@ -346,7 +361,7 @@ export function CompanionDiscovery() {
               </span>
 
               {discoveredDevices.map((device, idx) => {
-                const isPaired = savedHost?.ip === device.ip;
+                const isPaired = savedHost?.ip === device.ip && savedHost.port === device.port;
                 return (
                   <div
                     key={idx}
@@ -404,7 +419,7 @@ export function CompanionDiscovery() {
                 </Button>
               </div>
               <p className="text-xs text-muted-foreground">
-                Enter the Pairing Token displayed in your desktop Settings → Companion tab:
+                Enter the Pairing Token displayed in your desktop Settings → Wi-Fi Sync.
               </p>
               <Input
                 placeholder="Pairing token (32 characters)..."
@@ -437,7 +452,7 @@ export function CompanionDiscovery() {
       {activeTab === 'qr' && (
         <div className="bg-card border rounded-2xl p-6 text-center space-y-4 shadow-sm">
           <p className="text-xs text-muted-foreground">
-            Point your camera at the QR code in desktop Settings → Mobile Companion.
+            Point your camera at the QR code in desktop Settings → Wi-Fi Sync.
           </p>
 
           {qrError && (
@@ -464,13 +479,12 @@ export function CompanionDiscovery() {
             </div>
           )}
 
-          {cameraReady && (
+          {/* The scanner looks up this node synchronously after permission is granted. */}
             <div
               className="overflow-hidden rounded-xl border border-border/50 bg-muted/20 mx-auto"
               id="qr-reader"
-              style={{ width: '100%', minHeight: '250px' }}
+              style={{ width: '100%', minHeight: cameraReady ? '250px' : 0 }}
             />
-          )}
         </div>
       )}
 
@@ -500,6 +514,8 @@ export function CompanionDiscovery() {
           <div className="space-y-1">
             <label className="text-xs font-medium">Pairing Token</label>
             <Input
+              type="password"
+              autoComplete="off"
               placeholder="Paste token from Desktop Settings"
               value={manualToken}
               onChange={(e) => setManualToken(e.target.value)}

@@ -81,8 +81,13 @@ export const usePeerSyncStore = create<PeerSyncState>((set, get) => ({
   },
 
   scanDevices: async () => {
+    if (get().isScanning) return get().discoveredDevices;
+    const discovery = (window as Window & {
+      ShioriDiscovery?: { setScanning: (active: boolean) => void };
+    }).ShioriDiscovery;
     set({ isScanning: true });
     try {
+      discovery?.setScanning(true);
       const devices = await SyncClient.scanForCompanions();
       set({ discoveredDevices: devices });
       return devices;
@@ -91,6 +96,7 @@ export const usePeerSyncStore = create<PeerSyncState>((set, get) => ({
       return [];
     } finally {
       set({ isScanning: false });
+      discovery?.setScanning(false);
     }
   },
 

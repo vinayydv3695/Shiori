@@ -48,23 +48,8 @@ pub async fn scan_for_companions(
 
 #[tauri::command]
 pub fn get_local_ips() -> Result<Vec<LocalIpResponse>, String> {
-    let mut ips = Vec::new();
-    if let Ok(ip) = local_ip_address::local_ip() {
-        ips.push(LocalIpResponse { ip: ip.to_string() });
-    }
-
-    // Attempt to get all interface IPs if necessary
-    if let Ok(interfaces) = local_ip_address::list_afinet_netifas() {
-        for (_name, ip) in interfaces {
-            if !ip.is_loopback() {
-                let ip_str = ip.to_string();
-                if !ips.iter().any(|r| r.ip == ip_str) {
-                    ips.push(LocalIpResponse { ip: ip_str });
-                }
-            }
-        }
-    }
-    Ok(ips)
+    Ok(crate::services::discovery_service::local_ipv4_addresses()
+        .into_iter().map(|ip| LocalIpResponse { ip: ip.to_string() }).collect())
 }
 
 #[tauri::command]

@@ -2,6 +2,9 @@ package io.github.vinayydv3695.shiori
 
 import android.content.Intent
 import android.graphics.Color
+import android.net.wifi.WifiManager
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import android.os.Bundle
 import android.view.ActionMode
@@ -17,8 +20,41 @@ import androidx.core.view.WindowInsetsControllerCompat
 class MainActivity : TauriActivity() {
   private var memoryEventWebView: WebView? = null
 
+  // Android can filter mDNS packets in power-saving mode. Only listen during a scan.
+  private val scanHandler = Handler(Looper.getMainLooper())
+  private var multicast: WifiManager.MulticastLock? = null
+  private val stopScan = Runnable { releaseMulticast() }
+
+  @Synchronized
+  private fun releaseMulticast() {
+    scanHandler.removeCallbacks(stopScan)
+    multicast?.let { if (it.isHeld) it.release() }
+    multicast = null
+  }
+
+  @Synchronized
+  private fun startMulticast() {
+    if (multicast != null) return
+    val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager ?: return
+    val lock = wifi.createMulticastLock("Shiori:companion")
+    lock.acquire()
+    multicast = lock
+    scanHandler.postDelayed(stopScan, 8000L)
+  }
+
+  override fun onPause() {
+    releaseMulticast()
+    super.onPause()
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     memoryEventWebView = webView
+    webView.addJavascriptInterface(object {
+      @JavascriptInterface
+      fun setScanning(active: Boolean) {
+        runCatching { if (active) startMulticast() else releaseMulticast() }
+      }
+    }, "ShioriDiscovery")
     webView.setBackgroundColor(Color.TRANSPARENT)
     webView.addJavascriptInterface(object {
       @JavascriptInterface

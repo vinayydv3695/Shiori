@@ -1180,6 +1180,7 @@ pub fn run() {
                     let mut s = sync_for_start.lock().await;
                     if let Err(e) = s.start_server().await {
                         log::warn!("Auto-starting sync server on desktop: {}", e);
+                        return;
                     } else {
                         log::info!("Auto-started local P2P sync server on port 8081");
                     }

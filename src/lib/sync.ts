@@ -17,7 +17,37 @@ export interface SyncResultSummary {
   timestamp: string;
 }
 
+export interface SyncRevision {
+  id: number;
+  kind: string;
+  title: string;
+  saved_at: string;
+  previous: string;
+  current: string;
+}
+
 export class SyncClient {
+  static ensureBackup(): Promise<string[]> {
+    return invoke('ensure_reading_backup');
+  }
+
+  static recoverBackup(day: string): Promise<number> {
+    return invoke('recover_reading_backup', { day });
+  }
+
+  static listHistory(): Promise<SyncRevision[]> {
+    return invoke('list_sync_history');
+  }
+
+  static restore(id: number): Promise<void> {
+    return invoke('restore_sync_history', { id });
+  }
+
+  static forgetHost(): Promise<void> {
+    return invoke('forget_sync_host');
+  }
+
+
   /**
    * Generates or retrieves the current device's pairing token.
    * Useful when this device acts as the "Host" (Desktop).

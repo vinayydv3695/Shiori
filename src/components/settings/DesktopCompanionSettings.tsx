@@ -1,3 +1,4 @@
+import { SyncHealthPanel } from '@/components/companion/SyncHealthPanel';
 import { useState, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -138,6 +139,7 @@ export function DesktopCompanionSettings() {
         </p>
       </div>
 
+      <SyncHealthPanel desktop />
       <div className="space-y-6">
         {/* Status Card */}
         <div className="bg-card border rounded-2xl p-4 shadow-sm flex items-center justify-between">

@@ -385,6 +385,11 @@ macro_rules! generate_shiori_handlers {
             commands::sync::rotate_sync_pairing_token,
             commands::sync::sync_with_desktop,
             commands::sync::sync_with_companion,
+            commands::sync::list_sync_history,
+            commands::sync::restore_sync_history,
+            commands::sync::forget_sync_host,
+            commands::sync::ensure_reading_backup,
+            commands::sync::recover_reading_backup,
             // Cartography & Maps
             commands::cartography::get_book_maps,
             commands::cartography::add_book_map,

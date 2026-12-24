@@ -1,44 +1,60 @@
 import { useEffect } from 'react';
+import { SyncClient } from '@/lib/sync';
 import { usePeerSyncStore } from '@/store/peerSyncStore';
+import { useReaderStore } from '@/store/readerStore';
 
 export function usePeerAutoSync() {
-  const initStore = usePeerSyncStore((s) => s.initStore);
-  const autoResumeSync = usePeerSyncStore((s) => s.autoResumeSync);
-
   useEffect(() => {
     let mounted = true;
-    let initTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const runInitAndSync = async () => {
-      await initStore();
-      if (!mounted) return;
-      // Delay slightly after app mount to allow library load
-      initTimer = setTimeout(() => {
-        initTimer = null;
-        if (mounted) {
-          void autoResumeSync();
+    let lastBackupDay = '';
+    let timer: ReturnType<typeof setTimeout>;
+    const schedule = (delay = 1500) => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        if (document.visibilityState !== 'visible') return;
+        if (useReaderStore.getState().currentBookId == null) {
+          // Keep local recovery available even when network sync is disabled.
+          const day = new Date().toDateString();
+          if (lastBackupDay !== day) {
+            try {
+              const backups = await SyncClient.ensureBackup();
+              if (backups.length) lastBackupDay = day;
+            } catch {
+              // A failed backup is retried independently of network connectivity.
+            }
+          }
+          if (mounted && navigator.onLine !== false && document.visibilityState === 'visible'
+            && useReaderStore.getState().currentBookId == null) {
+            await usePeerSyncStore.getState().autoResumeSync();
+          }
         }
-      }, 1500);
+        const { retryAt } = usePeerSyncStore.getState();
+        if (mounted) schedule(retryAt > Date.now() ? retryAt - Date.now() : 120_000);
+      }, delay);
     };
-
-    void runInitAndSync();
-
-    // Also auto-sync on app resume / tab refocus
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        void autoResumeSync();
-      }
+    void usePeerSyncStore.getState().initStore().then(() => {
+      if (mounted) schedule();
+    });
+    const resume = () => schedule();
+    const online = () => {
+      usePeerSyncStore.setState({ retryAt: 0 });
+      schedule();
     };
-
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
+    const unsubscribe = useReaderStore.subscribe((state, prev) => {
+      if (prev.currentBookId != null && state.currentBookId == null) schedule();
+    });
+    const unsubscribeSync = usePeerSyncStore.subscribe((state, prev) => {
+      if (!prev.autoSyncEnabled && state.autoSyncEnabled) schedule();
+    });
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', online);
     return () => {
       mounted = false;
-      if (initTimer !== null) {
-        clearTimeout(initTimer);
-        initTimer = null;
-      }
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearTimeout(timer);
+      unsubscribe();
+      unsubscribeSync();
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', online);
     };
-  }, [initStore, autoResumeSync]);
+  }, []);
 }

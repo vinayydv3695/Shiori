@@ -24,7 +24,8 @@ pub async fn start_sync_server(
     sync_service: State<'_, Arc<Mutex<SyncService>>>,
 ) -> Result<(), String> {
     let mut service = sync_service.lock().await;
-    service.start_server().await.map_err(|e| e.to_string())
+    service.start_server().await.map_err(|e| e.to_string())?;
+    service.remember_server(true).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -32,7 +33,8 @@ pub async fn stop_sync_server(
     sync_service: State<'_, Arc<Mutex<SyncService>>>,
 ) -> Result<(), String> {
     let mut service = sync_service.lock().await;
-    service.stop_server().await.map_err(|e| e.to_string())
+    service.stop_server().await.map_err(|e| e.to_string())?;
+    service.remember_server(false).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -71,9 +73,16 @@ pub async fn sync_with_companion(
         return Err("Pairing token cannot be empty".to_string());
     }
 
-    let ip = ip.trim().parse::<std::net::Ipv4Addr>()
+    let ip = ip
+        .trim()
+        .parse::<std::net::Ipv4Addr>()
         .map_err(|_| "Enter the IPv4 address shown on your desktop.".to_string())?;
-    if port == 0 || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() {
+    if port == 0
+        || ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
         return Err("Invalid companion address or port.".to_string());
     }
     let ip = ip.to_string();
@@ -94,49 +103,10 @@ pub async fn sync_with_companion(
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
-    let url = format!("http://{}:{}/sync/p2p", ip, port);
-
-    let resp = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {}", token.trim()))
-        .json(&local_payload)
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_connect() {
-                format!(
-                    "Could not reach companion at {}:{}. Make sure:\n\
-                     • Shiori is open on the companion device\n\
-                     • Both devices are on the same Wi-Fi network\n\
-                     • Firewall allows port {}",
-                    ip, port, port
-                )
-            } else if e.is_timeout() {
-                format!(
-                    "Connection timed out trying to reach {}:{}. Check that your IP address is correct.",
-                    ip, port
-                )
-            } else {
-                format!("Connection failed: {}", e)
-            }
-        })?;
-
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(
-            "Invalid pairing token. Please check the token shown on the companion device."
-                .to_string(),
-        );
-    }
-
-    if !resp.status().is_success() {
-        let err_text = resp.text().await.unwrap_or_default();
-        return Err(format!("Companion returned error: {}", err_text));
-    }
-
-    let peer_resp: PeerSyncResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("Failed to parse companion sync response: {}", e))?;
+    let url = format!("http://{}:{}/sync/v2", ip, port);
+    let peer_resp: PeerSyncResponse =
+        crate::services::peer_transport::exchange(&client, &url, token.trim(), &local_payload)
+            .await?;
 
     // 3. Apply peer's returned data to local DB
     let (received_books, received_sessions) = {
@@ -146,30 +116,6 @@ pub async fn sync_with_companion(
     };
 
     let now = chrono::Utc::now().to_rfc3339();
-
-    // 4. Save last sync metadata in settings table
-    if let Ok(conn) = state.db.get_connection() {
-        let _ = conn.execute(
-            "INSERT INTO settings (key, value, type) VALUES ('sync_last_synced_at', ?1, 'string')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![now],
-        );
-        let _ = conn.execute(
-            "INSERT INTO settings (key, value, type) VALUES ('sync_host_ip', ?1, 'string')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![ip],
-        );
-        let _ = conn.execute(
-            "INSERT INTO settings (key, value, type) VALUES ('sync_host_port', ?1, 'string')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![port.to_string()],
-        );
-        let _ = conn.execute(
-            "INSERT INTO settings (key, value, type) VALUES ('sync_host_token', ?1, 'string')
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            rusqlite::params![token],
-        );
-    }
 
     Ok(SyncResultSummary {
         sent_books,
@@ -194,4 +140,56 @@ pub async fn sync_with_desktop(
 ) -> Result<String, String> {
     let summary = sync_with_companion(state, ip, port, token, None).await?;
     Ok(summary.message)
+}
+
+#[tauri::command]
+pub fn list_sync_history(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::services::sync_history::Revision>, String> {
+    let conn = state.db.get_connection().map_err(|e| e.to_string())?;
+    crate::services::sync_history::list(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restore_sync_history(state: State<'_, AppState>, id: i64) -> Result<(), String> {
+    let mut conn = state.db.get_connection().map_err(|e| e.to_string())?;
+    crate::services::sync_history::restore(&mut conn, id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn forget_sync_host(state: State<'_, AppState>) -> Result<(), String> {
+    let conn = state.db.get_connection().map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM settings WHERE key IN ('sync_host_ip','sync_host_port','sync_host_token','sync_last_synced_at')",[])
+        .map(|_|()).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+pub async fn ensure_reading_backup(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<String>, String> {
+    use tauri::Manager;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::reading_backup::snapshot(&db, &root).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn recover_reading_backup(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    day: String,
+) -> Result<u64, String> {
+    use tauri::Manager;
+    let root = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::services::reading_backup::recover(&db, &root, &day).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

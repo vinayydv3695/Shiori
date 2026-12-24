@@ -75,3 +75,6 @@ pub mod discovery_service;
 pub mod piper_service;
 pub mod edge_tts_service;
 pub mod sync_service;
+pub mod peer_transport;
+pub mod sync_history;
+pub mod reading_backup;

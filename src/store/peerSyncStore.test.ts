@@ -5,6 +5,7 @@ import { SyncClient } from '@/lib/sync';
 vi.mock('@/lib/sync', () => ({
   SyncClient: {
     getServerStatus: vi.fn(),
+    forgetHost: vi.fn(),
     scanForCompanions: vi.fn(),
     syncWithCompanion: vi.fn(),
   },
@@ -19,6 +20,7 @@ describe('usePeerSyncStore', () => {
       isScanning: false,
       isSyncing: false,
       savedHost: null,
+      failures: 0, retryAt: 0, lastError: null,
       lastSyncedAt: null,
       lastSyncSummary: null,
       autoSyncEnabled: true,
@@ -84,6 +86,44 @@ describe('usePeerSyncStore', () => {
     expect(usePeerSyncStore.getState().lastSyncedAt).toBe('2026-11-03T12:00:00Z');
     expect(localStorage.getItem('sync_host_ip')).toBe('192.168.1.105');
     expect(localStorage.getItem('sync_host_token')).toBe('token-123');
+  });
+
+  it('reconnects once after an address change and remembers only a verified response', async () => {
+    const savedHost = { ip: '192.168.1.5', port: 8081, token: 'old', name: 'My PC' };
+    usePeerSyncStore.setState({ savedHost });
+    vi.mocked(SyncClient.scanForCompanions).mockResolvedValueOnce([
+      { name: 'Other', ip: '192.168.1.8', port: 8081 },
+      { name: 'My_PC', ip: '192.168.1.9', port: 8081 },
+    ]);
+    vi.mocked(SyncClient.syncWithCompanion).mockRejectedValueOnce('Cannot reach desktop').mockResolvedValueOnce({
+      host_device_name: 'My PC', received_books: 0, sent_books: 0, received_sessions: 0,
+      sent_sessions: 0, timestamp: '2026-12-01T12:00:00Z', message: '',
+    });
+    const { autoResumeSync, forgetHost } = usePeerSyncStore.getState();
+    await Promise.all([autoResumeSync(), autoResumeSync()]);
+    expect(SyncClient.syncWithCompanion).toHaveBeenCalledTimes(2);
+    expect(SyncClient.syncWithCompanion).toHaveBeenLastCalledWith('192.168.1.9', 8081, 'old');
+    expect(localStorage.getItem('sync_host_ip')).toBe('192.168.1.9');
+    await forgetHost();
+    expect(SyncClient.forgetHost).toHaveBeenCalledOnce();
+    expect(localStorage.getItem('sync_host_token')).toBeNull();
+    expect(usePeerSyncStore.getState().savedHost).toBeNull();
+  });
+
+  it('respects disabled auto-sync, backs off on failure and allows a manual retry', async () => {
+    const savedHost = { ip: '192.168.1.5', port: 8081, token: 'old' };
+    usePeerSyncStore.setState({ savedHost, autoSyncEnabled: false });
+    const { autoResumeSync, setAutoSyncEnabled, syncWithSavedHost } = usePeerSyncStore.getState();
+    await autoResumeSync();
+    expect(SyncClient.syncWithCompanion).not.toHaveBeenCalled();
+    setAutoSyncEnabled(true);
+    vi.mocked(SyncClient.syncWithCompanion).mockRejectedValue('Cannot reach desktop');
+    await autoResumeSync();
+    await autoResumeSync();
+    expect(SyncClient.syncWithCompanion).toHaveBeenCalledOnce();
+    expect(usePeerSyncStore.getState().lastError).toContain('firewall');
+    await expect(syncWithSavedHost()).rejects.toBe('Cannot reach desktop');
+    expect(SyncClient.syncWithCompanion).toHaveBeenCalledTimes(2);
   });
 
   it('toggles auto sync preference', () => {

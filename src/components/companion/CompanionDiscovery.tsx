@@ -1,3 +1,4 @@
+import { SyncHealthPanel } from '@/components/companion/SyncHealthPanel';
 import { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -241,10 +242,6 @@ export function CompanionDiscovery() {
           <div className="bg-muted/40 border border-primary/20 rounded-xl p-3.5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <span className="relative flex h-2.5 w-2.5">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
-                </span>
                 <div>
                   <div className="text-sm font-medium flex items-center gap-1.5">
                     {savedHost.name || 'Companion Desktop'}
@@ -280,14 +277,15 @@ export function CompanionDiscovery() {
           </div>
         )}
 
+        <SyncHealthPanel />
         {/* Auto-Sync Toggle */}
         <div className="flex items-center justify-between py-1 px-1">
           <div className="space-y-0.5">
             <label className="text-xs font-medium cursor-pointer" htmlFor="auto-sync-toggle">
-              Auto-Sync on App Open & Resume
+              Auto-sync while open
             </label>
             <p className="text-[11px] text-muted-foreground">
-              Instant resume: sync reading progress and streaks when on the same Wi-Fi
+              Sync on Wi-Fi when you return, close a book, or leave the library open.
             </p>
           </div>
           <Switch

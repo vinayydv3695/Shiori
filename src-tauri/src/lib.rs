@@ -1169,7 +1169,7 @@ pub fn run() {
             let sync_service = Arc::new(tokio::sync::Mutex::new(SyncService::new(
                 database.clone(),
                 Some(8081),
-            )));
+            ).with_app(app.handle().clone())));
             app.manage(sync_service.clone());
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1178,6 +1178,7 @@ pub fn run() {
                 let discovery_for_start = discovery_service.clone();
                 tauri::async_runtime::spawn(async move {
                     let mut s = sync_for_start.lock().await;
+                    if !s.auto_start().unwrap_or(false) { return; }
                     if let Err(e) = s.start_server().await {
                         log::warn!("Auto-starting sync server on desktop: {}", e);
                         return;

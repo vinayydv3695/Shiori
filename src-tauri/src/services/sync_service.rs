@@ -90,10 +90,13 @@ pub struct SyncDelta {
 
 #[derive(Clone)]
 struct AppState {
+    app: Option<tauri::AppHandle>,
+    tickets: super::peer_transport::Tickets,
     db: Database,
 }
 
 pub struct SyncService {
+    app: Option<tauri::AppHandle>,
     db: Database,
     server_handle: Option<JoinHandle<Result<()>>>,
     port: u16,
@@ -103,9 +106,29 @@ impl SyncService {
     pub fn new(db: Database, port: Option<u16>) -> Self {
         Self {
             db,
+            app: None,
             server_handle: None,
             port: port.unwrap_or(8081),
         }
+    }
+
+    pub fn with_app(mut self, app: tauri::AppHandle) -> Self {
+        self.app = Some(app);
+        self
+    }
+
+    pub fn auto_start(&self) -> Result<bool> {
+        let conn = self.db.get_connection().map_err(|e| anyhow!("{}", e))?;
+        let disabled: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM settings WHERE key='sync_server_enabled' AND value='false')",
+            [], |r|r.get(0))?;
+        Ok(!disabled)
+    }
+
+    pub fn remember_server(&self, enabled: bool) -> Result<()> {
+        let conn = self.db.get_connection().map_err(|e| anyhow!("{}", e))?;
+        conn.execute("INSERT OR REPLACE INTO settings(key,value,type) VALUES ('sync_server_enabled',?,'boolean')",[enabled.to_string()])?;
+        Ok(())
     }
 
     /// Gets or generates the pairing token for sync
@@ -171,6 +194,8 @@ impl SyncService {
         self.ensure_pairing_token()?;
 
         let state = AppState {
+            app: self.app.clone(),
+            tickets: Default::default(),
             db: self.db.clone(),
         };
 
@@ -179,6 +204,20 @@ impl SyncService {
             .route("/sync/delta", get(handle_get_delta))
             .route("/sync/push", post(handle_push_delta))
             .route("/sync/p2p", post(handle_p2p_sync))
+            .route(
+                "/sync/v2/ticket",
+                get(|State(state): State<AppState>| async move {
+                    (
+                        [(axum::http::header::CACHE_CONTROL, "no-store")],
+                        state.tickets.issue(),
+                    )
+                }),
+            )
+            .route(
+                "/sync/v2/:ticket",
+                post(handle_secure_sync)
+                    .layer(axum::extract::DefaultBodyLimit::max(32 * 1024 * 1024)),
+            )
             .layer(TraceLayer::new_for_http())
             .with_state(state);
 
@@ -252,6 +291,8 @@ fn find_existing_annotation(
     ann_type: &str,
     location: &str,
     cfi_range: Option<&str>,
+    selected: Option<&str>,
+    created: &str,
 ) -> rusqlite::Result<Option<(i64, String)>> {
     if let Some(cfi) = cfi_range.map(str::trim).filter(|c| !c.is_empty()) {
         return conn
@@ -271,15 +312,17 @@ fn find_existing_annotation(
                 "SELECT id, updated_at FROM annotations
                  WHERE book_id = ?1 AND type = ?2
                    AND (cfi_range IS NULL OR TRIM(cfi_range) = '')
-                   AND location != '' AND location = ?3
+                   AND location != '' AND location = ?3 AND selected_text IS ?4
                  LIMIT 1",
-                params![book_id, ann_type, location],
+                params![book_id, ann_type, location, selected],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional();
     }
 
-    Ok(None)
+    conn.query_row("SELECT id,updated_at FROM annotations WHERE book_id=? AND type=?
+        AND trim(location)='' AND trim(coalesce(cfi_range,''))='' AND created_at=? AND selected_text IS ? LIMIT 1",
+        params![book_id,ann_type,created,selected],|r|Ok((r.get(0)?,r.get(1)?))).optional()
 }
 
 // --- Matching & Sync Logic ---
@@ -306,7 +349,7 @@ pub fn find_local_book_id(
     if let Some(hash) = file_hash {
         if !hash.is_empty() {
             if let Ok(id) = conn.query_row(
-                "SELECT id FROM books WHERE file_hash = ?1 AND in_trash = 0 LIMIT 1",
+                "SELECT MIN(id) FROM books WHERE file_hash = ?1 AND in_trash = 0 HAVING COUNT(*)=1",
                 params![hash],
                 |r| r.get(0),
             ) {
@@ -319,7 +362,7 @@ pub fn find_local_book_id(
     if let Some(code) = isbn {
         if !code.is_empty() {
             if let Ok(id) = conn.query_row(
-                "SELECT id FROM books WHERE (isbn = ?1 OR isbn13 = ?1) AND in_trash = 0 LIMIT 1",
+                "SELECT MIN(id) FROM books WHERE (isbn = ?1 OR isbn13 = ?1) AND in_trash = 0 HAVING COUNT(*)=1",
                 params![code],
                 |r| r.get(0),
             ) {
@@ -332,8 +375,10 @@ pub fn find_local_book_id(
     let clean_title = title.trim();
     if !clean_title.is_empty() {
         if let Ok(id) = conn.query_row(
-            "SELECT id FROM books WHERE LOWER(TRIM(title)) = LOWER(?1) AND in_trash = 0 LIMIT 1",
-            params![clean_title],
+            "SELECT MIN(id) FROM books WHERE LOWER(TRIM(title)) = LOWER(?1) AND in_trash = 0
+                HAVING COUNT(*)=1 AND (?2 IS NULL OR NULLIF(MAX(file_hash),'') IS NULL)
+                AND (?3 IS NULL OR (NULLIF(MAX(isbn),'') IS NULL AND NULLIF(MAX(isbn13),'') IS NULL))",
+            params![clean_title,file_hash.filter(|h|!h.is_empty()),isbn.filter(|h|!h.is_empty())],
             |r| r.get(0),
         ) {
             return Some(id);
@@ -348,32 +393,51 @@ pub fn apply_incoming_sync_data(
     payload: &PeerSyncPayload,
 ) -> Result<(usize, usize)> {
     let tx = conn.transaction()?;
+    super::sync_history::begin(&tx)?;
     let mut updated_books = 0;
     let mut updated_sessions = 0;
 
+    let mut matched = HashMap::new();
+    let mut title_counts = HashMap::new();
+    for book in &payload.books {
+        *title_counts
+            .entry(book.title.trim().to_lowercase())
+            .or_insert(0) += 1;
+    }
     for book_sync in &payload.books {
-        if let Some(book_id) = find_local_book_id(
+        let local_id = find_local_book_id(
             &tx,
             &book_sync.book_uuid,
-            &book_sync.title,
+            if title_counts[&book_sync.title.trim().to_lowercase()] == 1 {
+                &book_sync.title
+            } else {
+                ""
+            },
             book_sync.isbn.as_deref(),
             book_sync.file_hash.as_deref(),
-        ) {
+        );
+        matched.insert(book_sync.book_uuid.as_str(), local_id);
+        if let Some(book_id) = local_id {
             let mut book_changed = false;
 
             if let Some(prog) = &book_sync.progress {
-                let existing_last_read: Option<String> = tx
-                    .query_row(
-                        "SELECT last_read FROM reading_progress WHERE book_id = ?1",
-                        params![book_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-
-                let should_update = match existing_last_read {
-                    Some(ref local_lr) => sync_timestamp_ge(&prog.last_read, local_lr),
-                    None => true,
-                };
+                let existing = tx.query_row(
+                    "SELECT last_read,progress_percent,current_location,cfi_location,current_page,total_pages FROM reading_progress WHERE book_id=?1",
+                    [book_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<f64>>(1)?.unwrap_or_default(),
+                        r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<i32>>(4)?,r.get::<_,Option<i32>>(5)?))
+                ).optional()?;
+                // Equal clocks must converge to the same position in either direction.
+                let should_update = existing.is_none_or(|(time, pct, loc, cfi, page, total)| {
+                    sync_timestamp_gt(&prog.last_read, &time)
+                        || (sync_timestamp_ge(&prog.last_read, &time)
+                            && (
+                                prog.progress_percent,
+                                &prog.current_location,
+                                &prog.cfi_location,
+                                prog.current_page,
+                                prog.total_pages,
+                            ) > (pct, &loc, &cfi, page, total))
+                });
 
                 if should_update {
                     tx.execute(
@@ -413,7 +477,7 @@ pub fn apply_incoming_sync_data(
                 }
             } else if let Some(ref status) = book_sync.reading_status {
                 let changed = tx.execute(
-                    "UPDATE books SET reading_status = ?1 WHERE id = ?2 AND reading_status != ?1",
+                    "UPDATE books SET reading_status = ?1 WHERE id = ?2 AND reading_status != ?1 AND NOT EXISTS (SELECT 1 FROM reading_progress WHERE book_id=?2)",
                     params![status, book_id],
                 )?;
                 if changed > 0 {
@@ -429,6 +493,8 @@ pub fn apply_incoming_sync_data(
                     &bm.annotation_type,
                     &bm.location,
                     bm.cfi_range.as_deref(),
+                    bm.selected_text.as_deref(),
+                    &bm.created_at,
                 )?;
 
                 match existing {
@@ -451,7 +517,11 @@ pub fn apply_incoming_sync_data(
                         book_changed = true;
                     }
                     Some((ann_id, local_updated)) => {
-                        if sync_timestamp_gt(&bm.updated_at, &local_updated) {
+                        let wins_tie = !sync_timestamp_gt(&bm.updated_at,&local_updated)
+                            && sync_timestamp_ge(&bm.updated_at,&local_updated)
+                            && tx.query_row("SELECT (?1,?2,?3,?4) > (coalesce(note_content,''),coalesce(selected_text,''),coalesce(color,''),location) FROM annotations WHERE id=?5",
+                            params![bm.note_content.as_deref().unwrap_or_default(),bm.selected_text.as_deref().unwrap_or_default(),bm.color.as_deref().unwrap_or("#FFEB3B"),bm.location,ann_id], |r|r.get::<_,bool>(0))?;
+                        if wins_tie || sync_timestamp_gt(&bm.updated_at, &local_updated) {
                             tx.execute(
                                 "UPDATE annotations SET location = ?1, cfi_range = ?2, selected_text = ?3, note_content = ?4, color = ?5, updated_at = ?6
                                  WHERE id = ?7",
@@ -479,13 +549,13 @@ pub fn apply_incoming_sync_data(
 
     // Sessions sync (streak & reading time continuity)
     for session in &payload.sessions {
-        if let Some(book_id) = find_local_book_id(
-            &tx,
-            &session.book_uuid,
-            &session.book_title,
-            None,
-            None,
-        ) {
+        if let Some(book_id) = matched
+            .get(session.book_uuid.as_str())
+            .copied()
+            .unwrap_or_else(|| {
+                find_local_book_id(&tx, &session.book_uuid, &session.book_title, None, None)
+            })
+        {
             let res = tx.execute(
                 "INSERT INTO reading_sessions (id, book_id, started_at, ended_at, duration_seconds, pages_start, pages_end)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -493,7 +563,11 @@ pub fn apply_incoming_sync_data(
                  ended_at = excluded.ended_at,
                  duration_seconds = excluded.duration_seconds,
                  pages_start = excluded.pages_start,
-                 pages_end = excluded.pages_end",
+                 pages_end = excluded.pages_end
+                 WHERE reading_sessions.book_id = excluded.book_id AND
+                    (excluded.duration_seconds > reading_sessions.duration_seconds OR
+                     (excluded.duration_seconds = reading_sessions.duration_seconds AND
+                      reading_sessions.ended_at IS NULL AND excluded.ended_at IS NOT NULL))",
                 params![
                     session.id,
                     book_id,
@@ -510,14 +584,12 @@ pub fn apply_incoming_sync_data(
         }
     }
 
+    super::sync_history::finish(&tx)?;
     tx.commit()?;
     Ok((updated_books, updated_sessions))
 }
 
-pub fn extract_local_sync_data(
-    conn: &Connection,
-    since: Option<&str>,
-) -> Result<PeerSyncPayload> {
+pub fn extract_local_sync_data(conn: &Connection, since: Option<&str>) -> Result<PeerSyncPayload> {
     let hostname = hostname::get()
         .unwrap_or_else(|_| "Shiori_Device".into())
         .to_string_lossy()
@@ -527,7 +599,7 @@ pub fn extract_local_sync_data(
     let mut books = Vec::new();
 
     let mut stmt = conn.prepare(
-        "SELECT b.id, b.uuid, b.title, b.isbn, b.file_hash, b.reading_status, b.modified_date,
+        "SELECT b.id, b.uuid, b.title, COALESCE(NULLIF(b.isbn,''),b.isbn13), b.file_hash, b.reading_status, b.modified_date,
                 p.current_location, p.progress_percent, p.current_page, p.total_pages, p.cfi_location, p.last_read
          FROM books b
          LEFT JOIN reading_progress p ON b.id = p.book_id
@@ -582,8 +654,7 @@ pub fn extract_local_sync_data(
                     updated_at: r.get(7)?,
                 })
             })?
-            .flatten()
-            .collect();
+            .collect::<rusqlite::Result<_>>()?;
 
         if let Some(since_ts) = since_filter {
             let prog_match = prog
@@ -609,12 +680,12 @@ pub fn extract_local_sync_data(
         });
     }
 
-    // Reading sessions (last 200 or since)
+    // Include offline sessions even after an extended gap.
     let mut sess_stmt = conn.prepare(
         "SELECT s.id, b.uuid, b.title, s.started_at, s.ended_at, s.duration_seconds, s.pages_start, s.pages_end
          FROM reading_sessions s
          JOIN books b ON s.book_id = b.id
-         ORDER BY s.started_at DESC",
+         WHERE b.in_trash=0 ORDER BY s.started_at DESC",
     )?;
     let sess_rows = sess_stmt.query_map([], |row| {
         Ok(PeerReadingSession {
@@ -630,11 +701,11 @@ pub fn extract_local_sync_data(
     })?;
 
     let sessions: Vec<PeerReadingSession> = sess_rows
-        .flatten()
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|s| {
             since_filter.map_or(true, |since_ts| sync_timestamp_ge(&s.started_at, since_ts))
         })
-        .take(200)
         .collect();
 
     Ok(PeerSyncPayload {
@@ -680,7 +751,10 @@ fn verify_token(state: &AppState, headers: &HeaderMap) -> Result<bool, (StatusCo
 
     match expected_token {
         Some(expected) if expected == token => Ok(true),
-        _ => Err((StatusCode::UNAUTHORIZED, "Invalid pairing token".to_string())),
+        _ => Err((
+            StatusCode::UNAUTHORIZED,
+            "Invalid pairing token".to_string(),
+        )),
     }
 }
 
@@ -718,8 +792,37 @@ async fn handle_pair(
             status: "ok".to_string(),
             message: "Paired successfully".to_string(),
         })),
-        _ => Err((StatusCode::UNAUTHORIZED, "Invalid pairing token".to_string())),
+        _ => Err((
+            StatusCode::UNAUTHORIZED,
+            "Invalid pairing token".to_string(),
+        )),
     }
+}
+
+async fn handle_secure_sync(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Vec<u8>, StatusCode> {
+    use super::peer_transport::{open, seal};
+    if !state.tickets.consume(&id) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let token: String = state
+        .db
+        .get_connection()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .query_row(
+            "SELECT value FROM settings WHERE key='sync_pairing_token'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let payload = open(&token, &format!("request/{id}"), &mut body.to_vec())
+        .map_err(|_| StatusCode::UNAUTHORIZED)?;
+    let reply = format!("reply/{id}/{:?}", &body[..12]);
+    let Json(response) = merge_peer(state, payload).map_err(|e| e.0)?;
+    seal(&token, &reply, &response).map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)
 }
 
 async fn handle_p2p_sync(
@@ -729,22 +832,48 @@ async fn handle_p2p_sync(
 ) -> Result<Json<PeerSyncResponse>, (StatusCode, String)> {
     verify_token(&state, &headers)?;
 
+    merge_peer(state, payload)
+}
+
+fn merge_peer(
+    state: AppState,
+    payload: PeerSyncPayload,
+) -> Result<Json<PeerSyncResponse>, (StatusCode, String)> {
     let mut conn = state
         .db
         .get_connection()
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     // 1. Apply incoming changes
-    let (synced_books, synced_sessions) = apply_incoming_sync_data(&mut conn, &payload)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to apply sync data: {}", e)))?;
+    let (synced_books, synced_sessions) =
+        apply_incoming_sync_data(&mut conn, &payload).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to apply sync data: {}", e),
+            )
+        })?;
+
+    if synced_books + synced_sessions > 0 {
+        if let Some(app) = state.app.as_ref() {
+            use tauri::Emitter;
+            let _ = app.emit("library-updated", ());
+        }
+    }
 
     // 2. Extract host changes to return for bi-directional continuity
-    let host_data = extract_local_sync_data(&conn, payload.since.as_deref())
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to extract local sync data: {}", e)))?;
+    let host_data = extract_local_sync_data(&conn, payload.since.as_deref()).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed to extract local sync data: {}", e),
+        )
+    })?;
 
     Ok(Json(PeerSyncResponse {
         success: true,
-        message: format!("Applied {} books, {} sessions", synced_books, synced_sessions),
+        message: format!(
+            "Applied {} books, {} sessions",
+            synced_books, synced_sessions
+        ),
         synced_books,
         synced_sessions,
         host_data,
@@ -839,7 +968,9 @@ pub fn build_sync_delta(conn: &Connection, since: &str) -> Result<SyncDelta> {
                 cover_path: row.get(15)?,
                 page_count: row.get(16)?,
                 word_count: row.get(17)?,
-                language: row.get::<_, Option<String>>(18)?.unwrap_or_else(|| "eng".to_string()),
+                language: row
+                    .get::<_, Option<String>>(18)?
+                    .unwrap_or_else(|| "eng".to_string()),
                 added_date: row.get(19)?,
                 modified_date: row.get(20)?,
                 last_opened: row.get(21)?,
@@ -878,6 +1009,7 @@ pub fn build_sync_delta(conn: &Connection, since: &str) -> Result<SyncDelta> {
 
 pub fn apply_sync_delta(conn: &mut Connection, payload: &SyncDelta) -> Result<(usize, usize)> {
     let tx = conn.transaction()?;
+    super::sync_history::begin(&tx)?;
 
     let mut peer_to_local: HashMap<i64, i64> = HashMap::new();
     for peer_book in &payload.books {
@@ -951,6 +1083,8 @@ pub fn apply_sync_delta(conn: &mut Connection, payload: &SyncDelta) -> Result<(u
             &ann.annotation_type,
             &ann.location,
             ann.cfi_range.as_deref(),
+            ann.selected_text.as_deref(),
+            &ann.created_at,
         )?;
 
         match existing {
@@ -993,6 +1127,7 @@ pub fn apply_sync_delta(conn: &mut Connection, payload: &SyncDelta) -> Result<(u
         }
     }
 
+    super::sync_history::finish(&tx)?;
     tx.commit()?;
     Ok((applied_progress, applied_annotations))
 }
@@ -1133,11 +1268,13 @@ mod tests {
              VALUES (5, 'chap_3', 35.0, 52, 150, 'epubcfi(/6/6)', '2026-11-02T15:30:00Z')",
             [],
         ).unwrap();
-        client_conn.execute(
-            "INSERT INTO reading_sessions (id, book_id, started_at, ended_at, duration_seconds)
+        client_conn
+            .execute(
+                "INSERT INTO reading_sessions (id, book_id, started_at, ended_at, duration_seconds)
              VALUES ('sess-uuid-1', 5, '2026-11-02T15:00:00Z', '2026-11-02T15:30:00Z', 1800)",
-            [],
-        ).unwrap();
+                [],
+            )
+            .unwrap();
 
         // Extract client delta
         let client_payload = extract_local_sync_data(&client_conn, None).unwrap();
@@ -1145,7 +1282,8 @@ mod tests {
         assert_eq!(client_payload.sessions.len(), 1);
 
         // Apply client delta to host
-        let (updated_books, updated_sessions) = apply_incoming_sync_data(&mut host_conn, &client_payload).unwrap();
+        let (updated_books, updated_sessions) =
+            apply_incoming_sync_data(&mut host_conn, &client_payload).unwrap();
         assert_eq!(updated_books, 1);
         assert_eq!(updated_sessions, 1);
 
@@ -1161,16 +1299,93 @@ mod tests {
         assert_eq!(last_read, "2026-11-02T15:30:00Z");
 
         // Verify session was added to host mapped to host's local book_id (1)
-        let sess_book_id: i64 = host_conn.query_row(
-            "SELECT book_id FROM reading_sessions WHERE id = 'sess-uuid-1'",
-            [],
-            |r| r.get(0),
-        ).unwrap();
+        let sess_book_id: i64 = host_conn
+            .query_row(
+                "SELECT book_id FROM reading_sessions WHERE id = 'sess-uuid-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(sess_book_id, 1);
+        assert_eq!(
+            apply_incoming_sync_data(&mut host_conn, &client_payload).unwrap(),
+            (0, 0)
+        );
+        use crate::services::sync_history::{list, restore};
+        assert_eq!(list(&host_conn).unwrap().len(), 1);
+        restore(&mut host_conn, 1).unwrap();
+        assert_eq!(list(&host_conn).unwrap().len(), 2);
+        assert_eq!(
+            extract_local_sync_data(&host_conn, None).unwrap().books[0]
+                .progress
+                .as_ref()
+                .unwrap()
+                .current_location,
+            "chap_1"
+        );
+        restore(&mut host_conn, 2).unwrap();
+        assert_eq!(
+            extract_local_sync_data(&host_conn, None).unwrap().books[0]
+                .progress
+                .as_ref()
+                .unwrap()
+                .current_location,
+            "chap_3"
+        );
     }
 
     #[test]
-    fn test_extract_includes_books_without_progress_and_dedups_by_cfi_without_empty_location_collision() {
+    fn equal_time_edits_converge_in_either_direction() {
+        let mut a = setup_test_db();
+        let mut b = setup_test_db();
+        for (db, pct, note) in [(&a, 20, "second"), (&b, 40, "first")] {
+            db.execute(
+                "INSERT INTO books(id,uuid,title) VALUES(1,'same','Book')",
+                [],
+            )
+            .unwrap();
+            db.execute("INSERT INTO reading_progress(book_id,current_location,progress_percent,last_read) VALUES(1,'ch2',?,'2026-05-01 12:00:00')",[pct]).unwrap();
+            db.execute("INSERT INTO annotations(book_id,type,location,note_content,updated_at) VALUES(1,'note','ch2',?,'2026-05-01T12:00:00Z')",[note]).unwrap();
+        }
+        let left = extract_local_sync_data(&a, None).unwrap();
+        let right = extract_local_sync_data(&b, None).unwrap();
+        apply_incoming_sync_data(&mut a, &right).unwrap();
+        apply_incoming_sync_data(&mut b, &left).unwrap();
+        for db in [&a, &b] {
+            let book = extract_local_sync_data(db, None).unwrap().books.remove(0);
+            assert_eq!(book.progress.unwrap().progress_percent, 40.);
+            assert_eq!(book.bookmarks[0].note_content.as_deref(), Some("second"));
+            assert_eq!(crate::services::sync_history::list(db).unwrap().len(), 1);
+        }
+    }
+
+    #[test]
+    fn ambiguous_titles_and_conflicting_hashes_do_not_match() {
+        let conn = setup_test_db();
+        conn.execute(
+            "INSERT INTO books(id,uuid,title,file_hash) VALUES(1,'a','Re Zero','one')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            find_local_book_id(&conn, "x", "Re Zero", None, Some("two")),
+            None
+        );
+        conn.execute(
+            "INSERT INTO books(id,uuid,title,file_hash) VALUES(2,'b','Re Zero','two')",
+            [],
+        )
+        .unwrap();
+        assert_eq!(find_local_book_id(&conn, "x", "Re Zero", None, None), None);
+        assert_eq!(
+            find_local_book_id(&conn, "x", "Re Zero", None, Some("two")),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn test_extract_includes_books_without_progress_and_dedups_by_cfi_without_empty_location_collision(
+    ) {
         let mut host = setup_test_db();
         let client = setup_test_db();
 
@@ -1211,14 +1426,39 @@ mod tests {
         assert_eq!(updated, 1);
 
         let status: String = host
-            .query_row("SELECT reading_status FROM books WHERE id = 10", [], |r| r.get(0))
+            .query_row("SELECT reading_status FROM books WHERE id = 10", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(status, "reading");
 
         let ann_count: i64 = host
-            .query_row("SELECT COUNT(*) FROM annotations WHERE book_id = 10", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM annotations WHERE book_id = 10",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(ann_count, 2, "two highlights with empty location must not overwrite each other");
+        let mut change = payload.clone();
+        change.books[0].bookmarks[0].note_content = Some("New note".into());
+        change.books[0].bookmarks[0].updated_at = "2026-11-03T12:02:00Z".into();
+        assert_eq!(
+            apply_incoming_sync_data(&mut host, &change).unwrap(),
+            (1, 0)
+        );
+        assert_eq!(
+            apply_incoming_sync_data(&mut host, &change).unwrap(),
+            (0, 0)
+        );
+        crate::services::sync_history::restore(&mut host, 1).unwrap();
+        assert!(extract_local_sync_data(&host, None).unwrap().books[0]
+            .bookmarks
+            .iter()
+            .all(|a| a.note_content.is_none()));
+        assert_eq!(
+            ann_count, 2,
+            "two highlights with empty location must not overwrite each other"
+        );
     }
 
     #[test]
@@ -1293,12 +1533,20 @@ mod tests {
             .unwrap();
         assert_eq!(prog_count, 1);
         let loc: String = lconn
-            .query_row("SELECT current_location FROM reading_progress WHERE book_id = 7", [], |r| r.get(0))
+            .query_row(
+                "SELECT current_location FROM reading_progress WHERE book_id = 7",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(loc, "ch5");
 
         let note: String = lconn
-            .query_row("SELECT note_content FROM annotations WHERE book_id = 7", [], |r| r.get(0))
+            .query_row(
+                "SELECT note_content FROM annotations WHERE book_id = 7",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(note, "Great part");
     }
@@ -1310,29 +1558,72 @@ mod tests {
         let phone = Database::new(dir.path().join("phone.db")).unwrap();
         for (db, uuid) in [(&desktop, "desktop-id"), (&phone, "phone-id")] {
             let conn = db.get_connection().unwrap();
-            conn.execute("INSERT INTO books (uuid, title, file_path, file_format, file_hash)
-                VALUES (?1, 'Sample', 'sample.epub', 'epub', 'same-file')", [uuid]).unwrap();
+            conn.execute(
+                "INSERT INTO books (uuid, title, file_path, file_format, file_hash)
+                VALUES (?1, 'Sample', 'sample.epub', 'epub', 'same-file')",
+                [uuid],
+            )
+            .unwrap();
         }
         let mut server = SyncService::new(desktop.clone(), Some(0));
         server.start_server().await.unwrap();
+        server.remember_server(false).unwrap();
+        assert!(!SyncService::new(desktop.clone(), None)
+            .auto_start()
+            .unwrap());
         let endpoint = format!("http://127.0.0.1:{}/sync/p2p", server.port);
-        let client = reqwest::Client::builder().no_proxy()
-            .timeout(std::time::Duration::from_secs(5)).build().unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
         let payload = {
             let conn = phone.get_connection().unwrap();
-            conn.execute("INSERT INTO reading_progress (book_id, current_location, progress_percent)
-                SELECT id, 'chapter_3', 42 FROM books", []).unwrap();
+            conn.execute(
+                "INSERT INTO reading_progress (book_id, current_location, progress_percent)
+                SELECT id, 'chapter_3', 42 FROM books",
+                [],
+            )
+            .unwrap();
             extract_local_sync_data(&conn, None).unwrap()
         };
-        let denied = client.post(&endpoint).bearer_auth("wrong-token").json(&payload)
-            .send().await.unwrap();
+        let denied = client
+            .post(&endpoint)
+            .bearer_auth("wrong-token")
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(denied.status().as_u16(), 401);
-        let response = client.post(&endpoint).bearer_auth(server.get_pairing_token().unwrap())
-            .json(&payload).send().await.unwrap().error_for_status().unwrap()
-            .json::<PeerSyncResponse>().await.unwrap();
+        let response = client
+            .post(&endpoint)
+            .bearer_auth(server.get_pairing_token().unwrap())
+            .json(&payload)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<PeerSyncResponse>()
+            .await
+            .unwrap();
         assert_eq!(response.synced_books, 1);
         assert_eq!(response.host_data.books[0].book_uuid, "desktop-id");
-        assert_eq!(response.host_data.books[0].progress.as_ref().unwrap().current_location, "chapter_3");
+        assert_eq!(
+            response.host_data.books[0]
+                .progress
+                .as_ref()
+                .unwrap()
+                .current_location,
+            "chapter_3"
+        );
+        let base = format!("http://127.0.0.1:{}/sync/v2", server.port);
+        let exchange = super::super::peer_transport::exchange;
+        let token = server.get_pairing_token().unwrap();
+        let reply = exchange(&client, &base, &token, &payload).await.unwrap();
+        assert_eq!(reply.synced_books, 0);
+        server.rotate_pairing_token().unwrap();
+        assert!(exchange(&client, &base, &token, &payload).await.is_err());
         server.stop_server().await.unwrap();
     }
 

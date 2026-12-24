@@ -1,3 +1,12 @@
+# Release Notes (v1.0.47)
+
+## Reader characters and catch-up
+
+- Open Characters to see first mentions, recent shared passages and the relationship web. Hide false matches and restore them in the same book.
+- Filter the timeline by character or follow family links to the passages that support them. Names and relationships are estimates.
+- Recap works offline. In supported text layouts, it stops before the current page. When the position is unavailable, it uses earlier chapters. Skipped chapters before your position count as read.
+- Online portraits and searches are optional and may reveal spoilers. AI recaps require enabled AI and an explicit request. They use selected excerpts without searching the rest of the library.
+
 # Release Notes (v1.0.46)
 
 ## Android Reader Sheet Centering & Top Bar Spacing Fix

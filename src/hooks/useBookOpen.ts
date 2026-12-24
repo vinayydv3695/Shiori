@@ -1,3 +1,4 @@
+import { decodeOffset } from '@/lib/readingPlace';
 import { useState, useCallback, useRef } from 'react';
 import { api, isAndroid, type ReadingProgress } from '@/lib/tauri';
 import { useUIStore } from '@/store/uiStore';
@@ -69,6 +70,7 @@ function deriveResumeTarget(bookId: number, progress: ReadingProgress): ResumeTa
     bookId,
     chapterIndex,
     scrollRatio,
+    textOffset: decodeOffset(loc, chapterIndex),
   };
 }
 

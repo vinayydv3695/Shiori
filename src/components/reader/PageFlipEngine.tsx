@@ -222,7 +222,7 @@ export const PageFlipEngine = memo(
         // ────────────────────────────────────────────────────────────
         if (!enabled || animationStyle === 'none') {
             return (
-                <div className={`${className || ''} ${chapterIndex === 0 ? 'premium-chapter-page--first' : ''}`}>
+                <div data-chapter-index={chapterIndex} className={`${className || ''} ${chapterIndex === 0 ? 'premium-chapter-page--first' : ''}`}>
                     <div
                         className={`premium-chapter-content ${chapterIndex === 0 ? 'premium-chapter-content--first-page' : ''}`}
                         dangerouslySetInnerHTML={{ __html: safeCurrentContent }}
@@ -239,6 +239,7 @@ export const PageFlipEngine = memo(
                 <AnimatePresence initial={false} custom={direction} mode="wait">
                     <motion.div
                         key={chapterIndex}
+                        data-chapter-index={chapterIndex}
                         custom={direction}
                         variants={getVariants()}
                         initial="enter"

@@ -1,3 +1,4 @@
+import { capturePlace, restorePlace, encodePlace, decodeOffset, type ReadingPlace } from '@/lib/readingPlace';
 import { logger } from '@/lib/logger';
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -26,7 +27,7 @@ import { ReaderTooltip } from './ReaderTooltip';
 import { escapeHtml } from '@/lib/sanitize';
 import DOMPurify from 'dompurify';
 import { applyHighlightsToDOM, scrollToAnnotationMark } from '@/lib/highlightAnnotations';
-import { scrollCanvasToSearchTerm, findBestMatchingBlock } from '@/lib/sceneHighlight';
+import { scrollElementToCenter, scrollCanvasToSearchTerm, findBestMatchingBlock } from '@/lib/sceneHighlight';
 import { notifyAnnotationsChanged, onAnnotationsChanged } from '@/lib/annotationEvents';
 import { handleExternalLinkClick } from '@/lib/externalLinks';
 import { useToastStore } from '@/store/toastStore';
@@ -748,42 +749,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     rhythmBeads,
   } = readingSettings;
 
-  /** Signature of everything that changes how pagination lays out. When it
-   *  changes, the paginated page cache must be rebuilt (F2). Initialised to
-   *  the mount-time key so the first settings effect run doesn't re-paginate. */
-  const lastLayoutKeyRef = useRef<string | null>(
-    JSON.stringify([theme, width, twoPageView, isPaginated, fontSize, uiScale, margin, paperTextureIntensity])
-  );
-  /** Pending (debounced) re-pagination from a layout-setting change. */
-  const _rePagSettingsTimerRef = useRef<number | null>(null);
-
-  // Apply all reading settings (typography, margins, etc.) on mount and when they change
   useEffect(() => {
     applyAllSettingsToDOM(readingSettings);
-
-    // F2 — a LAYOUT-affecting setting changed: the paginated page cache was
-    // built for the old width/font/margins, so text would clip at stale page
-    // boundaries. Rebuild the current chapter's pages (position preserved) via
-    // a short debounce. Continuous flow reflows in place — nothing to rebuild.
-    const layoutKey = JSON.stringify([theme, width, twoPageView, isPaginated, fontSize, uiScale, margin, paperTextureIntensity]);
-    if (layoutKey !== lastLayoutKeyRef.current) {
-      lastLayoutKeyRef.current = layoutKey;
-      if ((isPaginated || twoPageView) && !continuousFlow) {
-        if (_rePagSettingsTimerRef.current !== null) {
-          window.clearTimeout(_rePagSettingsTimerRef.current);
-        }
-        _rePagSettingsTimerRef.current = window.setTimeout(() => {
-          _rePagSettingsTimerRef.current = null;
-          rePaginatePreservingPosition();
-        }, 150);
-      }
-    }
-    return () => {
-      if (_rePagSettingsTimerRef.current !== null) {
-        window.clearTimeout(_rePagSettingsTimerRef.current);
-        _rePagSettingsTimerRef.current = null;
-      }
-    };
   }, [readingSettings]);
   const isDoodleMode = useDoodleStore(state => state.isDoodleMode);
   const toggleDoodleMode = useDoodleStore(state => state.toggleDoodleMode);
@@ -816,16 +783,32 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const [activePovCharacter, setActivePovCharacter] = useState<string | null>(null);
   const [povChapterIndices, setPovChapterIndices] = useState<number[]>([]);
 
-  // Word count for current chapter and book pacing calculations
+  const [bookWords, setBookWords] = useState(0);
+  const [flowWords, setFlowWords] = useState(0);
+  const seenCounts = useRef(new Map<number,number>());
+  useEffect(() => {
+    let active = true;
+    setBookWords(0);
+    seenCounts.current.clear();
+    api.getBook(bookId).then(book => {
+      if (active) setBookWords(book?.word_count || 0);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [bookId]);
   const chapterWordCount = useMemo(() => {
-    if (!currentChapter?.content) return 0;
-    return countWordsFromHtml(currentChapter.content);
-  }, [currentChapter?.content]);
-
+    if (continuousFlow && flowWords) return flowWords;
+    return countWordsFromHtml(currentChapter?.content);
+  }, [currentChapter?.content, continuousFlow, flowWords]);
   const totalBookWords = useMemo(() => {
     const chapters = metadata?.total_chapters || 1;
-    return chapters * (chapterWordCount || 2500);
-  }, [metadata?.total_chapters, chapterWordCount]);
+    if (bookWords > 0) return bookWords;
+    const samples = [...seenCounts.current.values()];
+    const average = samples.length ? samples.reduce((sum,n) => sum+n,0)/samples.length : 2200;
+    return Math.round(chapters * average);
+  }, [bookWords, metadata?.total_chapters, chapterWordCount, currentIndex]);
+  useEffect(() => {
+    if (chapterWordCount > 100) seenCounts.current.set(currentIndex, chapterWordCount);
+  }, [currentIndex,chapterWordCount]);
 
   const chapterProgressFraction = useMemo(() => {
     return Math.max(0, Math.min(1, (scrollProgress || 0) / 100));
@@ -893,6 +876,12 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const contentContainerRef = useRef<HTMLDivElement>(null);
   const readerContainerRef = useRef<HTMLDivElement>(null);
   const pageFlipRef = useRef<PageFlipHandle>(null);
+  const returnPlace = useRef<ReadingPlace | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const pendingPlace = useRef<ReadingPlace | null>(null);
+  const livePlace = useRef<ReadingPlace | null>(null);
+  const [flowSnippet, setFlowSnippet] = useState<string>();
+  const [continuousTarget, setContinuousTarget] = useState<ReadingPlace | null>(null);
   const scrollPositionsRef = useRef<Map<number, number>>(new Map());
   /** Parallel per-chapter paragraph anchor (block index at viewport top). Kept
    *  separate so scrollPositionsRef's `Map<number, number>` shape (and every
@@ -918,7 +907,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const loadChapterRef = useRef<(index: number, highlightTerm?: string | null, initialScrollRatio?: number) => Promise<void>>(async () => { });
   const chapterRequestRef = useRef(0);
   const chapterLoadInFlightRef = useRef(false);
-  const previousTwoPageViewRef = useRef(twoPageView);
+
   const previousDoodleChapterRef = useRef<number | null>(null);
   /** Guards the "Resuming reading" toast so it fires at most once per mount,
    *  even if the init useEffect re-runs due to unstable dep references. */
@@ -969,6 +958,9 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       ? initialScrollRatioOrSnippet
       : (targetSnippetParam || undefined);
 
+    if (chapterLoadInFlightRef.current) return;
+    const target = pendingPlace.current?.chapter === index ? pendingPlace.current : null;
+    pendingPlace.current = null;
     // If navigating to a scene within the already loaded chapter, immediately trigger scroll
     if (!continuousFlow && index === currentIndexRef.current && canvasRef.current && (highlightTerm?.trim() || targetSnippet?.trim())) {
       const isHoriz = canvasRef.current.classList.contains('premium-reading-canvas--paginated') ||
@@ -980,7 +972,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       });
     }
 
-    if (chapterLoadInFlightRef.current) return;
     const requestToken = ++chapterRequestRef.current;
     chapterLoadInFlightRef.current = true;
 
@@ -1045,6 +1036,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       const processedChapter = effectiveChapter;
 
       setCurrentChapter(processedChapter);
+      setFlowWords(0);
       setCurrentIndex(effectiveIndex);
       currentIndexRef.current = effectiveIndex;
       if (continuousFlow) {
@@ -1052,25 +1044,28 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       }
       setIsLoading(false);
 
-      const progressPercent = metadata
-        ? ((effectiveIndex + 1) / metadata.total_chapters) * 100
-        : 0;
-
-      const scrollRatio = scrollPositionsRef.current.get(effectiveIndex) || 0;
-      const savedBlockIndex = blockPositionsRef.current.get(effectiveIndex);
-      const location = scrollRatio > 0
-        ? `chapter_${effectiveIndex}:scroll_${scrollRatio.toFixed(6)}${savedBlockIndex !== undefined ? `:b${savedBlockIndex}` : ''}`
-        : `chapter_${effectiveIndex}`;
-      const cfi = `epubcfi(/0/${effectiveIndex}!/scroll/${scrollRatio.toFixed(6)})`;
-
-      try {
-        await api.saveReadingProgress(bookId, location, progressPercent, undefined, undefined, cfi);
-      } catch {
-        // Silently ignore database errors
+      const ratio = initialScrollRatio ?? scrollPositionsRef.current.get(effectiveIndex) ?? 0;
+      const place = target?.chapter === effectiveIndex ? target : { chapter: effectiveIndex, ratio };
+      livePlace.current = place;
+      setContinuousTarget(target);
+      setFlowSnippet(targetSnippet);
+      rememberScrollPosition(effectiveIndex, ratio);
+      setScrollProgress(ratio * 100);
+      const total = metadataRef.current?.total_chapters ?? metadata?.total_chapters;
+      if (!returnPlace.current && total && !target) {
+        const location = encodePlace(place);
+        const cfi = `epubcfi(/0/${effectiveIndex}!/scroll/${ratio.toFixed(6)})`;
+        await api.saveReadingProgress(bookId, location, 100 * (effectiveIndex + ratio) / total,
+          undefined, undefined, cfi).catch(() => {});
       }
 
       // ContinuousEpubView owns scrolling and search-term jumping when continuousFlow is enabled.
       if (!continuousFlow) {
+        // React may not have committed the canvas when the renderer resolves.
+        // Force layout before asking fonts.ready so the visible faces are queued.
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+        if (requestToken !== chapterRequestRef.current) return;
+        canvasRef.current?.getBoundingClientRect();
         await waitForStableReaderLayout(canvasRef.current);
         if (requestToken !== chapterRequestRef.current) return;
 
@@ -1114,7 +1109,17 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           // center the remembered block (index into getChapterBlockElements).
           // Bounded retries absorb late font swaps / late-mounting content; a
           // missing or out-of-range block silently falls back to the ratio scroll.
-          if (!isPendingAnnotation && !termToHighlight && !targetSnippet && !isHoriz) {
+          if (!isPendingAnnotation && !termToHighlight && !targetSnippet && target?.offset !== undefined) {
+            restorePlace(canvas, target);
+            // A cold font cache can change the column count after first paint.
+            // Never pull a reader back once they start navigating.
+            const left = canvas.scrollLeft, top = canvas.scrollTop;
+            window.setTimeout(() => {
+              if (requestToken !== chapterRequestRef.current || canvasRef.current !== canvas ||
+                  canvas.scrollLeft !== left || canvas.scrollTop !== top) return;
+              restorePlace(canvas,target);
+            }, 400);
+          } else if (!isPendingAnnotation && !termToHighlight && !targetSnippet && !isHoriz && target) {
             const requestedBlock = blockPositionsRef.current.get(index);
             if (requestedBlock !== undefined && requestedBlock >= 0) {
               void (async () => {
@@ -1142,6 +1147,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         if (effectiveSearchTarget) {
           let attempts = 0;
           const scrollToSearch = () => {
+            if (requestToken !== chapterRequestRef.current) return;
             const canvas = canvasRef.current;
             if (!canvas) return;
             const isHoriz = canvas.classList.contains('premium-reading-canvas--paginated') ||
@@ -1158,6 +1164,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
             } else if (scrolled && attempts === 0) {
               // Post-layout settlement: re-check alignment at 160ms and 360ms to absorb late font/image layout shifts
               setTimeout(() => {
+                if (requestToken !== chapterRequestRef.current) return;
                 const c = canvasRef.current;
                 if (c) {
                   scrollCanvasToSearchTerm(c, effectiveSearchTarget, {
@@ -1308,99 +1315,110 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     currentIndexRef.current = currentIndex;
   }, [currentIndex]);
 
-  const hasLoadedChapterRef = useRef(false);
-
+  // Preserve the last settled text offset through reflow. Reopening the
+  // chapter here would measure the new layout and overwrite the old position.
+  const reflowing = useRef(false);
   useEffect(() => {
-    hasLoadedChapterRef.current = Boolean(currentChapter);
-  }, [currentChapter]);
-
-  /**
-   * Rebuild the paginated layout for the current chapter while preserving the
-   * reader's position. Shared by the twoPageView toggle, the resize /
-   * orientation listener (F1) and the layout-affecting settings handler (F2).
-   *
-   * Position is preserved by loadChapter itself: it snapshots the current
-   * horizontal scroll ratio into scrollPositionsRef before re-rendering, then
-   * re-applies that ratio once the new pagination has stabilized. No-op unless
-   * a paginated (CSS-columns) layout is active; continuous flow already reflows
-   * in place and needs no rebuild.
-   */
-  const rePaginatePreservingPosition = useCallback(() => {
-    if (!hasLoadedChapterRef.current) return;
-    if (continuousFlow) return;
-    if (!isPaginated && !twoPageView) return;
-    void loadChapterRef.current(currentIndexRef.current);
-  }, [continuousFlow, isPaginated, twoPageView]);
+    const canvas = canvasRef.current;
+    if (!canvas || isLoading || !currentChapter) return;
+    let timer = 0;
+    let measurement = 0;
+    let generation = 0;
+    const capture = () => {
+      if (reflowing.current || chapterLoadInFlightRef.current) return;
+      livePlace.current = capturePlace(canvas,currentIndexRef.current);
+    };
+    const onScroll = () => {
+      clearTimeout(measurement);
+      measurement = window.setTimeout(capture, 100);
+    };
+    const cancel = () => {
+      generation++;
+      clearTimeout(timer);
+      reflowing.current = false;
+    };
+    const reflow = () => {
+      cancel();
+      clearTimeout(measurement);
+      const place = livePlace.current;
+      if (!place || chapterLoadInFlightRef.current) return;
+      reflowing.current = true;
+      const id = generation;
+      timer = window.setTimeout(async () => {
+        await waitForVisibleFonts();
+        if (generation !== id) return;
+        if (!chapterLoadInFlightRef.current && canvasRef.current === canvas) restorePlace(canvas,place);
+        reflowing.current = false;
+        onScroll();
+      }, 120);
+    };
+    const orientation = window.matchMedia('(orientation: portrait)');
+    window.addEventListener('resize',reflow);
+    orientation.addEventListener('change',reflow);
+    canvas.addEventListener('scroll',onScroll,{passive:true});
+    canvas.addEventListener('touchstart',cancel,{passive:true});
+    canvas.addEventListener('wheel',cancel,{passive:true});
+    if (!chapterLoadInFlightRef.current && !searchHighlight) reflow();
+    const initialMeasurement = window.setTimeout(capture,650);
+    return () => {
+      cancel();
+      clearTimeout(initialMeasurement);
+      clearTimeout(measurement);
+      window.removeEventListener('resize',reflow);
+      orientation.removeEventListener('change',reflow);
+      canvas.removeEventListener('scroll',onScroll);
+      canvas.removeEventListener('touchstart',cancel);
+      canvas.removeEventListener('wheel',cancel);
+    };
+  },[readingSettings,currentChapter,isLoading,isSidebarDocked && isSidebarOpen]);
 
   useEffect(() => {
     metadataRef.current = metadata;
   }, [metadata]);
 
   const flushProgressNow = useCallback(() => {
+    if (returnPlace.current || reflowing.current || chapterLoadInFlightRef.current || !metadataRef.current) return;
     const totalChapters = metadataRef.current?.total_chapters ?? 1;
-    let chapterIndex = currentIndexRef.current;
     const canvas = canvasRef.current;
-    let scrollRatio = scrollPositionsRef.current.get(chapterIndex) ?? 0;
-    let blockIndex = -1;
-
-    if (canvas) {
-      const isPag = canvas.classList.contains('premium-reading-canvas--paginated') ||
-                    canvas.classList.contains('premium-reading-canvas--two-page');
-      if (isPag) {
-        const { scrollLeft, scrollWidth, clientWidth } = canvas;
-        scrollRatio = scrollWidth > clientWidth ? scrollLeft / (scrollWidth - clientWidth) : 0;
-        rememberScrollPosition(chapterIndex, scrollRatio);
-      } else {
-        // Continuous/vertical flow: save by the chapter at the VIEWPORT TOP,
-        // NOT the largest-visible-area chapter (currentIndexRef, driven by the
-        // IntersectionObserver). Just after crossing a boundary the top of the
-        // screen is already in chapter N while N-1 may still cover more pixels;
-        // trusting the area-based index would save `chapter_{N-1}` at ratio ~1.0
-        // and resume a chapter early. Find the loaded chapter element that
-        // straddles scrollTop and compute the ratio against it.
-        const scrollTop = canvas.scrollTop;
-        const chapterEls = Array.from(
-          canvas.querySelectorAll('[data-chapter-index]')
-        ) as HTMLElement[];
-        let activeEl: HTMLElement | null = null;
-        for (const el of chapterEls) {
-          if (el.offsetTop <= scrollTop && scrollTop < el.offsetTop + el.scrollHeight) {
-            activeEl = el;
-            break;
-          }
-        }
-        // Fall back to the area-based active chapter's element when nothing
-        // straddles the top (e.g. very short first chapter above scrollTop 0).
-        if (!activeEl) {
-          activeEl = canvas.querySelector(`[data-chapter-index="${chapterIndex}"]`) as HTMLElement;
-        }
-        if (activeEl) {
-           const topIdx = parseInt(activeEl.getAttribute('data-chapter-index') || '', 10);
-           if (!Number.isNaN(topIdx)) chapterIndex = topIdx;
-           const distance = scrollTop - activeEl.offsetTop;
-           scrollRatio = distance > 0 && activeEl.scrollHeight > 0 ? distance / activeEl.scrollHeight : 0;
-           scrollRatio = Math.max(0, Math.min(1, scrollRatio));
-        } else {
-           const { scrollHeight, clientHeight } = canvas;
-           scrollRatio = scrollHeight > clientHeight ? scrollTop / (scrollHeight - clientHeight) : 0;
-        }
-        // Vertical flow only: remember which block sits at the viewport top so
-        // "continue reading" can re-center the exact paragraph on restore.
-        // Horizontal (paged) layouts get no anchor — their scroll math is
-        // scrollLeft-based and centering a block would break column alignment.
-        blockIndex = getChapterBlockAtViewportTop(canvas, chapterIndex);
-        rememberScrollPosition(chapterIndex, scrollRatio, blockIndex);
-      }
-    }
-
+    const place = canvas ? capturePlace(canvas, currentIndexRef.current) : livePlace.current;
+    if (!place) return;
+    const {chapter: chapterIndex, ratio: scrollRatio} = place;
+    livePlace.current = place;
+    const blockIndex = canvas && !canvas.matches('.premium-reading-canvas--paginated,.premium-reading-canvas--two-page')
+      ? getChapterBlockAtViewportTop(canvas,chapterIndex) : -1;
+    rememberScrollPosition(chapterIndex,scrollRatio,blockIndex);
     const progressPercent = ((chapterIndex + scrollRatio) / totalChapters) * 100;
-    const loc = scrollRatio > 0
-      ? `chapter_${chapterIndex}:scroll_${scrollRatio.toFixed(6)}${blockIndex >= 0 ? `:b${blockIndex}` : ''}`
-      : `chapter_${chapterIndex}`;
+    const loc = encodePlace(place,blockIndex);
     const cfi = `epubcfi(/0/${chapterIndex}!/scroll/${scrollRatio.toFixed(6)})`;
 
     api.saveReadingProgress(bookId, loc, Math.min(100, progressPercent), undefined, undefined, cfi).catch(() => { });
   }, [bookId]);
+
+  // A reference is a temporary excursion. Nested lookups keep the first origin.
+  const beginPreview = useCallback(() => {
+    if (!returnPlace.current && canvasRef.current) {
+      flushProgressNow();
+      returnPlace.current = livePlace.current ?? capturePlace(canvasRef.current, currentIndexRef.current);
+      setPreviewing(true);
+    }
+  }, [flushProgressNow]);
+  const explore = (index: number, term?: string | null, snippet?: string | null) => {
+    if (chapterLoadInFlightRef.current) return;
+    beginPreview();
+    void loadChapter(index, term ?? null, snippet);
+  };
+  const endPreview = async (stay: boolean) => {
+    const origin = returnPlace.current;
+    if (!origin || chapterLoadInFlightRef.current) return;
+    if (!stay) {
+      setQuickFindOpen(false);
+      pendingPlace.current = origin;
+      await loadChapter(origin.chapter, null, origin.ratio);
+    }
+    returnPlace.current = null;
+    setPreviewing(false);
+    if (stay) flushProgressNow();
+  };
 
   const handleScroll = useMemo(() => {
     let ticking = false;
@@ -1419,7 +1437,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
             if (!isFocusMode && !isTopBarShortcutOnly && !isPointerOverTopBar) {
               const uiState = useReaderUIStore.getState();
-              if (!uiState.isTopBarVisible) {
+              if (!uiState.isSidebarOpen && !document.querySelector('.premium-settings-panel, [role="dialog"]')) {
                 if (scrollTop > lastScrollTop + 60) {
                   setTopBarVisible(false);
                 } else if (scrollTop < lastScrollTop - 30) {
@@ -1441,6 +1459,10 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
             } else {
               progress = scrollHeight > clientHeight ? (scrollTop / (scrollHeight - clientHeight)) * 100 : 0;
             }
+            if (continuousFlow) {
+              const el = canvas.querySelector<HTMLElement>(`[data-chapter-index="${currentIndexRef.current}"]`);
+              if (el) progress = 100 * (canvas.getBoundingClientRect().top - el.getBoundingClientRect().top) / Math.max(1, el.scrollHeight);
+            }
             setScrollProgress(Math.min(100, Math.max(0, progress)));
             lastUpdateTime = Date.now();
 
@@ -1458,7 +1480,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         ticking = true;
       }
     };
-  }, [setScrollProgress, isFocusMode, isTopBarShortcutOnly, setTopBarVisible, flushProgressNow]);
+  }, [continuousFlow, setScrollProgress, isFocusMode, isTopBarShortcutOnly, setTopBarVisible, flushProgressNow]);
 
 
   // ────────────────────────────────────────────────────────────
@@ -1482,6 +1504,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         // 2) persisted DB progress
         // Skip all restore if user chose "Start from beginning".
         let startIndex = 0;
+        let textOffset: number | undefined;
         let savedScrollRatio = 0;
         let savedBlockIndex: number | null = null;
         // Read from the live store — NOT from the closed-over React state. On
@@ -1523,6 +1546,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
             if (normalized !== null) {
               startIndex = normalized;
             }
+            textOffset = directTarget.textOffset;
             const ratio = directTarget.scrollRatio;
             if (!Number.isNaN(ratio) && ratio >= 0 && ratio <= 1) {
               savedScrollRatio = ratio;
@@ -1592,6 +1616,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
                 startIndex = cfiChapter ?? fallback.chapter ?? startIndex;
                 savedScrollRatio = cfiScroll ?? fallback.scroll ?? savedScrollRatio;
                 savedBlockIndex = fallback.block;
+                textOffset = decodeOffset(progress.currentLocation, startIndex);
               }
             } catch {
               // Silently ignore
@@ -1610,6 +1635,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         setCurrentIndex(startIndex);
         currentIndexRef.current = startIndex;
 
+        pendingPlace.current = {chapter:startIndex,ratio:savedScrollRatio,offset:textOffset};
         await loadChapterRef.current(startIndex, null, savedScrollRatio);
         setIsLoading(false);
 
@@ -1646,6 +1672,9 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         saveScrollProgressRef.current = null;
       }
       flushProgressNow();
+      returnPlace.current = null;
+      livePlace.current = null;
+      pendingPlace.current = null;
       clearProcessedChapterCache(bookId);
       // Drop the per-chapter scroll-ratio map when the reader closes or the
       // book changes — indices from the previous book must not restore wrong
@@ -1696,45 +1725,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     }
   }, [currentIndex, loadChapter, activePovCharacter, povChapterIndices]);
 
-  useEffect(() => {
-    if (!hasLoadedChapterRef.current) {
-      previousTwoPageViewRef.current = twoPageView;
-      return;
-    }
-    if (previousTwoPageViewRef.current === twoPageView) return;
-    previousTwoPageViewRef.current = twoPageView;
-    rePaginatePreservingPosition();
-  }, [twoPageView, rePaginatePreservingPosition]);
 
-  // F1 — resize / orientation: pagination is laid out for the current width,
-  // so rotating the phone or resizing the window leaves pages built for the old
-  // width (cut / overlapping until chapter reload). Rebuild on demand —
-  // rAF-batched with a short debounce so a drag-resize storm only fires once it
-  // settles. The paginated/two-page guard lives in the shared helper.
-  useEffect(() => {
-    let debounceId: number | null = null;
-    let rafId = 0;
-
-    const schedule = () => {
-      if (debounceId !== null) window.clearTimeout(debounceId);
-      debounceId = window.setTimeout(() => {
-        debounceId = null;
-        rafId = requestAnimationFrame(() => {
-          rafId = 0;
-          rePaginatePreservingPosition();
-        });
-      }, 100);
-    };
-    const orientation = window.matchMedia('(orientation: portrait)');
-    window.addEventListener('resize', schedule);
-    orientation.addEventListener('change', schedule);
-    return () => {
-      window.removeEventListener('resize', schedule);
-      orientation.removeEventListener('change', schedule);
-      if (debounceId !== null) window.clearTimeout(debounceId);
-      if (rafId) cancelAnimationFrame(rafId);
-    };
-  }, [rePaginatePreservingPosition]);
 
   useEffect(() => {
     if (previousDoodleChapterRef.current === currentIndex) return;
@@ -1939,6 +1930,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   }, [pendingAnnotationId, currentIndex, isLoading, continuousFlow, bookId]);
 
   const isHorizontalPaging = twoPageView || isPaginated;
+  const pageBehavior = animationStyle !== 'none' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? 'smooth' : 'instant';
 
   const lastPageNavigationRef = useRef(0);
   const lastTouchNavigationRef = useRef(0);
@@ -1964,7 +1957,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           const target = Math.min(maxScroll, scrollLeft + clientWidth);
           canvasRef.current.scrollTo({ 
             left: target, 
-            behavior: animationStyle !== 'none' ? 'smooth' : 'auto' 
+            behavior: pageBehavior
           });
         }
       } else if (pageFlipEnabled && pageFlipRef.current) {
@@ -1980,14 +1973,14 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         } else {
           canvasRef.current.scrollBy({ 
             top: clientHeight * 0.85, 
-            behavior: animationStyle !== 'none' ? 'smooth' : 'auto' 
+            behavior: pageBehavior
           });
         }
       }
     } else {
       nextChapter();
     }
-  }, [nextChapter, isHorizontalPaging, pageFlipEnabled, animationStyle, isFocusMode, isTopBarShortcutOnly]);
+  }, [nextChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, isFocusMode, isTopBarShortcutOnly]);
 
   const prevPage = useCallback(() => {
     const now = Date.now();
@@ -2008,7 +2001,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           const target = Math.max(0, scrollLeft - clientWidth);
           canvasRef.current.scrollTo({ 
             left: target, 
-            behavior: animationStyle !== 'none' ? 'smooth' : 'auto' 
+            behavior: pageBehavior
           });
         }
       } else if (pageFlipEnabled && pageFlipRef.current) {
@@ -2023,14 +2016,14 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         } else {
           canvasRef.current.scrollBy({ 
             top: -clientHeight * 0.85, 
-            behavior: animationStyle !== 'none' ? 'smooth' : 'auto' 
+            behavior: pageBehavior
           });
         }
       }
     } else {
       prevChapter(true);
     }
-  }, [prevChapter, isHorizontalPaging, pageFlipEnabled, animationStyle, isFocusMode, isTopBarShortcutOnly]);
+  }, [prevChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, isFocusMode, isTopBarShortcutOnly]);
 
   // Mouse wheel navigation, Ctrl+Wheel zoom, trackpad flip & Scroll Up/Down topbar visibility
   const lastWheelTimeRef = useRef(0);
@@ -2377,13 +2370,14 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     setQuickFindActiveIndex(0);
     if (createdMarks.length > 0) {
       applyQuickFindActiveStyle(createdMarks, 0);
+      beginPreview();
       createdMarks[0]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
 
     return () => {
       clearQuickFindMarks();
     };
-  }, [isQuickFindOpen, quickFindQuery, currentIndex, clearQuickFindMarks, applyQuickFindActiveStyle]);
+  }, [isQuickFindOpen, quickFindQuery, currentIndex, clearQuickFindMarks, applyQuickFindActiveStyle, beginPreview]);
 
   // Handle page flip completion — navigate to next/prev chapter
   const handleFlipComplete = useCallback((direction: 'forward' | 'backward') => {
@@ -2816,7 +2810,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   // ────────────────────────────────────────────────────────────
 
   const progressPercentage = metadata
-    ? ((currentIndex + 1) / metadata.total_chapters) * 100
+    ? ((currentIndex + chapterProgressFraction) / Math.max(1,metadata.total_chapters)) * 100
     : 0;
 
   // Use the TOC to resolve readable chapter names instead of the renderer's manifest ID.
@@ -2867,6 +2861,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   return (
     <div 
       ref={setReaderContainerNode} 
+      data-controls-visible={isTopBarVisible}
       className={`premium-reader ${isFocusMode ? 'premium-reader--focus-mode' : ''} ${cursorHidden ? 'premium-reader--cursor-hidden' : ''}`} 
       onClick={handleContainerClick} 
       onDoubleClick={handleContainerDoubleClick}
@@ -2944,7 +2939,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         currentChapterIndex={currentIndex}
         bookAuthor={metadata?.author || undefined}
         coverUrl={metadata?.cover_path ? convertFileSrc(metadata.cover_path.replace(/\\/g, '/')) : undefined}
-        onNavigateToChapter={(idx) => void loadChapter(idx)}
+        onNavigateToChapter={(idx) => explore(idx)}
         rightExtra={
           <>
             <ReaderTooltip content="Search in book">
@@ -3052,8 +3047,12 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           metadata={metadata}
           initialChapterIndex={currentIndex}
           initialScrollRatio={scrollPositionsRef.current.get(currentIndex)}
+          targetSnippet={flowSnippet}
+          initialPlace={continuousTarget ?? livePlace.current}
           onChapterChange={(idx) => {
             setCurrentIndex(idx);
+            const content = canvasRef.current?.querySelector(`[data-chapter-index="${idx}"] .premium-chapter-content`);
+            setFlowWords(countWordsFromHtml(content?.innerHTML));
             // Update the ref immediately and save with the real scroll position instead of a hardcoded
             currentIndexRef.current = idx;
             flushProgressNow();
@@ -3138,7 +3137,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
                 prevContent={prevChapterContent}
                 flipSpeed={pageFlipSpeed}
                 enabled={pageFlipEnabled}
-                animationStyle={animationStyle}
+                animationStyle={window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : animationStyle}
                 onFlipComplete={handleFlipComplete}
                 onRendered={applyAnnotationsNow}
                 className={`premium-chapter-page ${currentIndex === 0 ? 'premium-chapter-page--first' : ''}`}
@@ -3248,6 +3247,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       )}
 
 
+
+      {previewing && !isSidebarOpen && (
+        <div role="group" aria-label="Reading place" className="reading-return">
+          <button type="button" disabled={isLoading} onClick={() => void endPreview(false)}>← Back to my place</button>
+          <button type="button" disabled={isLoading} onClick={() => void endPreview(true)}>Stay here</button>
+        </div>
+      )}
 
       {/* Floating Navigation Arrows */}
       {!isFocusMode && !continuousFlow && (
@@ -3487,11 +3493,11 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       })()}
 
       {/* Reading Progress Indicator with dynamic Kindle-style pacing */}
-      {(!isAndroid || !isTopBarVisible || isFocusMode) && (
-        <ReadingProgressIndicator
+      <ReadingProgressIndicator
           bookId={bookId}
           progressPercentage={progressPercentage}
-          isVisible={true}
+          isVisible={!isFocusMode && (!isAndroid || !isTopBarVisible)}
+          pausePacing={previewing || isLoading || isSidebarOpen || isReaderSettingsOpen || isQuickFindOpen}
           chapterWordCount={chapterWordCount}
           chapterProgress={chapterProgressFraction}
           totalChapters={metadata?.total_chapters}
@@ -3500,7 +3506,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           onNavigateToChapter={loadChapter}
           chapterTitles={toc.map(t => t.label)}
         />
-      )}
 
       {/* Sidebar */}
       <PremiumSidebar
@@ -3510,7 +3515,10 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         bookTitle={metadata?.title || readerContent?.title}
         format="epub"
         activePovCharacter={activePovCharacter}
-        onNavigate={loadChapter}
+        onNavigate={(idx,term,snippet) => {
+          if (term || snippet) explore(idx,term,snippet);
+          else void loadChapter(idx,null);
+        }}
         onStartSinglePovArc={(char, indices) => {
           setActivePovCharacter(char);
           setPovChapterIndices(indices);
@@ -3546,7 +3554,9 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           onJump={activeFootnote.targetId ? () => {
             const targetEl = contentContainerRef.current?.querySelector(`#${CSS.escape(activeFootnote.targetId!)}`);
             if (targetEl) {
-              targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+              beginPreview();
+              if (canvasRef.current) scrollElementToCenter(canvasRef.current,targetEl as HTMLElement,isHorizontalPaging,
+                window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
             }
           } : undefined}
         />

@@ -109,6 +109,7 @@ interface ReadingSettings {
   paragraphSpacing: string;
   letterSpacing: string;
   textAlign: 'left' | 'justify';
+  hyphenate: boolean;
 
   // Colors (Koodo-style custom bg/text)
   backgroundColor: string; // hex color or 'default' (uses theme color)
@@ -195,6 +196,7 @@ const defaultSettings = {
   paragraphSpacing: isAndroid ? '2em' : '1em',
   letterSpacing: isAndroid ? 'wide' : 'normal',
   textAlign: 'justify' as const,
+  hyphenate: true,
   backgroundColor: 'default',
   textColor: 'default',
   width: 'full' as const,
@@ -232,7 +234,7 @@ const clampStringEnum = <T extends string>(value: unknown, fallback: T, allowed:
   return allowed.includes(value as T) ? (value as T) : fallback;
 };
 
-const normalizeReadingSettingsState = (raw: unknown): Omit<ReadingSettings, keyof {
+export const normalizeReadingSettingsState = (raw: unknown): Omit<ReadingSettings, keyof {
   setTheme: 0;
   toggleTheme: 0;
   setFontFamily: 0;
@@ -278,12 +280,13 @@ const normalizeReadingSettingsState = (raw: unknown): Omit<ReadingSettings, keyo
     lineHeight: clampNumber(source.lineHeight, defaultSettings.lineHeight, 1.2, 3),
     paragraphSpacing: typeof source.paragraphSpacing === 'string' ? source.paragraphSpacing : defaultSettings.paragraphSpacing,
     letterSpacing: typeof source.letterSpacing === 'string' ? source.letterSpacing : defaultSettings.letterSpacing,
+    hyphenate: source.hyphenate !== false,
     textAlign: clampStringEnum(source.textAlign, defaultSettings.textAlign, TEXT_ALIGN_OPTIONS),
     backgroundColor: typeof source.backgroundColor === 'string' ? source.backgroundColor : defaultSettings.backgroundColor,
     textColor: typeof source.textColor === 'string' ? source.textColor : defaultSettings.textColor,
     width: clampStringEnum(source.width, defaultSettings.width, WIDTH_OPTIONS),
     margin: clampNumber(source.margin, defaultSettings.margin, 0, 80),
-    twoPageView: false,
+    twoPageView: source.twoPageView === true && !source.continuousFlow,
     isPaginated: typeof source.isPaginated === 'boolean' ? source.isPaginated : defaultSettings.isPaginated,
     continuousFlow: typeof source.continuousFlow === 'boolean' ? source.continuousFlow : defaultSettings.continuousFlow,
     keepScreenOn: typeof source.keepScreenOn === 'boolean' ? source.keepScreenOn : defaultSettings.keepScreenOn,
@@ -775,6 +778,7 @@ const applyBrightnessToDOM = (brightness: number) => {
 };
 
 export const applyAllSettingsToDOM = (state: ReadingSettings) => {
+  if (typeof document !== 'undefined') document.documentElement.style.setProperty('--reading-hyphens', state.hyphenate ? 'auto' : 'none');
   applyFontToDOM(state.fontFamily);
   applyFontSizeToDOM(state.fontSize);
   applyLineHeightToDOM(state.lineHeight);

@@ -369,7 +369,7 @@ const clampStringEnum = <T extends string>(value: unknown, fallback: T, allowed:
     return allowed.includes(value as T) ? (value as T) : fallback;
 };
 
-const normalizeMangaSettingsState = (raw: unknown) => {
+export const normalizeMangaSettingsState = (raw: unknown) => {
     const source = (raw && typeof raw === 'object') ? (raw as Partial<typeof defaultMangaSettings>) : {};
 
     return {
@@ -378,6 +378,7 @@ const normalizeMangaSettingsState = (raw: unknown) => {
         fitMode: clampStringEnum(source.fitMode, defaultMangaSettings.fitMode, FIT_MODE_OPTIONS),
         stripMargin: clampNumber(source.stripMargin, defaultMangaSettings.stripMargin, 0, 32),
         progressBarPosition: clampStringEnum(source.progressBarPosition, defaultMangaSettings.progressBarPosition, PROGRESS_BAR_POSITION_OPTIONS),
+        showFloatingPageNumber: source.showFloatingPageNumber !== false,
         stickyHeader: typeof source.stickyHeader === 'boolean' ? source.stickyHeader : defaultMangaSettings.stickyHeader,
         showNavigationTips: typeof source.showNavigationTips === 'boolean' ? source.showNavigationTips : defaultMangaSettings.showNavigationTips,
         theme: clampStringEnum(source.theme, defaultMangaSettings.theme, MANGA_THEME_OPTIONS),

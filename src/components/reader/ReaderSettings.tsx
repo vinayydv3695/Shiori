@@ -1,3 +1,4 @@
+import { SavedReadingProfiles } from './SavedReadingProfiles';
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useDragControls } from 'framer-motion';
@@ -78,7 +79,7 @@ export function ReaderSettings({
     setCollectorFrame,
     setFocusVignette,
     setRhythmBeads,
-    textAlign,
+    textAlign, hyphenate,
     setTheme,
     setFontFamily,
     setFontSize,
@@ -256,6 +257,7 @@ export function ReaderSettings({
                       </button>
                     ))}
                   </div>
+                  {showTypography && <SavedReadingProfiles />}
                 </div>
 
                 <div className="premium-settings-section">
@@ -597,6 +599,10 @@ export function ReaderSettings({
 
           {showTypography && (
             <div className="premium-settings-section">
+              <label className="flex items-center justify-between gap-2 py-3 text-xs">
+                Automatic hyphenation
+                <input type="checkbox" checked={hyphenate} onChange={e => useReadingSettings.setState({hyphenate:e.target.checked})}/>
+              </label>
               <label className="premium-settings-label">Text Alignment</label>
               <div className="premium-settings-segment-group">
                 {([

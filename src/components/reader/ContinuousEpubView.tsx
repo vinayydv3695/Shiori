@@ -1,3 +1,4 @@
+import { restorePlace, type ReadingPlace } from '@/lib/readingPlace';
 import React, { useEffect, useState, useRef, useLayoutEffect, useCallback } from 'react';
 import { api, isAndroid, type Annotation, type BookMetadata } from '@/lib/tauri';
 import { ChapterHtml, loadProcessedChapter, isChapterHtmlBlank } from './PremiumEpubReader';
@@ -15,6 +16,8 @@ interface ContinuousEpubViewProps {
   metadata: BookMetadata;
   initialChapterIndex: number;
   initialScrollRatio?: number;
+  initialPlace?: ReadingPlace | null;
+  targetSnippet?: string;
   onChapterChange: (index: number) => void;
   widthClass: string;
   isFocusMode: boolean;
@@ -41,6 +44,7 @@ export function ContinuousEpubView({
   metadata,
   initialChapterIndex,
   initialScrollRatio = 0,
+  initialPlace, targetSnippet,
   onChapterChange,
   widthClass,
   isFocusMode,
@@ -178,10 +182,13 @@ export function ContinuousEpubView({
       if (targetEl && containerRef.current) {
         if (searchTerm?.trim()) {
           pendingSearchScrollRef.current = false;
-          scrollCanvasToSearchTerm(containerRef.current, searchTerm, { searchRoot: targetEl });
+          scrollCanvasToSearchTerm(containerRef.current, searchTerm, { searchRoot: targetEl, targetSnippet });
         } else {
           pendingSearchScrollRef.current = false;
-          targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          if (!initialPlace || initialPlace.chapter !== initialChapterIndex || !restorePlace(containerRef.current, initialPlace)) {
+            const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            targetEl.scrollIntoView({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
+          }
         }
       }
       return;
@@ -307,7 +314,9 @@ export function ContinuousEpubView({
       const targetIdx = chapters[0]?.index ?? initialChapterIndex;
       const el = chapterRefs.current.get(targetIdx);
       if (el) {
-        if (initialScrollRatio > 0) {
+        if (initialPlace?.chapter === targetIdx && restorePlace(container, initialPlace)) {
+          // The precise position already supersedes the legacy ratio.
+        } else if (initialScrollRatio > 0) {
           // Allow some time for image loading but set immediately too
           const scrollTarget = el.offsetTop + (el.scrollHeight * initialScrollRatio);
           container.scrollTo({ top: scrollTarget, behavior: 'instant' });
@@ -347,7 +356,7 @@ export function ContinuousEpubView({
       
       pendingScrollAnchorRef.current = null;
     }
-  }, [chapters, initialChapterIndex, initialScrollRatio]);
+  }, [chapters, initialChapterIndex, initialScrollRatio, initialPlace]);
 
   // Scroll to search highlight / dialogue line when search term is set/updated
   useEffect(() => {
@@ -372,7 +381,7 @@ export function ContinuousEpubView({
 
       const targetChapterEl = chapterRefs.current.get(initialChapterIndex);
       if (targetChapterEl) {
-        const scrolled = scrollCanvasToSearchTerm(container, searchTerm, { searchRoot: targetChapterEl });
+        const scrolled = scrollCanvasToSearchTerm(container, searchTerm, { searchRoot: targetChapterEl, targetSnippet });
         if (scrolled) {
           pendingSearchScrollRef.current = false;
           return;

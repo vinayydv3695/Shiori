@@ -27,6 +27,7 @@ interface ReadingProgressIndicatorProps {
   totalBookWords?: number;
   onNavigateToChapter?: (chapterIndex: number) => void;
   chapterTitles?: string[];
+  pausePacing?: boolean;
 }
 
 export function ReadingProgressIndicator({
@@ -39,7 +40,7 @@ export function ReadingProgressIndicator({
   currentChapterIndex = 0,
   totalBookWords = 0,
   onNavigateToChapter,
-  chapterTitles,
+  chapterTitles, pausePacing = false,
 }: ReadingProgressIndicatorProps) {
   const [initialStats, setInitialStats] = useState<BookReadingStats | null>(null);
   const [sessionMinutes, setSessionMinutes] = useState(0);
@@ -91,6 +92,9 @@ export function ReadingProgressIndicator({
     onNavigateToChapter(clamped);
   }, [onNavigateToChapter, totalChapters]);
 
+  const position = useRef({currentChapterIndex, chapterProgress, chapterWordCount, pausePacing});
+  position.current = {currentChapterIndex, chapterProgress, chapterWordCount, pausePacing};
+
   // Fetch initial total reading stats
   useEffect(() => {
     let mounted = true;
@@ -100,26 +104,29 @@ export function ReadingProgressIndicator({
       })
       .catch(() => {});
 
-    // Active session minute ticker
+    setSessionMinutes(0);
+    let baseline = position.current;
+    const reset = () => { baseline = position.current; };
+    document.addEventListener('visibilitychange', reset);
+    // Scrolling must not restart the ticker or count previously read words.
     const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        setSessionMinutes(m => {
-          const next = m + 1;
-          // Record passive reading pacing sample if we have chapter word count
-          if (chapterWordCount > 50) {
-            const estimatedWordsRead = Math.round(chapterWordCount * Math.min(1, Math.max(0.05, chapterProgress)));
-            setWpm(recordReadingSample(estimatedWordsRead, next * 60));
-          }
-          return next;
-        });
+      const current = position.current;
+      if (document.visibilityState === 'visible' && !current.pausePacing) {
+        setSessionMinutes(m => m + 1);
+        if (!baseline.pausePacing && baseline.currentChapterIndex === current.currentChapterIndex &&
+            baseline.chapterWordCount === current.chapterWordCount && current.chapterWordCount > 50) {
+          const words = Math.round(current.chapterWordCount * (current.chapterProgress - baseline.chapterProgress));
+          if (words > 0) setWpm(recordReadingSample(words, 60));
+        }
       }
+      baseline = current;
     }, 60000);
-
     return () => {
       mounted = false;
+      document.removeEventListener('visibilitychange', reset);
       clearInterval(interval);
     };
-  }, [bookId, chapterWordCount, chapterProgress]);
+  }, [bookId]);
 
   // Dynamic pacing calculations
   const { chapterMinutesLeft, bookMinutesLeft } = useMemo(() => {

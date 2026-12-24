@@ -1,3 +1,4 @@
+import { SavedReadingProfiles } from '../reader/SavedReadingProfiles';
 import React, { useEffect, useRef, useState } from 'react';
 import {
     useMangaUIStore,
@@ -295,6 +296,7 @@ export function AdvancedSettingsPanel() {
                     {/* Page Layout Tab */}
                     {activeTab === 'layout' && (
                         <>
+                            <SavedReadingProfiles manga />
                             {/* Reading Mode Section */}
                             <div className="space-y-3">
                                 <div>

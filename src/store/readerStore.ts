@@ -41,6 +41,7 @@ export interface ResumeTarget {
   bookId: number;
   chapterIndex: number;
   scrollRatio: number;
+  textOffset?: number;
 }
 
 interface ReaderState {

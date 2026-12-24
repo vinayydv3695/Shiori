@@ -1,3 +1,4 @@
+import { useStoryBoundary } from '@/lib/storyBoundary';
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -37,7 +38,15 @@ interface ChapterCatchUpModalProps {
   onNavigateToChapter: (chapterIndex: number) => void;
 }
 
-export function ChapterCatchUpModal({
+export function ChapterCatchUpModal(props: ChapterCatchUpModalProps) {
+  const boundary = useStoryBoundary(props.bookId, props.currentChapterIndex, props.isOpen);
+  if (!props.isOpen || !boundary) return null;
+  return <ReadCatchUp {...props} key={props.bookId + ':' + boundary.chapter}
+    currentChapterIndex={boundary.chapter} prefix={boundary.prefix} />;
+}
+
+function ReadCatchUp({
+  prefix,
   bookId,
   bookTitle = 'Book',
   currentChapterIndex,
@@ -45,7 +54,7 @@ export function ChapterCatchUpModal({
   isOpen,
   onClose,
   onNavigateToChapter,
-}: ChapterCatchUpModalProps) {
+}: ChapterCatchUpModalProps & { prefix: string }) {
   const [data, setData] = useState<ChapterCatchUpData | null>(null);
   const [loading, setLoading] = useState(false);
   const [aiRecapLoading, setAiRecapLoading] = useState(false);
@@ -73,7 +82,7 @@ export function ChapterCatchUpModal({
     }
 
     setLoading(true);
-    getChapterCatchUpData(bookId, currentChapterIndex, lastRead)
+    getChapterCatchUpData(bookId, currentChapterIndex, lastRead, prefix)
       .then((res) => {
         setData(res);
         setLoading(false);
@@ -81,7 +90,7 @@ export function ChapterCatchUpModal({
       .catch(() => {
         setLoading(false);
       });
-  }, [bookId, currentChapterIndex, lastRead, isOpen]);
+  }, [bookId, currentChapterIndex, lastRead, isOpen, prefix]);
 
   // Handle Escape key
   useEffect(() => {
@@ -181,10 +190,10 @@ export function ChapterCatchUpModal({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
                   <Compass size={13} className="text-[var(--ui-focus)]" />
-                  Chapter {data.chapterIndex + 1}: {data.chapterTitle}
+                  {data.chapterTitle}
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] text-[var(--text-tertiary)]">
-                  Previous chapter
+                  {data.chapterIndex === currentChapterIndex ? 'Before this page' : 'Earlier chapter'}
                 </span>
               </div>
 
@@ -208,7 +217,8 @@ export function ChapterCatchUpModal({
                 </div>
               )}
 
-              {/* Key Narrative Moments */}
+              {data.openingScene && <p className="text-xs font-serif leading-relaxed text-[var(--text-secondary)]">{data.openingScene}</p>}
+              {data.keyMoments.length > 0 && (
               <div className="space-y-2">
                 <span className="text-[11px] font-semibold text-[var(--text-tertiary)] uppercase tracking-wider flex items-center gap-1">
                   <Sparkles size={11} className="text-[var(--ui-focus)]" />
@@ -224,7 +234,7 @@ export function ChapterCatchUpModal({
                     ))}
                   </ul>
                 </div>
-              </div>
+              </div>)}
 
               {/* Where You Left Off */}
               {data.closingScene && (
@@ -246,9 +256,9 @@ export function ChapterCatchUpModal({
                       <div className="flex items-center justify-between not-italic text-[10px] font-bold text-[var(--ui-focus)] uppercase tracking-wider font-sans">
                         <span className="flex items-center gap-1">
                           <Sparkles size={12} />
-                          AI Dramatic Catch-Up
+                          AI recap
                         </span>
-                        <span>Spoiler-free</span>
+                        <span>From excerpts</span>
                       </div>
                       <div className="whitespace-pre-line">{aiRecapText}</div>
                     </div>
@@ -262,12 +272,12 @@ export function ChapterCatchUpModal({
                       {aiRecapLoading ? (
                         <>
                           <Loader2 size={13} className="animate-spin" />
-                          <span>Generating AI Dramatic Recap...</span>
+                          <span>Summarizing…</span>
                         </>
                       ) : (
                         <>
                           <Sparkles size={13} />
-                          <span>Enhance with AI Narrative Recap</span>
+                          <span>Send excerpt to AI for a recap</span>
                         </>
                       )}
                     </button>
@@ -277,7 +287,7 @@ export function ChapterCatchUpModal({
             </>
           ) : (
             <div className="py-12 text-center text-xs text-[var(--text-tertiary)] italic">
-              No previous chapter content found to summarize.
+              No earlier passages to recap yet.
             </div>
           )}
         </div>

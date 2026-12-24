@@ -1,3 +1,4 @@
+import { charactersInExcerpt } from './characterTracker';
 import { api } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
 import { getChapterCatchUpRecap } from '@/lib/ai/aiClient';
@@ -46,33 +47,41 @@ const ACTION_VERB_REGEX = /\b(said|asked|replied|shouted|whispered|screamed|reve
 export async function getChapterCatchUpData(
   bookId: number,
   currentChapterIndex: number,
-  lastRead?: string
+  lastRead?: string,
+  prefix = ''
 ): Promise<ChapterCatchUpData | null> {
   try {
-    // If user is past Chapter 0, summarize the previous completed chapter they left off from; otherwise Chapter 0
-    const targetChapterIdx = currentChapterIndex > 0 ? currentChapterIndex - 1 : 0;
-
-    const chapter = await api.getBookChapter(bookId, targetChapterIdx);
-    if (!chapter?.content) return null;
-
-    const doc = new DOMParser().parseFromString(chapter.content, 'text/html');
-    doc.querySelectorAll('script, style, nav, header, footer').forEach((el) => el.remove());
-
+    if (!Number.isSafeInteger(currentChapterIndex) || currentChapterIndex < 0) return null;
+    let targetChapterIdx = currentChapterIndex;
+    let doc: Document | undefined;
+    // EPUB spines often separate illustrations from the surrounding prose.
+    for (; targetChapterIdx >= Math.max(0, currentChapterIndex - 6); targetChapterIdx--) {
+      const html = targetChapterIdx === currentChapterIndex
+        ? prefix : (await api.getBookChapter(bookId, targetChapterIdx))?.content;
+      if (!html) continue;
+      const candidate = new DOMParser().parseFromString(html, 'text/html');
+      candidate.querySelectorAll('script,style,nav,header,footer,[hidden],aside,[role="doc-toc"]').forEach(el => el.remove());
+      if ((candidate.body.textContent?.trim().length ?? 0) < 50) continue;
+      doc = candidate;
+      break;
+    }
+    if (!doc) return null;
     const titleEl = doc.querySelector('h1, h2, h3, .chapter-title, .title');
     const chapterTitle =
       titleEl?.textContent?.trim() || `Chapter ${targetChapterIdx + 1}`;
 
-    const rawParagraphs = Array.from(doc.querySelectorAll('p, blockquote'))
+    const rawParagraphs = Array.from(doc.querySelectorAll('p,blockquote:not(:has(p))'))
       .map((p) => p.textContent?.trim() || '')
       .filter((p) => p.length >= 25);
 
-    const fullText = (doc.body.textContent || '').replace(/\s+/g, ' ').trim();
+    const fullText = (Array.from(doc.querySelectorAll('p,blockquote:not(:has(p))'))
+      .map(el => el.textContent).join(' ') || doc.body.textContent || '').replace(/\s+/g, ' ').trim();
     if (!fullText || fullText.length < 50) return null;
 
     const hiatusInfo = checkHiatus(lastRead);
 
     // 1. Opening Scene
-    const openingParagraphs = rawParagraphs.slice(0, 2).join(' ');
+    const openingParagraphs = rawParagraphs.slice(0, 1).join(' ');
     const openingScene =
       openingParagraphs.length > 320
         ? openingParagraphs.slice(0, 310).replace(/\s+\S*$/, '') + '...'
@@ -87,7 +96,7 @@ export async function getChapterCatchUpData(
 
     // 3. Key Narrative Moments / Sentences
     const sentences = fullText.split(/(?<=[.!?])\s+(?=[A-Z0-9"“'‘])/);
-    const candidateMoments: { score: number; text: string }[] = [];
+    const candidateMoments: { score: number; text: string; idx: number }[] = [];
 
     for (let idx = 0; idx < sentences.length; idx++) {
       const s = sentences[idx].trim();
@@ -105,39 +114,27 @@ export async function getChapterCatchUpData(
       if (/chapter\s+\d+|page\s+\d+|all rights reserved/i.test(s)) score -= 10;
 
       if (score >= 4) {
-        candidateMoments.push({ score, text: s });
+        candidateMoments.push({ score, text: s, idx });
       }
     }
 
     candidateMoments.sort((a, b) => b.score - a.score);
     // Take up to 4 distinctive moments
-    const keyMoments = candidateMoments.slice(0, 4).map((m) => m.text);
-
-    // 4. Active Characters in Chapter
-    const nameMatches = fullText.match(/(?:[a-z,;:\-—]\s+)([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/g) || [];
-    const nameCounts = new Map<string, number>();
-    for (const m of nameMatches) {
-      const cleanName = m.replace(/^[a-z,;:\-—\s]+/, '').trim();
-      if (cleanName.length >= 3 && cleanName.length <= 25) {
-        nameCounts.set(cleanName, (nameCounts.get(cleanName) || 0) + 1);
-      }
-    }
-    const activeCharacters = Array.from(nameCounts.entries())
-      .filter(([, count]) => count >= 2)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([name]) => name);
+    const keyMoments = candidateMoments
+      .filter(({ text }) => !closingScene.includes(text))
+      .slice(0, 4).sort((a, b) => a.idx - b.idx).map(m => m.text);
+    const activeCharacters = charactersInExcerpt(doc.body.innerHTML).slice(0, 6).map(c => c.name);
 
     return {
       bookId,
       chapterIndex: targetChapterIdx,
       chapterTitle,
       daysSinceRead: hiatusInfo.daysAgo,
-      openingScene,
-      keyMoments: keyMoments.length > 0 ? keyMoments : [openingScene],
-      closingScene,
+      openingScene: keyMoments.some(text => openingScene.includes(text)) ? '' : openingScene,
+      keyMoments,
+      closingScene: openingScene.includes(closingScene) && !keyMoments.length ? '' : closingScene,
       activeCharacters,
-      rawExcerpt: fullText.slice(0, 5000),
+      rawExcerpt: fullText.slice(-4500),
     };
   } catch (err) {
     logger.warn('[catchUpService] Failed to extract chapter catch-up data:', err);
@@ -146,7 +143,7 @@ export async function getChapterCatchUpData(
 }
 
 /**
- * Generate AI-enhanced dramatic narrative recap if user has AI configured
+ * Generate AI-enhanced excerpt recap if user has AI configured
  */
 export async function generateAICatchUpRecap(
   bookTitle: string,

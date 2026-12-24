@@ -1425,7 +1425,7 @@ export async function fetchCharacterPortrait(
 /**
  * React hook to fetch and reactively observe character portraits with context
  */
-export function useCharacterPortrait(name: string, introductionLine?: string, bookTitle?: string) {
+export function useCharacterPortrait(name: string, introductionLine?: string, bookTitle?: string, online = false) {
   const normalized = name.trim().toLowerCase();
   const cacheKey = `${normalized}::${(bookTitle || '').toLowerCase()}`;
 
@@ -1440,6 +1440,7 @@ export function useCharacterPortrait(name: string, introductionLine?: string, bo
   const [isLoading, setIsLoading] = useState(!portrait.imageUrl && !MEMORY_CACHE.has(cacheKey));
 
   useEffect(() => {
+    if (!online) return;
     let isMounted = true;
 
     if (MEMORY_CACHE.has(cacheKey)) {
@@ -1467,10 +1468,11 @@ export function useCharacterPortrait(name: string, introductionLine?: string, bo
     return () => {
       isMounted = false;
     };
-  }, [name, cacheKey, introductionLine, bookTitle]);
+  }, [name, cacheKey, introductionLine, bookTitle, online]);
 
   // React to character remap/revert events immediately
   useEffect(() => {
+    if (!online) return;
     const handleOverrideChanged = (e: Event) => {
       const detail = (e as CustomEvent<{
         bookId: number;
@@ -1516,8 +1518,9 @@ export function useCharacterPortrait(name: string, introductionLine?: string, bo
       window.addEventListener('shiori-character-overrides-changed', handleOverrideChanged);
       return () => window.removeEventListener('shiori-character-overrides-changed', handleOverrideChanged);
     }
-  }, [name, normalized, cacheKey, introductionLine, bookTitle]);
+  }, [name, normalized, cacheKey, introductionLine, bookTitle, online]);
 
+  if (!online) return { portrait: { imageUrl: null } as CharacterPortrait, isLoading: false };
   return { portrait, isLoading };
 }
 

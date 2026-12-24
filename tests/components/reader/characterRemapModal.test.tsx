@@ -61,6 +61,8 @@ describe('CharacterRemapModal', () => {
 
     render(<CharacterRemapModal {...defaultProps} />);
 
+    expect(overrideService.searchCharacterOnline).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /search online/i }));
     await waitFor(() => {
       expect(screen.getByText('Volcanica')).toBeInTheDocument();
     });

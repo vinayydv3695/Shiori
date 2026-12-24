@@ -1,3 +1,4 @@
+import type { StoryBoundary } from './storyBoundary';
 import { api } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
 
@@ -22,6 +23,7 @@ export interface TrackedCharacter {
 }
 
 export interface CharacterInteractionQuote {
+  offset?: number;
   chapterIndex: number;
   quote: string;
 }
@@ -95,6 +97,7 @@ const PRONOUNS = new Set([
 
 // Non-person object/location suffixes that should not be classified as characters
 const OBJECT_OR_LOCATION_SUFFIXES = new Set([
+  'manor', 'highway', 'village', 'cult',
   'island',
   'islands',
   'town',
@@ -184,6 +187,7 @@ const CALENDAR_WORDS = new Set([
 ]);
 
 const COMMON_NON_NAMES = new Set([
+  'both', 'dumbest', 'guest', 'sister', 'brother', 'master', 'sis',
   'ladyship',
   'lordship',
   'whenever',
@@ -547,14 +551,14 @@ function extractCleanSentence(text: string, matchIndex: number, matchLength: num
 const WORD = /[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*/gu;
 const PROPER = /^\p{Lu}[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*$/u;
 const TITLE =
-  /^(Mr|Mrs|Ms|Miss|Madame|Dr|Doctor|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen)$/;
+  /^(Mr|Mrs|Ms|Miss|Madame|Dr|Doctor|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen|Duke|Duchess)$/;
 const SPEECH =
   /^(?:said|asked|replied|answered|cried|shouted|whispered|muttered|exclaimed|called|continued|remarked|added|began|spoke|laughed|sighed|smiled|frowned|nodded|turned|stood|stepped|walked|looked|thought|wondered|remembered|felt|knew|held|took|saw|leaned|sipped|arrived|entered|yelled|grabbed|pulled|pushed|sat|jumped|ran|stared|approached|listened|bowed|greeted|returned|watched|waved|waited|left|opened|whispered)\b/i;
 const INTRO =
   /\b(?:said|asked|replied|answered|cried|whispered|shouted|exclaimed|named|known as|called|greeted|met|told|dear|addressed|consulted)\s+$/i;
 const keyOf = (s: string) => s.replace(/’/g, "'").replace(/\./g, '').toLowerCase();
 const compact = (s: string) => s.replace(/\s+/g, ' ').trim();
-const bare = (s: string) => s.replace(/[’']s$/i, '');
+const bare = (s: string) => s.replace(/[’']s$/i, '').replace(/-(?:san|sama|tan|kun|chan|dono|senpai)$/u, '');
 
 function validWord(s: string) {
   const lower = s.toLowerCase();
@@ -584,6 +588,8 @@ type Candidate = {
 // textContent on both a blockquote and its children would double the evidence.
 function paragraphs(html: string): string[] {
   const doc = new DOMParser().parseFromString(html, 'text/html');
+  if (/^(?:afterword|copyright|newsletter|about the author|acknowledg[e]?ments)\b/i.test(
+    (doc.body.textContent || '').trim().slice(0, 64))) return [];
   if (/^THE FULL PROJECT GUTENBERG/i.test(doc.title)) return [];
   // Some editions put the critical introduction and the novel in the same spine item.
   const start = doc.querySelector('[id="Chapter_I"],[id="chapter_1"],[id="chap01"]')?.closest('h1,h2,h3');
@@ -747,6 +753,11 @@ function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, num
     if (c.parts.length < 2) continue;
     const first = c.parts[0],
       last = c.parts[c.parts.length - 1];
+    // A stray missing comma must not fuse independently established speakers.
+    if (!c.titled && c.parts.every(part => {
+      const solo = candidates.get(part);
+      return solo && solo.cues > 0 && solo.count > c.count * 2;
+    })) continue;
     const supported = c.parts.some((p) => (candidates.get(p)?.cues ?? 0) > 0);
     if (!qualified(key, c) && !(supported && (c.cues || c.count >= 2))) continue;
     const base = candidates.get(c.parts.join(' '));
@@ -757,8 +768,17 @@ function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, num
     own(last, name);
   }
   const titles = new Map<string, number>();
+  const maleTitles = new Set<string>();
   for (const c of candidates.values()) {
-    if (c.titled && c.parts.length === 1) titles.set(c.parts[0], (titles.get(c.parts[0]) ?? 0) + 1);
+    if (!c.titled || c.parts.length !== 1) continue;
+    const part = c.parts[0];
+    // Sir and Mr. are compatible forms of address. Conflicting titles
+    // (e.g. Mr. and Mrs.) still block any automatic merge.
+    if (/^(Sir|Mr)\b/.test(c.name)) {
+      if (maleTitles.has(part)) continue;
+      maleTitles.add(part);
+    }
+    titles.set(part, (titles.get(part) ?? 0) + 1);
   }
   for (const [key, c] of candidates) {
     if (!c.titled || c.parts.length !== 1) continue;
@@ -771,7 +791,9 @@ function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, num
       full &&
       titles.get(part) === 1 &&
       !TITLE.test(full.split(' ')[0].replace('.', '')) &&
-      (!/^(?:Mrs|Madame|Miss|Ms|Mr)\b/.test(c.name) || keyOf(full).startsWith(part + ' '))
+      (!/^(?:Mrs|Madame|Miss|Ms|Mr)\b/.test(c.name) || keyOf(full).startsWith(part + ' ') ||
+        (/^Mr\b/.test(c.name) && (candidates.get(keyOf(full))?.count ?? 0) >= 3 &&
+          (candidates.get(keyOf(full.split(' ')[0]))?.cues ?? 0) >= 3))
     ) {
       canonical = full;
     } else if (
@@ -855,7 +877,7 @@ function buildNetwork(passages: Passage[], names: Map<string, string>) {
         if (!edge.scenesByChapter[chapter]) edge.chapters.push(chapter);
         edge.scenesByChapter[chapter] = (edge.scenesByChapter[chapter] ?? 0) + 1;
         if (edge.sampleQuotes.length < 250)
-          edge.sampleQuotes.push({ chapterIndex: chapter, quote: excerpt(text, prior.start, hit.end) });
+          edge.sampleQuotes.push({ chapterIndex: chapter, offset: offset + prior.start, quote: excerpt(text, prior.start, hit.end) });
       }
       seen.set(name, hit);
     }
@@ -866,6 +888,15 @@ function buildNetwork(passages: Passage[], names: Map<string, string>) {
 
 // Project before ranking or drawing so later chapters cannot inflate early
 // node radii, link strengths, portrait requests or visible evidence.
+export function charactersInExcerpt(html: string): TrackedCharacter[] {
+  const candidates = new Map<string, Candidate>();
+  const lower = new Map<string, number>();
+  const passages = paragraphs(html).map((text, offset) => ({
+    chapter: 0, offset, text, hits: indexText(text, candidates, lower),
+  }));
+  return buildNetwork(passages, resolveNames(candidates, lower)).characters;
+}
+
 export function networkThrough(data: CharacterNetworkData, chapter: number): CharacterNetworkData {
   const display = new Map<string, string>();
   const characters = data.characters
@@ -911,6 +942,17 @@ export function clearCharacterNetworkMemoryCache(bookId?: number) {
   else memory.delete(bookId);
 }
 
+// Owned by the mounted sidebar. Reuse completed chapters across page turns,
+// but resolve names afresh every time and never retain the partial chapter.
+export interface StoryScanSession {
+  completed?: {
+    key: string;
+    candidates: Map<string, Candidate>;
+    lower: Map<string, number>;
+    passages: Passage[];
+  };
+}
+
 export async function scanBookCharacterNetwork(
   bookId: number,
   totalChapters: number,
@@ -918,6 +960,8 @@ export async function scanBookCharacterNetwork(
   revision = '',
   signal?: AbortSignal,
   refresh = false,
+  boundary?: StoryBoundary,
+  session?: StoryScanSession,
 ): Promise<CharacterNetworkData> {
   let chapterCount = Math.max(1, totalChapters || 1);
   try {
@@ -926,14 +970,16 @@ export async function scanBookCharacterNetwork(
   } catch {
     /* Use the reader's chapter count when metadata is unavailable. */
   }
-  const signature = JSON.stringify([chapterCount, revision]);
-  const key = 'shiori-char-network-v15-' + bookId;
+  // Scope name resolution itself, not just the visible graph, to read text.
+  if (boundary) chapterCount = Math.min(chapterCount, boundary.chapter + Number(!!boundary.prefix));
+  const signature = JSON.stringify([chapterCount, revision, boundary?.chapter]);
+  const key = 'shiori-char-network-v16-' + bookId;
   signal?.throwIfAborted();
-  if (!refresh) {
+  if (!refresh && !boundary?.prefix) {
     let cached = memory.get(bookId);
     if (cached?.signature !== signature) {
       try {
-        localStorage.removeItem('shiori-char-network-v14-' + bookId);
+        localStorage.removeItem('shiori-char-network-v15-' + bookId);
         cached = JSON.parse(localStorage.getItem(key) ?? 'null');
       } catch {
         /* Storage may be unavailable. */
@@ -948,15 +994,32 @@ export async function scanBookCharacterNetwork(
       return cached.data;
     }
   }
+  if (refresh && session) session.completed = undefined;
+  const sessionKey = JSON.stringify([bookId, revision, boundary?.chapter]);
+  const previous = !refresh && boundary?.prefix && session?.completed?.key === sessionKey
+    ? session.completed : undefined;
   const candidates = new Map<string, Candidate>();
-  const lower = new Map<string, number>();
-  const passages: Passage[] = [];
+  if (previous) {
+    for (const [name, entry] of previous.candidates) candidates.set(name, { ...entry });
+  }
+  const lower = new Map<string, number>(previous?.lower);
+  const passages: Passage[] = previous ? previous.passages.slice() : [];
   const skippedChapters: number[] = [];
   let lastYield = performance.now();
-  for (let chapter = 0; chapter < chapterCount; chapter++) {
+  for (let chapter = previous ? boundary!.chapter : 0; chapter < chapterCount; chapter++) {
     signal?.throwIfAborted();
+    if (session && !previous && chapter === boundary?.chapter && !skippedChapters.length) {
+      session.completed = {
+        key: sessionKey,
+        candidates: new Map(Array.from(candidates, ([name, entry]) => [name, { ...entry }])),
+        lower: new Map(lower),
+        passages: passages.slice(),
+      };
+    }
     try {
-      const page = await api.getBookChapter(bookId, chapter);
+      const page = boundary?.chapter === chapter
+        ? { content: boundary.prefix }
+        : await api.getBookChapter(bookId, chapter);
       if (!page || typeof page.content !== 'string') throw new Error('Chapter unavailable');
       let offset = 0;
       for (const text of paragraphs(page.content)) {
@@ -978,7 +1041,7 @@ export async function scanBookCharacterNetwork(
   }
   signal?.throwIfAborted();
   const data = { ...buildNetwork(passages, resolveNames(candidates, lower)), chapterCount, skippedChapters };
-  if (!skippedChapters.length) {
+  if (!skippedChapters.length && !boundary?.prefix) {
     if (memory.size >= 4) memory.delete(memory.keys().next().value!);
     memory.set(bookId, { signature, data });
     try {

@@ -40,7 +40,7 @@ import { useReadingSettings } from '@/store/premiumReaderStore';
 import { networkThrough, type TrackedCharacter, type CharacterNetworkData } from '@/lib/characterTracker';
 import type { CharacterPortrait } from '@/lib/characterImageService';
 import {
-  getCachedCharacterPortrait,
+  getCachedCharacterPortrait as cachedPortrait,
   prefetchCharacterPortraits,
 } from '@/lib/characterImageService';
 import { ReaderTooltip } from './ReaderTooltip';
@@ -306,6 +306,7 @@ interface SimLink {
 }
 
 interface CharacterNetworkGraphProps {
+  online?: boolean;
   networkData: CharacterNetworkData;
   currentChapterIndex?: number;
   totalChapters: number;
@@ -355,6 +356,7 @@ const sceneCardVariants: Variants = {
 
 export function CharacterNetworkGraph({
   networkData: fullNetwork,
+  online = false,
   currentChapterIndex = 0,
   totalChapters,
   bookTitle,
@@ -422,6 +424,7 @@ export function CharacterNetworkGraph({
     return [...networkData.characters].sort((a,b) => priority(b)-priority(a));
   }, [networkData.characters, searchQuery, selectedNodeId]);
 
+  const getCachedCharacterPortrait = online ? cachedPortrait : () => null;
   // Portrait cache state for nodes and cards
   const [portraitMap, setPortraitMap] = useState<Record<string, CharacterPortrait>>(() => {
     const map: Record<string, CharacterPortrait> = {};
@@ -433,6 +436,7 @@ export function CharacterNetworkGraph({
   });
 
   useEffect(() => {
+    if (!online) return;
     const charNames = ranked.slice(0,limit).map((c) => c.name);
     if (charNames.length === 0) return;
     let stale = false;
@@ -440,7 +444,7 @@ export function CharacterNetworkGraph({
       if (!stale) setPortraitMap((prev) => ({ ...prev, ...fetched }));
     });
     return () => { stale = true; };
-  }, [ranked, limit, bookTitle]);
+  }, [ranked, limit, bookTitle, online]);
 
   // Tiered dismiss on Escape (Scenes -> Edge Dossier -> Pathfinder -> Bond Filter -> Character -> Fullscreen)
   useEffect(() => {
@@ -2429,15 +2433,15 @@ export function CharacterNetworkGraph({
           </span>
 
           {maxChapter < (totalChapters || 1) ? (
-            <ReaderTooltip content="Show all interactions across the entire book">
+            <ReaderTooltip content="Return to your reading position">
               <button
                 type="button"
                 onClick={() => setMaxChapter(totalChapters || 1)}
                 className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--ui-focus)] hover:text-white border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] text-[var(--text-secondary)] transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95 shadow-2xs inline-flex items-center gap-1"
-                title="View all chapters in this book"
+                title="Return to your reading position"
               >
                 <Eye size={11} strokeWidth={2.2} />
-                <span className="hidden sm:inline">Show All</span>
+                <span className="hidden sm:inline">My place</span>
               </button>
             </ReaderTooltip>
           ) : currentChapterIndex > 0 ? (

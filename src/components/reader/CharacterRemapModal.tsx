@@ -64,7 +64,8 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
   const [manualDescription, setManualDescription] = useState(activeOverride?.description || '');
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const debounceTimerRef = useRef<number | null>(null);
+  const request = useRef(0);
+  const [searched, setSearched] = useState(false);
   const modalRef = useRef<HTMLDivElement>(null);
 
   const readerTheme = useReadingSettings((s) => s.theme) || 'paper';
@@ -85,35 +86,41 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
       setSearchQuery(currentDisplayName);
       setManualName(currentDisplayName);
       setSelectedResult(null);
-      // Auto-trigger initial search
-      handleSearch(currentDisplayName);
-      setTimeout(() => inputRef.current?.focus(), 100);
+      setResults([]);
+      setSearched(false);
+      setIsSearching(false);
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 100);
+      return () => {
+        request.current++;
+        window.clearTimeout(timer);
+      };
     }
   }, [isOpen, currentDisplayName]);
 
-  const handleSearch = (term: string) => {
-    const q = term.trim();
-    if (!q) {
-      setResults([]);
-      setIsSearching(false);
-      return;
-    }
+  const updateQuery = (value: string) => {
+    request.current++;
+    setSearchQuery(value);
+    setResults([]);
+    setIsSearching(false);
+    setSearched(false);
+  };
 
+  const handleSearch = async () => {
+    const term = searchQuery.trim();
+    if (!term || isSearching) return;
+    const id = ++request.current;
     setIsSearching(true);
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current);
-    }
-
-    debounceTimerRef.current = window.setTimeout(async () => {
-      try {
-        const found = await searchCharacterOnline(q, bookTitle);
-        setResults(found || []);
-      } catch {
-        setResults([]);
-      } finally {
+    try {
+      const found = await searchCharacterOnline(term, bookTitle);
+      if (id === request.current) setResults(found || []);
+    } catch {
+      if (id === request.current) setResults([]);
+    } finally {
+      if (id === request.current) {
         setIsSearching(false);
+        setSearched(true);
       }
-    }, 280);
+    }
   };
 
   const filteredResults = (results || []).filter((r) => {
@@ -238,8 +245,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
               type="text"
               value={searchQuery}
               onChange={(e) => {
-                setSearchQuery(e.target.value);
-                handleSearch(e.target.value);
+                updateQuery(e.target.value);
               }}
               placeholder="Search correct character (e.g. Puck, Emilia, Rem)..."
               className="w-full pl-10 pr-10 py-2.5 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] focus:border-[var(--ui-focus)] focus:ring-2 focus:ring-[color-mix(in_srgb,var(--ui-focus)_20%,transparent)] text-xs text-[var(--text-primary)] placeholder-[var(--text-tertiary)] transition-all outline-none"
@@ -250,8 +256,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setSearchQuery('');
-                  handleSearch('');
+                  updateQuery('');
                 }}
                 className="absolute right-3 text-[var(--text-tertiary)] hover:text-[var(--text-primary)] p-1 cursor-pointer"
               >
@@ -260,6 +265,8 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
             ) : null}
           </div>
 
+          <button type="button" onClick={handleSearch} disabled={isSearching || !searchQuery.trim()}
+            className="text-xs font-semibold text-[var(--ui-focus)]">Search online · results may contain spoilers</button>
           {/* Filter Pills */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar text-[11px]">
             {[
@@ -435,7 +442,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
           ) : (
             <div className="py-14 text-center text-[var(--text-tertiary)] space-y-2">
               <Search size={24} className="mx-auto opacity-40" />
-              <p className="text-xs">No online characters found matching "{searchQuery}"</p>
+              <p className="text-xs">{searched ? 'No results for this search.' : 'Edit locally or search online for a match.'}</p>
               <button
                 type="button"
                 onClick={() => setActiveTab('manual')}

@@ -1,11 +1,13 @@
+import { StoryExplorer } from './StoryExplorer';
+import { useStoryBoundary, type StoryBoundary } from '@/lib/storyBoundary';
+import { storyTimeline, type StoryEvent } from '@/lib/storyEvidence';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
-import { Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, List, FileText, Edit3, RotateCcw } from 'lucide-react';
-import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData } from '@/lib/characterTracker';
+import { Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, FileText, Edit3, RotateCcw } from 'lucide-react';
+import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData, type StoryScanSession } from '@/lib/characterTracker';
 import { useCharacterPortrait, type CharacterPortrait } from '@/lib/characterImageService';
 import {
-  getCharacterOverrides,
   getCharacterOverride,
   removeCharacterOverride,
   applyOverridesToNetwork,
@@ -34,6 +36,8 @@ interface CharacterDirectoryPanelProps {
 }
 
 interface CharacterDetailModalProps {
+  online: boolean;
+  evidence: StoryEvent[];
   char: TrackedCharacter;
   portrait: CharacterPortrait;
   bookTitle?: string;
@@ -155,6 +159,7 @@ const directoryCardItemVariants: Variants = {
 };
 
 function CharacterDetailModal({
+  online, evidence,
   char,
   portrait: initialPortrait,
   bookTitle,
@@ -172,7 +177,7 @@ function CharacterDetailModal({
   const { portrait: fetchedPortrait, isLoading: isPortraitLoading } = useCharacterPortrait(
     char.name,
     char.firstMention?.sentenceSnippet,
-    bookTitle
+    bookTitle, online
   );
 
   const portrait = useMemo(() => {
@@ -186,9 +191,9 @@ function CharacterDetailModal({
 
   const displayName = currentOverride?.resolvedName || char.name;
   const displayNativeName = currentOverride?.nativeName || portrait.nativeName;
-  const displayImageUrl = currentOverride?.imageUrl !== undefined ? currentOverride.imageUrl : portrait.imageUrl;
+  const displayImageUrl = !online ? null : currentOverride?.imageUrl !== undefined ? currentOverride.imageUrl : portrait.imageUrl;
   const displaySource = currentOverride?.source || portrait.source;
-  const displayDescription = currentOverride?.description !== undefined ? currentOverride.description : portrait.description;
+  const displayDescription = !online ? undefined : currentOverride?.description !== undefined ? currentOverride.description : portrait.description;
 
   const [aiRecapLoading, setAiRecapLoading] = useState(false);
   const [aiRecap, setAiRecap] = useState<string | null>(null);
@@ -225,7 +230,7 @@ function CharacterDetailModal({
     if (aiRecapLoading) return;
     setAiRecapLoading(true);
     try {
-      const recap = await getCharacterRecap(displayName);
+      const recap = await getCharacterRecap(displayName, { selectedText: evidence.map(e => e.quote).join('\n') || char.firstMention.sentenceSnippet });
       setAiRecap(recap);
     } catch (err) {
       useToastStore.getState().addToast({
@@ -396,7 +401,7 @@ function CharacterDetailModal({
             <div className="flex items-center justify-between">
               <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
                 <FileText size={13} className="text-[var(--ui-focus)]" />
-                Key Details & Overview
+                Recent passages
               </h4>
               {points.length > 1 && (
                 <span className="text-[10px] font-semibold text-[var(--text-tertiary)] px-2 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)]">
@@ -405,6 +410,13 @@ function CharacterDetailModal({
               )}
             </div>
 
+            {evidence.map((event, i) => (
+              <button key={i} className="block w-full text-left rounded-xl border border-[var(--ui-border)] p-3 text-xs"
+                onClick={() => { onClose(); onNavigateToFirstMention(event.chapter, char.firstForm || char.name, event.quote); }}>
+                <span className="block font-semibold text-[var(--ui-focus)] mb-1">Ch. {event.chapter + 1} · {event.names.filter(n => n !== char.name).join(', ') || 'First mention'} ↗</span>
+                <span className="font-serif leading-relaxed">{event.quote}</span>
+              </button>
+            ))}
             {points.length > 0 ? (
               <details className="text-xs text-[var(--text-secondary)]">
                 <summary className="cursor-pointer py-2">Show biography · may contain spoilers</summary>
@@ -433,22 +445,7 @@ function CharacterDetailModal({
                 <Loader2 size={13} className="animate-spin text-[var(--ui-focus)]" />
                 <span>Fetching character details & dossier...</span>
               </div>
-            ) : (
-              <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-xs text-[var(--text-tertiary)] italic flex items-center justify-between gap-2">
-                <span>No description available online for this character.</span>
-                {aiEnabled && (
-                  <button
-                    type="button"
-                    onClick={handleAIRecap}
-                    disabled={aiRecapLoading}
-                    className="shrink-0 px-2.5 py-1 rounded-xl text-xs font-semibold bg-[var(--ui-focus)] text-white hover:opacity-90 transition-opacity flex items-center gap-1 cursor-pointer"
-                  >
-                    {aiRecapLoading ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
-                    AI Recap
-                  </button>
-                )}
-              </div>
-            )}
+            ) : null}
           </motion.div>
 
           {/* AI Memory Recall (if triggered) */}
@@ -533,6 +530,7 @@ function CharacterDetailModal({
 }
 
 function CharacterItem({
+  online,
   char,
   bookTitle,
   aiEnabled,
@@ -541,6 +539,7 @@ function CharacterItem({
   onNavigateToFirstMention,
   onOpenDetail,
 }: {
+  online: boolean;
   char: TrackedCharacter;
   bookTitle?: string;
   aiEnabled: boolean;
@@ -552,7 +551,7 @@ function CharacterItem({
   const { portrait, isLoading: isPortraitLoading } = useCharacterPortrait(
     char.name,
     char.firstMention?.sentenceSnippet,
-    bookTitle
+    bookTitle, online
   );
   const [imageError, setImageError] = useState(false);
   const [aspectRatio, setAspectRatio] = useState<number | null>(null);
@@ -588,7 +587,7 @@ function CharacterItem({
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
           {/* Character Portrait (Adaptive Box Sized to Picture Layout with Tooltip) */}
-          <ReaderTooltip content="View full portrait & biography" side="top">
+          <ReaderTooltip content="View character and passages" side="top">
             <button
               type="button"
               onClick={(e) => {
@@ -672,7 +671,7 @@ function CharacterItem({
 
         {/* AI Recap button if AI is enabled */}
         {aiEnabled && (
-          <ReaderTooltip content="No-spoiler character recall" side="top">
+          <ReaderTooltip content="Recap from earlier passages" side="top">
             <button
               type="button"
               onClick={(e) => onAIRecap(char.name, e)}
@@ -723,20 +722,32 @@ function CharacterItem({
   );
 }
 
-export function CharacterDirectoryPanel({
+export function CharacterDirectoryPanel(props: CharacterDirectoryPanelProps) {
+  const session = useRef<StoryScanSession>({});
+  const boundary = useStoryBoundary(props.bookId, props.currentChapterIndex ?? 0);
+  if (!boundary) return <p role="status" className="text-xs">Finding your place…</p>;
+  return <ReadCharacters key={props.bookId + ':' + boundary.chapter} {...props} boundary={boundary} session={session.current} />;
+}
+
+function ReadCharacters({
+  boundary, session,
   bookId,
   totalChapters,
-  currentChapterIndex = 0,
+
   onNavigateToFirstMention,
   bookTitle: initialBookTitle,
-}: CharacterDirectoryPanelProps) {
+}: CharacterDirectoryPanelProps & { boundary: StoryBoundary; session: StoryScanSession }) {
+  const currentChapterIndex = Math.max(0,boundary.chapter - Number(!boundary.prefix));
+  const [online, setOnline] = useState(false);
   const [raw, setRaw] = useState<CharacterNetworkData>({ characters: [], edges: [] });
   const [corrections, refreshCorrections] = React.useReducer((n: number) => n+1, 0);
   const [attempt, retry] = React.useReducer((n: number) => n+1, 0);
   const networkData = useMemo(() => applyOverridesToNetwork(bookId, raw), [bookId, raw, corrections]);
   const current = useMemo(() => networkThrough(networkData, currentChapterIndex), [networkData, currentChapterIndex]);
   const characters = current.characters;
-  const [viewMode, setViewMode] = useState<'list' | 'network'>('list');
+  const evidenceFor = (name: string) => storyTimeline(current)
+    .filter(event => !event.introduction && event.names.includes(name)).slice(-3).reverse();
+  const [viewMode, setViewMode] = useState<'list' | 'network' | 'timeline' | 'family'>('list');
   const [isGraphFullscreen, setIsGraphFullscreen] = useState(false);
   const [bookTitle, setBookTitle] = useState<string>(initialBookTitle || '');
   const [isLoading, setIsLoading] = useState(false);
@@ -764,14 +775,14 @@ export function CharacterDirectoryPanel({
       if (signal.aborted) return;
       setBookTitle(initialBookTitle || book?.title || '');
       const revision = book ? JSON.stringify([book.uuid, book.file_hash || book.modified_date, book.file_size]) : '';
-      const data = await scanBookCharacterNetwork(bookId, totalChapters, setScanProgress, revision, signal, attempt > 0);
+      const data = await scanBookCharacterNetwork(bookId, totalChapters, setScanProgress, revision, signal, attempt > 0, boundary, session);
       if (!signal.aborted) setRaw(data);
     }
     scan().catch(() => {
       if (!signal.aborted) setRaw({ characters: [], edges: [], skippedChapters: [0] });
     }).finally(() => { if (!signal.aborted) setIsLoading(false); });
     return () => controller.abort();
-  }, [bookId, initialBookTitle, totalChapters, attempt]);
+  }, [bookId, initialBookTitle, totalChapters, attempt, boundary, session]);
 
   useEffect(() => {
     const handleOverrideChanged = () => refreshCorrections();
@@ -791,7 +802,10 @@ export function CharacterDirectoryPanel({
 
     setAiRecapLoading(name);
     try {
-      const recap = await getCharacterRecap(name);
+      const recap = await getCharacterRecap(name, {
+        selectedText: evidenceFor(name).map(e => e.quote).join('\n') ||
+          characters.find(c => c.name === name)?.firstMention.sentenceSnippet,
+      });
       setAiRecapResult({ name, text: recap });
     } catch (err) {
       useToastStore.getState().addToast({
@@ -806,44 +820,19 @@ export function CharacterDirectoryPanel({
 
   return (
     <div className="premium-sidebar-panel space-y-3">
-      {/* View Switcher: List vs Relationship Web */}
-      <div className="flex items-center justify-between gap-2 pb-0.5">
-        <div className="flex items-center p-0.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_6%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)]">
-          <button
-            type="button"
-            onClick={() => setViewMode('list')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              viewMode === 'list'
-                ? 'bg-[var(--bg-elevated)] text-[var(--ui-focus)] shadow-2xs'
-                : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <List size={13} />
-            <span>List</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setViewMode('network');
-              setIsGraphFullscreen(true);
-            }}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-              viewMode === 'network'
-                ? 'bg-[var(--bg-elevated)] text-[var(--ui-focus)] shadow-2xs'
-                : 'text-[var(--text-tertiary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            <Network size={13} />
-            <span>Relationship Web</span>
-          </button>
-        </div>
-
-        <span className="text-[11px] font-mono text-[var(--text-tertiary)] font-medium">
-          {characters.length} characters
-        </span>
+      <div className="grid grid-cols-2 gap-1 rounded-xl p-1 bg-[var(--bg-secondary)]">
+        {([['list','Characters'],['network','Relationship web'],['timeline','Timeline'],['family','Family tree']] as const).map(([id,label]) =>
+          <button key={id} type="button" aria-pressed={viewMode === id}
+            onClick={() => { setViewMode(id); setIsGraphFullscreen(id === 'network'); }}
+            className="py-2 px-1 rounded-lg text-xs font-semibold text-[var(--text-secondary)] aria-pressed:bg-[var(--bg-elevated)] aria-pressed:text-[var(--ui-focus)]">
+            {label}
+          </button>)}
       </div>
+      <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+        <input type="checkbox" checked={online} onChange={e => setOnline(e.target.checked)} />
+        Online portraits · may reveal spoilers
+      </label>
 
-      {/* Loading Bar if indexing */}
       {isLoading && (
         <div className="p-3 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--ui-border)] space-y-2">
           <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
@@ -866,12 +855,14 @@ export function CharacterDirectoryPanel({
         <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
           <span role="status">{raw.skippedChapters?.length
             ? `Incomplete scan · ${raw.skippedChapters.length} skipped`
-            : `Through chapter ${currentChapterIndex + 1}`}</span>
+            : boundary.prefix ? `Ch. ${boundary.chapter + 1} · before this page` : boundary.chapter ? `Through chapter ${boundary.chapter}` : 'No earlier passages yet'}</span>
           <button type="button" onClick={retry} className="flex items-center gap-1 p-2 text-[var(--ui-focus)]">
             <RotateCcw size={12}/> {raw.skippedChapters?.length ? 'Retry' : 'Rescan'}
           </button>
         </div>
       )}
+      {!isLoading && (viewMode === 'timeline' || viewMode === 'family') &&
+        <StoryExplorer key={viewMode} mode={viewMode} data={current} jump={onNavigateToFirstMention} />}
       {/* Mode 1: Interactive Relationship Network Launcher */}
       {viewMode === 'network' && (
         <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] shadow-2xs space-y-3.5 text-center my-1">
@@ -965,6 +956,7 @@ export function CharacterDirectoryPanel({
             >
               {filteredCharacters.map((char) => (
                 <CharacterItem
+                  online={online}
                   key={char.name}
                   char={char}
                   bookTitle={bookTitle}
@@ -984,6 +976,8 @@ export function CharacterDirectoryPanel({
       <AnimatePresence>
         {selectedDetail && (
           <CharacterDetailModal
+            online={online}
+            evidence={evidenceFor(selectedDetail.char.name)}
             char={selectedDetail.char}
             portrait={selectedDetail.portrait}
             bookTitle={bookTitle}
@@ -1020,9 +1014,10 @@ export function CharacterDirectoryPanel({
             className="character-network-graph fixed inset-0 z-[999999] bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col w-screen h-screen overflow-hidden font-sans"
           >
             <CharacterNetworkGraph
-              networkData={networkData}
+              online={online}
+              networkData={current}
               currentChapterIndex={currentChapterIndex}
-              totalChapters={networkData.chapterCount || totalChapters}
+              totalChapters={currentChapterIndex + 1}
               bookTitle={bookTitle}
               isFullscreen={true}
               onOpenCharacterDetail={(char, portrait) => setSelectedDetail({ char, portrait })}

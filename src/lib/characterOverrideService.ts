@@ -453,3 +453,30 @@ export function applyOverridesToNetwork(bookId: number, data: CharacterNetworkDa
   }
   return {...data,characters:[...nodes.values()],edges:[...edges.values()]};
 }
+
+// Store exclusions independently so restoring an entry keeps manual corrections.
+export function getHiddenCharacters(bookId: number): string[] {
+  try {
+    const names: unknown = JSON.parse(localStorage.getItem('shiori-hidden-cast-' + bookId) ?? '[]');
+    return Array.isArray(names) ? names.filter(name => typeof name === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setCharacterHidden(bookId: number, name: string, hidden: boolean) {
+  const names = new Set(getHiddenCharacters(bookId));
+  if (hidden) names.add(name);
+  else names.delete(name);
+  localStorage.setItem('shiori-hidden-cast-' + bookId, JSON.stringify([...names]));
+}
+
+export function visibleCast(data: CharacterNetworkData, hidden: string[]): CharacterNetworkData {
+  if (!hidden.length) return data;
+  const names = new Set(hidden);
+  return {
+    ...data,
+    characters: data.characters.filter(c => !names.has(c.name)),
+    edges: data.edges.filter(e => !names.has(e.source) && !names.has(e.target)),
+  };
+}

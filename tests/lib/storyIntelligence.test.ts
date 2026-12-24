@@ -131,3 +131,16 @@ it('reuses only completed chapters on page turns and discards a later prefix on 
   expect(JSON.stringify(early)).not.toContain('Violet');
   expect(early.characters.find((c) => c.name === 'Rem')?.totalMentions).toBe(3);
 });
+
+it('hides false matches across all story views and restores them only in this book', async () => {
+  const { getHiddenCharacters, setCharacterHidden, visibleCast } = await import('@/lib/characterOverrideService');
+  const data = await scan(cast + '<p>Rem and Ram are sisters.</p>');
+  setCharacterHidden(77, 'Ram', true);
+  const hidden = visibleCast(data, getHiddenCharacters(77));
+  expect(hidden.characters.map(c => c.name)).toEqual(['Rem']);
+  expect(familyLinks(hidden)).toEqual([]);
+  expect(storyTimeline(hidden).flatMap(event => event.names)).toEqual(['Rem']);
+  expect(getHiddenCharacters(78)).toEqual([]);
+  setCharacterHidden(77, 'Ram', false);
+  expect(familyLinks(visibleCast(data, getHiddenCharacters(77)))).toHaveLength(1);
+});

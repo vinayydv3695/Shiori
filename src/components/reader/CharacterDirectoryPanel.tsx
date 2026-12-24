@@ -8,7 +8,7 @@ import { Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, File
 import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData, type StoryScanSession } from '@/lib/characterTracker';
 import { useCharacterPortrait, type CharacterPortrait } from '@/lib/characterImageService';
 import {
-  getCharacterOverride,
+  getCharacterOverride, getHiddenCharacters, setCharacterHidden, visibleCast,
   removeCharacterOverride,
   applyOverridesToNetwork,
   type CharacterOverride,
@@ -38,6 +38,7 @@ interface CharacterDirectoryPanelProps {
 interface CharacterDetailModalProps {
   online: boolean;
   evidence: StoryEvent[];
+  onHide: () => void;
   char: TrackedCharacter;
   portrait: CharacterPortrait;
   bookTitle?: string;
@@ -159,7 +160,7 @@ const directoryCardItemVariants: Variants = {
 };
 
 function CharacterDetailModal({
-  online, evidence,
+  online, evidence, onHide,
   char,
   portrait: initialPortrait,
   bookTitle,
@@ -190,10 +191,11 @@ function CharacterDetailModal({
   }, [initialPortrait, fetchedPortrait]);
 
   const displayName = currentOverride?.resolvedName || char.name;
-  const displayNativeName = currentOverride?.nativeName || portrait.nativeName;
+  const localEdit = currentOverride?.source === 'custom';
+  const displayNativeName = online || localEdit ? currentOverride?.nativeName || portrait.nativeName : undefined;
   const displayImageUrl = !online ? null : currentOverride?.imageUrl !== undefined ? currentOverride.imageUrl : portrait.imageUrl;
   const displaySource = currentOverride?.source || portrait.source;
-  const displayDescription = !online ? undefined : currentOverride?.description !== undefined ? currentOverride.description : portrait.description;
+  const displayDescription = !online && !localEdit ? undefined : currentOverride?.description !== undefined ? currentOverride.description : portrait.description;
 
   const [aiRecapLoading, setAiRecapLoading] = useState(false);
   const [aiRecap, setAiRecap] = useState<string | null>(null);
@@ -419,7 +421,7 @@ function CharacterDetailModal({
             ))}
             {points.length > 0 ? (
               <details className="text-xs text-[var(--text-secondary)]">
-                <summary className="cursor-pointer py-2">Show biography · may contain spoilers</summary>
+                <summary className="cursor-pointer py-2">{localEdit ? 'My notes' : 'Show biography · may contain spoilers'}</summary>
               <div className="p-4 rounded-2xl bg-[color-mix(in_srgb,var(--bg-secondary)_75%,var(--bg-elevated))] border border-[color-mix(in_srgb,var(--ui-border)_65%,transparent)] shadow-2xs">
                 <motion.ul
                   variants={detailsListVariants}
@@ -447,6 +449,11 @@ function CharacterDetailModal({
               </div>
             ) : null}
           </motion.div>
+
+          <button type="button" onClick={onHide}
+            className="w-full rounded-xl border border-[var(--ui-border)] p-3 text-xs text-[var(--text-secondary)]">
+            Hide from this book’s cast
+          </button>
 
           {/* AI Memory Recall (if triggered) */}
           {aiRecap && (
@@ -476,7 +483,7 @@ function CharacterDetailModal({
         </motion.div>
 
         {/* Footer Actions */}
-        <div className="px-5 py-3.5 shrink-0 border-t border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] bg-[color-mix(in_srgb,var(--bg-secondary)_50%,var(--bg-elevated))] flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 shrink-0 border-t border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] bg-[color-mix(in_srgb,var(--bg-secondary)_50%,var(--bg-elevated))] flex flex-wrap items-center justify-between gap-3">
           {aiEnabled && (
             <button
               type="button"
@@ -743,7 +750,23 @@ function ReadCharacters({
   const [corrections, refreshCorrections] = React.useReducer((n: number) => n+1, 0);
   const [attempt, retry] = React.useReducer((n: number) => n+1, 0);
   const networkData = useMemo(() => applyOverridesToNetwork(bookId, raw), [bookId, raw, corrections]);
-  const current = useMemo(() => networkThrough(networkData, currentChapterIndex), [networkData, currentChapterIndex]);
+  const [hidden, setHidden] = useState(() => getHiddenCharacters(bookId));
+  const indexed = useMemo(() => networkThrough(networkData, currentChapterIndex), [networkData, currentChapterIndex]);
+  const current = useMemo(() => visibleCast(indexed, hidden), [indexed, hidden]);
+  const restorable = indexed.characters.filter(c => hidden.includes(c.name));
+  function changeVisibility(name: string, hide: boolean) {
+    try {
+      setCharacterHidden(bookId, name, hide);
+      setHidden(getHiddenCharacters(bookId));
+      setSelectedDetail(null);
+      setIsGraphFullscreen(false);
+      setViewMode('list');
+      setSearchQuery('');
+      setAiRecapResult(null);
+    } catch {
+      useToastStore.getState().addToast({ title: 'Could not save cast changes on this device', variant: 'error' });
+    }
+  }
   const characters = current.characters;
   const evidenceFor = (name: string) => storyTimeline(current)
     .filter(event => !event.introduction && event.names.includes(name)).slice(-3).reverse();
@@ -910,6 +933,18 @@ function ReadCharacters({
             />
           </div>
 
+          {restorable.length > 0 && (
+            <details className="text-xs text-[var(--text-secondary)]">
+              <summary className="cursor-pointer py-2">Hidden in this book ({restorable.length})</summary>
+              {restorable.map(({ name }) => (
+                <button key={name} type="button" onClick={() => changeVisibility(name, false)}
+                  className="flex w-full items-center justify-between gap-2 py-3 text-left">
+                  {name}<span className="text-[var(--ui-focus)]">Restore</span>
+                </button>
+              ))}
+            </details>
+          )}
+
           {/* AI Recap Modal / Popover */}
           <AnimatePresence>
             {aiRecapResult && (
@@ -978,6 +1013,7 @@ function ReadCharacters({
           <CharacterDetailModal
             online={online}
             evidence={evidenceFor(selectedDetail.char.name)}
+            onHide={() => changeVisibility(selectedDetail.char.name, true)}
             char={selectedDetail.char}
             portrait={selectedDetail.portrait}
             bookTitle={bookTitle}

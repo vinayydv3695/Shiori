@@ -62,7 +62,7 @@ import { ExtensionsSection } from './ExtensionsSection'
 import { OnlineCacheSettings } from './OnlineCacheSettings'
 import { AppTooltip } from '@/components/ui/tooltip'
 import { TorboxSettings } from './TorboxSettings'
-import { IS_STORE_BUILD } from '@/lib/storeConfig'
+import { IS_STORE_BUILD, PUBLIC_UPDATES_PAUSED } from '@/lib/storeConfig'
 import { check } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { getVersion } from '@tauri-apps/api/app'
@@ -2892,6 +2892,8 @@ const AboutSettings = () => {
           <div className="text-[13px] text-muted-foreground">
             {IS_STORE_BUILD
               ? "Updates are managed automatically by the Microsoft Store"
+              : PUBLIC_UPDATES_PAUSED
+                ? "Public downloads and automatic updates are paused."
               : isChecking || storeIsChecking
                 ? "Checking for updates..."
                 : storeUpdateInfo
@@ -2903,7 +2905,7 @@ const AboutSettings = () => {
                       : "Check for the latest release"}
           </div>
         </div>
-        {!IS_STORE_BUILD ? (
+        {!IS_STORE_BUILD && PUBLIC_UPDATES_PAUSED ? null : !IS_STORE_BUILD ? (
           <Button variant="secondary" className="gap-2 rounded-xl" onClick={handleCheckUpdate} disabled={isChecking}>
             <RefreshCw size={15} className={cn(isChecking && "animate-spin")} />
             {isChecking ? "Checking..." : "Check for Updates"}
@@ -2920,11 +2922,9 @@ const AboutSettings = () => {
         <h3 className="text-sm font-medium tracking-wider text-muted-foreground uppercase px-2 mb-2">Resources</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {([
-            { label: 'GitHub Repository', url: 'https://github.com/vinayydv3695/Shiori', icon: ExternalLink },
-            { label: 'Report an Issue', url: 'https://github.com/vinayydv3695/Shiori/issues', icon: AlertTriangle },
-            { label: 'Privacy Policy', url: 'https://github.com/vinayydv3695/Shiori/blob/main/PRIVACY.md', icon: Shield },
+            { label: 'Shiori Releases', url: 'https://github.com/vinayydv3695/Shiori-releases/releases', icon: ExternalLink },
             { label: 'License (GPL v3.0)', url: 'https://opensource.org/license/gpl-3.0', icon: FileText },
-            { label: 'Official Website', url: 'http://shiori.vinayydv.me/', icon: ExternalLink },
+            { label: 'Official Website', url: 'https://shiori.vinayydv.me/', icon: ExternalLink },
           ]).map((link) => (
             <a
               key={link.url}

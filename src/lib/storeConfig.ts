@@ -10,3 +10,6 @@
 export const IS_STORE_BUILD: boolean =
   import.meta.env.VITE_STORE_BUILD === 'true' ||
   import.meta.env.VITE_MICROSOFT_STORE === 'true';
+
+// Private preview builds can opt out without disabling stable releases.
+export const PUBLIC_UPDATES_PAUSED = import.meta.env.VITE_PAUSE_PUBLIC_UPDATES === 'true';

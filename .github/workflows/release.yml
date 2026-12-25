@@ -966,6 +966,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Both 1.0.47 ABI jobs exhausted storage while archiving libshiori.a.
+      - name: Free space on the hosted Android runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h /
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -1013,8 +1019,6 @@ jobs:
         with:
           path: src-tauri/target/${{ matrix.abi.rust }}/release
           key: android-cargo-${{ matrix.abi.gradle }}-${{ hashFiles('src-tauri/src/**/*.rs') }}
-          restore-keys: |
-            android-cargo-${{ matrix.abi.gradle }}-
 
       - name: Android build disk headroom
         run: |

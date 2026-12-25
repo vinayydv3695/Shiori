@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { IS_STORE_BUILD, PUBLIC_UPDATES_PAUSED } from '@/lib/storeConfig';
 import { isAndroid, isTauri } from '@/lib/tauri';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
@@ -43,6 +44,7 @@ export function useAutoUpdate() {
   const { setIsChecking, setUpdateInfo, setIsUpdateDialogOpen } = useUpdateStore();
 
   useEffect(() => {
+    if (IS_STORE_BUILD || PUBLIC_UPDATES_PAUSED) return;
     let mounted = true;
 
     const checkUpdates = async () => {

@@ -1,3 +1,21 @@
+# Release Notes (v1.0.49)
+
+## Reading
+
+- Android has a slimmer header, clearer chapter headings and a chapter slider that previews your destination before you release it. Landscape controls fit on one row.
+- EPUB page turns now use Paper at 750 ms by default. Change the transition in Display. Continuous scrolling and reduced motion skip the effect.
+- Daylight, Night OLED and Speed Scroll use full reading width. Body paragraphs have consistent spacing. Find Recap under More options.
+
+## Characters
+
+- Characters shows the full cast by default. Turn on Avoid spoilers to limit characters and passages to your reading position.
+- Online portraits are on by default. They use online lookups and can reveal spoilers even when text is limited. Turn them off independently in Characters.
+- Use themed character menus to filter the timeline without closing the sidebar. Series memory now shows recent passages first and lets you jump to a shared scene.
+
+## Home
+
+- Continue Reading and Reading Overview have rounded controls, clearer progress and a daily goal ring.
+
 # Release Notes (v1.0.48)
 
 ## Series memory

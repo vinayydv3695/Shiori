@@ -177,22 +177,22 @@ export function ReadingProgressIndicator({
 
   switch (mode) {
     case 'chapter':
-      icon = <Timer className="premium-progress-icon text-amber-500" size={13} />;
+      icon = <Timer className="premium-progress-icon" size={13} />;
       readoutText = `${formatTimeRemaining(chapterMinutesLeft, true)} left in ch`;
       tooltipText = 'Time left in chapter • Tap to cycle modes';
       break;
     case 'book':
-      icon = <BookOpen className="premium-progress-icon text-primary" size={13} />;
+      icon = <BookOpen className="premium-progress-icon" size={13} />;
       readoutText = `${formatTimeRemaining(bookMinutesLeft, true)} left in book`;
       tooltipText = 'Time left in book • Tap to cycle modes';
       break;
     case 'percent':
-      icon = <Percent className="premium-progress-icon text-emerald-500" size={13} />;
+      icon = <Percent className="premium-progress-icon" size={13} />;
       readoutText = `${Math.round(progressPercentage)}% completed`;
       tooltipText = 'Overall progress • Tap to cycle modes';
       break;
     case 'session':
-      icon = <Hourglass className="premium-progress-icon text-rose-500" size={13} />;
+      icon = <Hourglass className="premium-progress-icon" size={13} />;
       readoutText = `${sessionMinutes}m session (${totalMinutes}m total)`;
       tooltipText = 'Session reading time • Tap to cycle modes';
       break;
@@ -221,7 +221,7 @@ export function ReadingProgressIndicator({
         <button
           type="button"
           onClick={handleCycleMode}
-          className="text-[11px] sm:text-xs font-medium text-foreground/50 hover:text-foreground/80 tracking-widest tabular-nums cursor-pointer transition-colors bg-transparent border-none py-1 px-3 select-none active:opacity-60"
+          className="text-[11px] sm:text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--ui-focus)] tracking-wide tabular-nums cursor-pointer transition-colors bg-transparent border-none py-1 px-3 select-none active:opacity-60"
           aria-label={tooltipText}
         >
           {displayText}
@@ -322,14 +322,14 @@ export function ReadingProgressIndicator({
         )}
       </AnimatePresence>
 
-      <div className="inline-flex items-center gap-1.5">
+      <div className="reader-progress-controls">
         {pillButton}
         <button
           type="button"
           onClick={() => setIsScrubberOpen((prev) => !prev)}
           aria-label="Toggle chapter scrubber"
           aria-expanded={isScrubberOpen}
-          className="premium-reading-progress-indicator !p-1.5"
+          className="premium-reading-progress-indicator reader-progress-toggle"
           style={{ position: 'static' }}
         >
           <ChevronUp

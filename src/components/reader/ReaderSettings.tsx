@@ -3,7 +3,8 @@ import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, useDragControls } from 'framer-motion';
 import { useIsMobile } from '@/hooks/useIsMobile';
-import { useReadingSettings, type ReaderTheme, applyReaderThemeToElement } from '@/store/premiumReaderStore';
+import { Sun, Moon, ChevronsDown } from 'lucide-react';
+import { readingProfiles, useReadingSettings, type ReaderTheme, applyReaderThemeToElement } from '@/store/premiumReaderStore';
 import { Settings, Columns, ChevronDown, ChevronUp } from '@/components/icons';
 import { ReaderTooltip } from './ReaderTooltip';
 import { READING_FONTS, normalizeLegacyFontPreference } from '@/lib/readingFonts';
@@ -51,6 +52,7 @@ export function ReaderSettings({
     setShowAdvanced(!isMobile);
   }, [isMobile]);
 
+  const settings = useReadingSettings();
   const {
     theme,
     fontFamily,
@@ -105,7 +107,7 @@ export function ReaderSettings({
     keepScreenOn,
     setKeepScreenOn,
     applyReadingProfile,
-  } = useReadingSettings();
+  } = settings;
 
   useEffect(() => {
     if (panelRef.current) {
@@ -240,20 +242,18 @@ export function ReaderSettings({
                 )}
 
                 <div className="premium-settings-section">
-                  <label className="premium-settings-label">Reading Profiles</label>
-                  <div className="premium-settings-segment-group">
+                  <div className="premium-settings-label">Reading Profiles</div>
+                  <div className="reader-presets" role="group" aria-label="Reading profiles">
                     {([
-                      { id: 'day-study' as const, label: 'Daylight' },
-                      { id: 'night-focus' as const, label: 'Night OLED' },
-                      { id: 'speed-scroll' as const, label: 'Speed Scroll' },
-                    ]).map((profile) => (
-                      <button
-                        key={profile.id}
-                        type="button"
-                        onClick={() => applyReadingProfile(profile.id)}
-                        className="premium-settings-segment-button"
-                      >
-                        {profile.label}
+                      { id: 'day-study', label: 'Daylight', Icon: Sun },
+                      { id: 'night-focus', label: 'Night OLED', Icon: Moon },
+                      { id: 'speed-scroll', label: 'Speed Scroll', Icon: ChevronsDown },
+                    ] as const).map(({ id, label, Icon }) => (
+                      <button key={id} type="button" onClick={() => applyReadingProfile(id)}
+                        aria-pressed={Object.entries(readingProfiles[id]).every(([key, value]) =>
+                          settings[key as keyof typeof settings] === value)}>
+                        <Icon size={18} aria-hidden />
+                        {label}
                       </button>
                     ))}
                   </div>
@@ -665,11 +665,12 @@ export function ReaderSettings({
                     {([
                       { id: 'slide' as const, label: 'Slide' },
                       { id: 'fade' as const, label: 'Fade' },
-                      { id: 'curl' as const, label: 'Curl' },
+                      { id: 'curl' as const, label: 'Paper' },
                       { id: 'none' as const, label: 'Instant' },
                     ]).map((opt) => (
                       <button
                         key={opt.id}
+                        aria-pressed={animationStyle === opt.id}
                         onClick={() => setAnimationStyle(opt.id)}
                         className={`premium-settings-segment-button ${animationStyle === opt.id ? 'premium-settings-segment-button--active' : ''}`}
                       >

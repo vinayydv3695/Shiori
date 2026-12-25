@@ -217,7 +217,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
                 Remap Character
               </span>
               {activeOverride && (
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-500 border border-amber-500/30">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[var(--bg-secondary)] text-[var(--ui-focus)] border border-[var(--ui-border)]">
                   Custom Mapped
                 </span>
               )}
@@ -356,7 +356,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
               <button
                 type="button"
                 onClick={handleApplyManual}
-                className="w-full py-2.5 rounded-xl bg-[var(--ui-focus)] text-white text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer flex items-center justify-center gap-1.5 shadow-sm mt-2"
+                className="w-full py-2.5 rounded-full bg-[var(--ui-focus)] text-[var(--bg-primary)] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer flex items-center justify-center gap-1.5 shadow-sm mt-2"
               >
                 <Check size={14} />
                 Save Custom Character
@@ -431,7 +431,7 @@ export const CharacterRemapModal: React.FC<CharacterRemapModalProps> = ({
                       e.stopPropagation();
                       handleApplySearchResult(item);
                     }}
-                    className="shrink-0 px-3 py-1.5 rounded-xl bg-[var(--ui-focus)] text-white text-xs font-bold hover:opacity-90 transition-opacity flex items-center gap-1 shadow-xs self-center"
+                    className="shrink-0 px-3 py-1.5 rounded-full bg-[var(--ui-focus)] text-[var(--bg-primary)] text-xs font-bold hover:opacity-90 transition-opacity flex items-center gap-1 shadow-xs self-center"
                   >
                     <Check size={12} />
                     Apply

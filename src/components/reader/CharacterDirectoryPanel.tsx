@@ -1,3 +1,4 @@
+import './characterPanel.css';
 import { SeriesMemory } from './SeriesMemory';
 import { StoryExplorer } from './StoryExplorer';
 import { useStoryBoundary, type StoryBoundary } from '@/lib/storyBoundary';
@@ -5,7 +6,7 @@ import { storyTimeline, type StoryEvent } from '@/lib/storyEvidence';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
-import { Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, FileText, Edit3, RotateCcw } from 'lucide-react';
+import { ArrowUpRight, Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, FileText, Edit3, RotateCcw } from 'lucide-react';
 import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData, type StoryScanSession } from '@/lib/characterTracker';
 import { useCharacterPortrait, type CharacterPortrait } from '@/lib/characterImageService';
 import {
@@ -141,7 +142,7 @@ const directoryCardsContainerVariants: Variants = {
   visible: {
     opacity: 1,
     transition: {
-      staggerChildren: 0.08,
+      staggerChildren: 0.012,
       delayChildren: 0.04,
     },
   },
@@ -194,13 +195,13 @@ function CharacterDetailModal({
   const displayName = currentOverride?.resolvedName || char.name;
   const localEdit = currentOverride?.source === 'custom';
   const displayNativeName = online || localEdit ? currentOverride?.nativeName || portrait.nativeName : undefined;
-  const displayImageUrl = !online ? null : currentOverride?.imageUrl !== undefined ? currentOverride.imageUrl : portrait.imageUrl;
+  const displayImageUrl = online ? currentOverride?.imageUrl || char.imageUrl || portrait.imageUrl : null;
   const displaySource = currentOverride?.source || portrait.source;
   const displayDescription = !online && !localEdit ? undefined : currentOverride?.description !== undefined ? currentOverride.description : portrait.description;
 
   const [aiRecapLoading, setAiRecapLoading] = useState(false);
   const [aiRecap, setAiRecap] = useState<string | null>(null);
-  const [modalAspectRatio, setModalAspectRatio] = useState<number | null>(null);
+  const [failedImage, setFailedImage] = useState<string>();
   const modalRef = useRef<HTMLDivElement>(null);
   const readerTheme = useReadingSettings((s) => s.theme) || 'paper';
 
@@ -260,14 +261,15 @@ function CharacterDetailModal({
         exit={{ opacity: 0, scale: 0.94, y: 12 }}
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-lg max-h-[90vh] flex flex-col rounded-3xl bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--ui-border)_85%,transparent)] shadow-2xl overflow-hidden font-sans"
+        role="dialog" aria-modal="true" aria-label={displayName}
+        className="cast-dossier relative w-full max-w-lg max-h-[90dvh] flex flex-col rounded-3xl bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--ui-border)_85%,transparent)] shadow-2xl overflow-hidden font-sans"
       >
         {/* Header / Close button */}
         <div className="flex items-center justify-between px-5 pt-4 pb-3 shrink-0 border-b border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="text-xs font-bold tracking-wider uppercase text-[var(--ui-focus)] flex items-center gap-1.5">
               <Users size={14} />
-              Character Dossier
+              Character profile
             </span>
             {displaySource && (
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)] capitalize">
@@ -289,7 +291,7 @@ function CharacterDetailModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-1.5 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-colors cursor-pointer"
+              className="p-2 rounded-full text-[var(--text-tertiary)] hover:text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-colors cursor-pointer"
               aria-label="Close"
             >
               <X size={18} />
@@ -304,39 +306,14 @@ function CharacterDetailModal({
           animate="visible"
           className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
         >
-          {/* Full Portrait Stage (Adaptive Box Sized to Picture Layout, NO CUTOFF) */}
-          <motion.div variants={modalSectionItemVariants}>
-            {displayImageUrl ? (
-              <div className="flex justify-center w-full my-1">
-                <div
-                  className="relative rounded-2xl bg-gradient-to-b from-[color-mix(in_srgb,var(--ui-focus)_10%,var(--bg-secondary))] to-[var(--bg-secondary)] border border-[color-mix(in_srgb,var(--ui-border)_65%,transparent)] flex items-center justify-center p-3 shadow-inner overflow-hidden transition-all duration-300"
-                  style={{
-                    maxHeight: '315px',
-                    width: modalAspectRatio
-                      ? `${Math.min(380, Math.max(160, Math.round(290 * Math.max(0.42, Math.min(1.4, modalAspectRatio)))))}px`
-                      : '220px',
-                  }}
-                >
-                  <img
-                    src={displayImageUrl}
-                    alt={displayName}
-                    referrerPolicy="no-referrer"
-                    onLoad={(e) => {
-                      const { naturalWidth, naturalHeight } = e.currentTarget;
-                      if (naturalWidth && naturalHeight) {
-                        setModalAspectRatio(naturalWidth / naturalHeight);
-                      }
-                    }}
-                    className="max-h-[290px] w-auto max-w-full object-contain mx-auto drop-shadow-lg select-none"
-                  />
-                </div>
-              </div>
+          <motion.div variants={modalSectionItemVariants} className="flex justify-center">
+            {displayImageUrl && displayImageUrl !== failedImage ? (
+              <img src={displayImageUrl} alt={displayName} referrerPolicy="no-referrer"
+                onError={() => setFailedImage(displayImageUrl)}
+                className="max-h-[min(32dvh,290px)] max-w-full rounded-3xl object-contain shadow-sm" />
             ) : (
-              <div
-                className="w-full h-32 rounded-2xl flex items-center justify-center text-3xl font-serif font-black select-none text-[var(--text-primary)] shadow-inner"
-                style={{ background: char.avatarColor }}
-              >
-                {displayName.slice(0, 2).toUpperCase()}
+              <div className="size-20 rounded-full grid place-items-center font-serif text-3xl bg-[var(--bg-secondary)] text-[var(--ui-focus)]">
+                {displayName.split(/\s+/).slice(0,2).map(word => word[0]).join('').toUpperCase()}
               </div>
             )}
           </motion.div>
@@ -360,7 +337,7 @@ function CharacterDetailModal({
                 <button
                   type="button"
                   onClick={() => setIsRemapOpen(true)}
-                  className="p-1.5 rounded-xl text-[var(--text-tertiary)] hover:text-[var(--ui-focus)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] transition-all cursor-pointer"
+                  className="p-2 rounded-full text-[var(--text-tertiary)] hover:text-[var(--ui-focus)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] transition-all cursor-pointer"
                   aria-label="Change character"
                 >
                   <Edit3 size={15} />
@@ -369,7 +346,7 @@ function CharacterDetailModal({
             </div>
             {currentOverride && (
               <div className="flex items-center gap-2 pt-0.5">
-                <span className="text-[10.5px] font-medium text-amber-500 bg-amber-500/10 px-2 py-0.5 rounded-lg border border-amber-500/20">
+                <span className="text-[10.5px] font-medium text-[var(--ui-focus)] bg-[var(--bg-secondary)] px-2 py-0.5 rounded-full">
                   Remapped from "{currentOverride.originalName}"
                 </span>
                 <button
@@ -406,18 +383,18 @@ function CharacterDetailModal({
                 <FileText size={13} className="text-[var(--ui-focus)]" />
                 Recent passages
               </h4>
-              {points.length > 1 && (
+              {evidence.length > 0 && (
                 <span className="text-[10px] font-semibold text-[var(--text-tertiary)] px-2 py-0.5 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)]">
-                  {points.length} points
+                  {evidence.length}
                 </span>
               )}
             </div>
 
             {evidence.map((event, i) => (
-              <button key={i} className="block w-full text-left rounded-xl border border-[var(--ui-border)] p-3 text-xs"
+              <button key={i} className="block w-full text-left rounded-2xl bg-[var(--bg-secondary)] hover:bg-[var(--ui-hover)] p-3 text-xs"
                 onClick={() => { onClose(); onNavigateToFirstMention(event.chapter, char.firstForm || char.name, event.quote); }}>
                 <span className="block font-semibold text-[var(--ui-focus)] mb-1">Ch. {event.chapter + 1} · {event.names.filter(n => n !== char.name).join(', ') || 'First mention'} ↗</span>
-                <span className="font-serif leading-relaxed">{event.quote}</span>
+                <span className="cast-quote">{event.quote}</span>
               </button>
             ))}
             {points.length > 0 ? (
@@ -446,13 +423,13 @@ function CharacterDetailModal({
             ) : isPortraitLoading ? (
               <div className="p-4 rounded-2xl bg-[var(--bg-secondary)] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-xs text-[var(--text-secondary)] flex items-center justify-center gap-2">
                 <Loader2 size={13} className="animate-spin text-[var(--ui-focus)]" />
-                <span>Fetching character details & dossier...</span>
+                <span>Loading character details…</span>
               </div>
             ) : null}
           </motion.div>
 
           <button type="button" onClick={onHide}
-            className="w-full rounded-xl border border-[var(--ui-border)] p-3 text-xs text-[var(--text-secondary)]">
+            className="w-full rounded-full border border-[var(--ui-border)] p-3 text-xs text-[var(--text-secondary)]">
             Hide from this book’s cast
           </button>
 
@@ -463,7 +440,7 @@ function CharacterDetailModal({
               className="p-3.5 rounded-2xl bg-[color-mix(in_srgb,var(--ui-focus)_10%,var(--bg-elevated))] border border-[var(--ui-focus)] text-xs leading-relaxed text-[var(--text-primary)] font-serif italic space-y-1.5 shadow-xs"
             >
               <div className="flex items-center gap-1.5 text-[var(--ui-focus)] font-bold font-sans not-italic text-[11px]">
-                <Sparkles size={12} /> AI Memory Recall:
+                <Sparkles size={12} /> Reading recap
               </div>
               <p className="my-0 leading-relaxed">{aiRecap}</p>
             </motion.div>
@@ -503,10 +480,10 @@ function CharacterDetailModal({
               onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet);
               onClose();
             }}
-            className="px-4 py-2.5 rounded-xl text-xs font-bold bg-[var(--ui-focus)] text-white hover:opacity-90 shadow-sm transition-all cursor-pointer flex items-center gap-2 ml-auto active:scale-98"
+            className="px-4 py-2.5 rounded-full text-xs font-bold bg-[var(--ui-focus)] text-[var(--bg-primary)] hover:opacity-90 shadow-sm transition-all cursor-pointer flex items-center gap-2 ml-auto active:scale-98"
           >
             <BookOpen size={13} />
-            Jump to First Mention (Ch. {char.firstMention.chapterIndex + 1})
+            First mention · Ch. {char.firstMention.chapterIndex + 1}
           </button>
         </div>
 
@@ -561,18 +538,8 @@ function CharacterItem({
     char.firstMention?.sentenceSnippet,
     bookTitle, online
   );
-  const [imageError, setImageError] = useState(false);
-  const [aspectRatio, setAspectRatio] = useState<number | null>(null);
-
-  const containerStyle = useMemo(() => {
-    if (!aspectRatio) return { width: '48px', height: '52px' };
-    const clampedRatio = Math.max(0.48, Math.min(1.35, aspectRatio));
-    const width = Math.round(52 * clampedRatio);
-    return {
-      width: `${Math.max(30, Math.min(68, width))}px`,
-      height: '52px',
-    };
-  }, [aspectRatio]);
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const image = online ? char.imageUrl || portrait.imageUrl : null;
 
   const getInitials = (name: string): string => {
     const parts = name.replace(/^(Mr|Mrs|Ms|Miss|Dr|Lord|Lady|Sir|Captain|Professor)\.?\s+/i, '').split(/\s+/);
@@ -582,7 +549,7 @@ function CharacterItem({
     return (name[0] || '?').toUpperCase();
   };
 
-  const hasImage = Boolean(portrait.imageUrl && !imageError);
+  const hasImage = image && image !== failedUrl;
 
   return (
     <motion.div
@@ -590,11 +557,11 @@ function CharacterItem({
       variants={directoryCardItemVariants}
       whileHover={{ y: -2, scale: 1.008 }}
       whileTap={{ scale: 0.992 }}
-      className="group p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] hover:border-[color-mix(in_srgb,var(--ui-focus)_60%,transparent)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_3%,var(--bg-elevated))] transition-all shadow-2xs space-y-2.5"
+      className="cast-entry group p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] hover:border-[color-mix(in_srgb,var(--ui-focus)_60%,transparent)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_3%,var(--bg-elevated))] transition-all shadow-2xs space-y-2.5"
     >
       <div className="flex items-start justify-between gap-2.5">
         <div className="flex items-center gap-3 min-w-0">
-          {/* Character Portrait (Adaptive Box Sized to Picture Layout with Tooltip) */}
+          {/* Stable crop keeps names aligned while images load. */}
           <ReaderTooltip content="View character and passages" side="top">
             <button
               type="button"
@@ -602,42 +569,12 @@ function CharacterItem({
                 e.stopPropagation();
                 onOpenDetail(char, portrait);
               }}
-              style={containerStyle}
-              className="relative shrink-0 overflow-hidden shadow-2xs border border-[color-mix(in_srgb,var(--ui-border)_80%,transparent)] bg-[color-mix(in_srgb,var(--bg-secondary)_70%,var(--bg-elevated))] flex items-center justify-center p-1 rounded-2xl cursor-pointer hover:ring-2 hover:ring-[color-mix(in_srgb,var(--ui-focus)_70%,transparent)] hover:scale-[1.03] transition-all group/avatar"
+              className="cast-face"
+              aria-label={'View ' + char.name}
             >
               {hasImage ? (
-                <>
-                  <img
-                    src={portrait.imageUrl!}
-                    alt={char.name}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    onLoad={(e) => {
-                      const { naturalWidth, naturalHeight } = e.currentTarget;
-                      if (naturalWidth && naturalHeight) {
-                        setAspectRatio(naturalWidth / naturalHeight);
-                      }
-                    }}
-                    onError={() => setImageError(true)}
-                    className="w-full h-full object-contain drop-shadow-xs group-hover/avatar:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute inset-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] opacity-0 group-hover/avatar:opacity-100 flex items-center justify-center transition-opacity rounded-2xl pointer-events-none">
-                    <Maximize2 size={11} className="text-[var(--ui-focus)] drop-shadow" />
-                  </div>
-                </>
-              ) : (
-                <div
-                  className="w-full h-full flex items-center justify-center text-xs font-serif font-black select-none text-[var(--text-primary)] transition-all rounded-xl"
-                  style={{
-                    background: `linear-gradient(135deg, color-mix(in srgb, var(--ui-focus) 18%, var(--bg-secondary)), color-mix(in srgb, var(--ui-focus) 6%, var(--bg-elevated)))`,
-                  }}
-                >
-                  {getInitials(char.name)}
-                </div>
-              )}
-              {isPortraitLoading && !hasImage && (
-                <div className="absolute inset-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] animate-pulse" />
-              )}
+                <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedUrl(image)} />
+              ) : <span className={isPortraitLoading ? 'animate-pulse' : ''}>{getInitials(char.name)}</span>}
             </button>
           </ReaderTooltip>
 
@@ -646,7 +583,7 @@ function CharacterItem({
               <button
                 type="button"
                 onClick={() => onOpenDetail(char, portrait)}
-                className="text-[13px] font-bold text-[var(--text-primary)] group-hover:text-[var(--ui-focus)] transition-colors truncate my-0 text-left cursor-pointer hover:underline"
+                className="max-w-full text-[15px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--ui-focus)] transition-colors truncate my-0 text-left cursor-pointer hover:underline"
               >
                 {char.name}
               </button>
@@ -660,12 +597,12 @@ function CharacterItem({
                 </span>
               )}
               {char.originalExtractedName && char.originalExtractedName !== char.name && (
-                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25 shrink-0 select-none">
+                <span className="cast-kicker">
                   Mapped
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 mt-0.5 text-[11px] text-[var(--text-tertiary)] font-medium">
+            <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[11px] text-[var(--text-tertiary)] font-medium">
               <span className="px-1.5 py-0.5 rounded-md bg-[color-mix(in_srgb,var(--text-primary)_5%,var(--bg-secondary))] text-[10px] font-semibold text-[var(--text-secondary)]">
                 {char.totalMentions} {char.totalMentions === 1 ? 'mention' : 'mentions'}
               </span>
@@ -697,34 +634,13 @@ function CharacterItem({
         )}
       </div>
 
-      {/* Introduction Quote */}
-      {char.firstMention?.sentenceSnippet && (
-        <div className="space-y-1">
-          <div className="flex items-center gap-1 text-[10px] font-bold text-[var(--ui-focus)] uppercase tracking-wider">
-            <BookOpen size={10} />
-            <span>Introduction</span>
-          </div>
-          <div className="relative pl-3 pr-2.5 py-2 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3%,var(--bg-secondary))] border-l-2 border-[color-mix(in_srgb,var(--ui-focus)_70%,transparent)] text-[11px] text-[var(--text-secondary)] font-serif italic leading-relaxed line-clamp-2 select-text">
-            <span className="opacity-60 text-xs mr-0.5 font-sans">“</span>
-            {char.firstMention.sentenceSnippet.replace(/^[\s"“'‘]+|[\s"”'’]+$/g, '')}
-            <span className="opacity-60 text-xs ml-0.5 font-sans">”</span>
-          </div>
-        </div>
-      )}
-
-      {/* Jump to first mention button */}
       <button
         type="button"
         onClick={() => onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet)}
-        className="w-full py-1.5 px-3 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] hover:bg-[var(--ui-focus)] hover:text-white border border-[color-mix(in_srgb,var(--ui-border)_60%,transparent)] hover:border-transparent text-xs font-semibold text-[var(--text-primary)] transition-all flex items-center justify-between cursor-pointer shadow-2xs group/btn active:scale-98"
+        className="cast-intro"
       >
-        <span className="flex items-center gap-1.5">
-          <BookOpen size={12} className="text-[var(--ui-focus)] group-hover/btn:text-white transition-colors" />
-          <span>Jump to First Mention</span>
-        </span>
-        <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] group-hover/btn:bg-white/20 font-mono">
-          Ch. {char.firstMention.chapterIndex + 1}
-        </span>
+        <span className="cast-kicker"><BookOpen size={13}/> First mention · Ch. {char.firstMention.chapterIndex + 1} <ArrowUpRight size={15}/></span>
+        {char.firstMention.sentenceSnippet && <span className="cast-quote line-clamp-2">{char.firstMention.sentenceSnippet}</span>}
       </button>
     </motion.div>
   );
@@ -732,27 +648,42 @@ function CharacterItem({
 
 export function CharacterDirectoryPanel(props: CharacterDirectoryPanelProps) {
   const session = useRef<StoryScanSession>({});
-  const boundary = useStoryBoundary(props.bookId, props.currentChapterIndex ?? 0);
+  const [avoidSpoilers, setAvoidSpoilers] = useState(() => {
+    try { return localStorage.getItem('shiori-avoid-spoilers') === 'on'; }
+    catch { return false; }
+  });
+  const place = useStoryBoundary(props.bookId, props.currentChapterIndex ?? 0, avoidSpoilers);
+  const end = useMemo(() => ({chapter: props.totalChapters, prefix: ''}), [props.totalChapters]);
+  const boundary = avoidSpoilers ? place : end;
   if (!boundary) return <p role="status" className="text-xs">Finding your place…</p>;
-  return <ReadCharacters key={props.bookId + ':' + boundary.chapter} {...props} boundary={boundary} session={session.current} />;
+  // Discard full-book results and open details immediately when the scope changes.
+  return <ReadCharacters key={props.bookId + ':' + avoidSpoilers + ':' + boundary.chapter}
+    {...props} boundary={boundary} session={session.current} avoidSpoilers={avoidSpoilers}
+    onSpoilerChange={enabled => {
+      setAvoidSpoilers(enabled);
+      try { localStorage.setItem('shiori-avoid-spoilers', enabled ? 'on' : 'off'); }
+      catch { /* Keep the selection for this session. */ }
+    }} />;
 }
 
 function ReadCharacters({
-  boundary, session,
-  bookId,
-  totalChapters,
-
-  onNavigateToFirstMention,
-  bookTitle: initialBookTitle,
-}: CharacterDirectoryPanelProps & { boundary: StoryBoundary; session: StoryScanSession }) {
+  boundary, session, avoidSpoilers, onSpoilerChange,
+  bookId, totalChapters, onNavigateToFirstMention, bookTitle: initialBookTitle,
+}: CharacterDirectoryPanelProps & {
+  boundary: StoryBoundary; session: StoryScanSession;
+  avoidSpoilers: boolean; onSpoilerChange: (enabled: boolean) => void;
+}) {
   const currentChapterIndex = Math.max(0,boundary.chapter - Number(!boundary.prefix));
-  const [online, setOnline] = useState(false);
+  const [online, setOnline] = useState(() => {
+    try { return localStorage.getItem('shiori-reader-portraits') !== 'off'; }
+    catch { return true; }
+  });
   const [raw, setRaw] = useState<CharacterNetworkData>({ characters: [], edges: [] });
   const [corrections, refreshCorrections] = React.useReducer((n: number) => n+1, 0);
   const [attempt, retry] = React.useReducer((n: number) => n+1, 0);
   const networkData = useMemo(() => applyOverridesToNetwork(bookId, raw), [bookId, raw, corrections]);
   const [hidden, setHidden] = useState(() => getHiddenCharacters(bookId));
-  const indexed = useMemo(() => networkThrough(networkData, currentChapterIndex), [networkData, currentChapterIndex]);
+  const indexed = useMemo(() => avoidSpoilers ? networkThrough(networkData, currentChapterIndex) : networkData, [networkData, currentChapterIndex, avoidSpoilers]);
   const current = useMemo(() => visibleCast(indexed, hidden), [indexed, hidden]);
   const restorable = indexed.characters.filter(c => hidden.includes(c.name));
   function changeVisibility(name: string, hide: boolean) {
@@ -799,14 +730,14 @@ function ReadCharacters({
       if (signal.aborted) return;
       setBookTitle(initialBookTitle || book?.title || '');
       const revision = book ? JSON.stringify([book.uuid, book.file_hash || book.modified_date, book.file_size]) : '';
-      const data = await scanBookCharacterNetwork(bookId, totalChapters, setScanProgress, revision, signal, attempt > 0, boundary, session);
+      const data = await scanBookCharacterNetwork(bookId, totalChapters, setScanProgress, revision, signal, attempt > 0, avoidSpoilers ? boundary : undefined, session);
       if (!signal.aborted) setRaw(data);
     }
     scan().catch(() => {
       if (!signal.aborted) setRaw({ characters: [], edges: [], skippedChapters: [0] });
     }).finally(() => { if (!signal.aborted) setIsLoading(false); });
     return () => controller.abort();
-  }, [bookId, initialBookTitle, totalChapters, attempt, boundary, session]);
+  }, [bookId, initialBookTitle, totalChapters, attempt, boundary, session, avoidSpoilers]);
 
   useEffect(() => {
     const handleOverrideChanged = () => refreshCorrections();
@@ -843,19 +774,37 @@ function ReadCharacters({
   };
 
   return (
-    <div className="premium-sidebar-panel space-y-3">
-      <div className="grid grid-cols-2 gap-1 rounded-xl p-1 bg-[var(--bg-secondary)]">
+    <div className="premium-sidebar-panel cast-panel">
+      <nav className="cast-nav" aria-label="Character views">
         {([['list','Characters'],['network','Relationship web'],['timeline','Timeline'],['family','Family tree'],['series','Series memory']] as const).map(([id,label]) =>
           <button key={id} type="button" aria-pressed={viewMode === id}
-            onClick={() => { setViewMode(id); setIsGraphFullscreen(id === 'network'); }}
-            className="last:col-span-2 py-2 px-1 rounded-lg text-xs font-semibold text-[var(--text-secondary)] aria-pressed:bg-[var(--bg-elevated)] aria-pressed:text-[var(--ui-focus)]">
+            onClick={() => { setViewMode(id); setIsGraphFullscreen(id === 'network'); }}>
             {label}
           </button>)}
+      </nav>
+      <div className="cast-tools">
+        <label title="Find portraits online. Images can reveal spoilers.">
+          <input type="checkbox" role="switch" aria-label="Online portraits" checked={online} onChange={e => {
+            setOnline(e.target.checked);
+            try { localStorage.setItem('shiori-reader-portraits', e.target.checked ? 'on' : 'off'); }
+            catch { /* Keep the selection for this session. */ }
+          }} />
+          Online portraits
+        </label>
+        <label>
+          <input type="checkbox" role="switch" checked={avoidSpoilers}
+            onChange={e => onSpoilerChange(e.target.checked)} />
+          Avoid spoilers
+        </label>
       </div>
-      <label className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-        <input type="checkbox" checked={online} onChange={e => setOnline(e.target.checked)} />
-        Online portraits · may reveal spoilers
-      </label>
+      <div className="cast-tools cast-scope">
+        {!isLoading && <>
+          <span role="status">{raw.skippedChapters?.length ? raw.skippedChapters.length+' skipped'
+            : !avoidSpoilers ? 'Entire book' : boundary.prefix ? 'Ch. '+(boundary.chapter+1)+' · before this page' : boundary.chapter ? 'Through Ch. '+boundary.chapter : 'No earlier text'}</span>
+          {avoidSpoilers && online && <span>Portraits may reveal spoilers</span>}
+          <button type="button" onClick={retry} aria-label="Rescan characters" title="Rescan characters"><RotateCcw size={14}/></button>
+        </>}
+      </div>
 
       {isLoading && (
         <div className="p-3 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--ui-border)] space-y-2">
@@ -875,30 +824,20 @@ function ReadCharacters({
         </div>
       )}
 
-      {!isLoading && (
-        <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
-          <span role="status">{raw.skippedChapters?.length
-            ? `Incomplete scan · ${raw.skippedChapters.length} skipped`
-            : boundary.prefix ? `Ch. ${boundary.chapter + 1} · before this page` : boundary.chapter ? `Through chapter ${boundary.chapter}` : 'No earlier passages yet'}</span>
-          <button type="button" onClick={retry} className="flex items-center gap-1 p-2 text-[var(--ui-focus)]">
-            <RotateCcw size={12}/> {raw.skippedChapters?.length ? 'Retry' : 'Rescan'}
-          </button>
-        </div>
-      )}
       {!isLoading && (viewMode === 'timeline' || viewMode === 'family') &&
-        <StoryExplorer key={viewMode} mode={viewMode} data={current} jump={onNavigateToFirstMention} />}
+        <StoryExplorer online={online} bookTitle={bookTitle} key={viewMode} mode={viewMode} data={current} jump={onNavigateToFirstMention} />}
       {!isLoading && viewMode === 'series' &&
-        <SeriesMemory id={bookId} current={current} boundary={boundary} jump={onNavigateToFirstMention} />}
+        <SeriesMemory online={online} bookTitle={bookTitle} id={bookId} current={current} boundary={boundary} jump={onNavigateToFirstMention} />}
       {/* Mode 1: Interactive Relationship Network Launcher */}
       {viewMode === 'network' && (
         <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] shadow-2xs space-y-3.5 text-center my-1">
-          <div className="w-12 h-12 rounded-2xl bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] text-[var(--ui-focus)] flex items-center justify-center mx-auto shadow-xs">
+          <div className="w-12 h-12 rounded-full bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] text-[var(--ui-focus)] flex items-center justify-center mx-auto shadow-xs">
             <Network size={24} />
           </div>
           <div className="space-y-1">
             <h4 className="text-sm font-bold text-[var(--text-primary)] m-0">Character Relationship Web</h4>
             <p className="text-xs text-[var(--text-tertiary)] leading-relaxed m-0">
-              Links show names that appear close together in a passage. Select a link to read the evidence. Relationship labels are estimates.
+              Select a connection to read shared passages. Relationship labels are estimates.
             </p>
           </div>
           <div className="flex items-center justify-center gap-2 text-xs font-mono text-[var(--text-secondary)] font-medium">
@@ -913,10 +852,10 @@ function ReadCharacters({
           <button
             type="button"
             onClick={() => setIsGraphFullscreen(true)}
-            className="w-full py-2.5 px-4 rounded-xl bg-[var(--ui-focus)] text-white text-xs font-bold flex items-center justify-center gap-2 hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-sm"
+            className="w-full py-2.5 px-4 rounded-full bg-[var(--ui-focus)] text-[var(--bg-primary)] text-xs font-bold flex items-center justify-center gap-2 hover:opacity-90 active:scale-98 transition-all cursor-pointer shadow-sm"
           >
             <Maximize2 size={14} />
-            <span>Open Fullscreen Relationship Web</span>
+            <span>Open relationship web</span>
           </button>
         </div>
       )}
@@ -982,7 +921,7 @@ function ReadCharacters({
             <div className="text-center py-10 space-y-2">
               <Users size={32} className="mx-auto text-[var(--text-tertiary)] opacity-40" />
               <p className="text-xs text-[var(--text-tertiary)]">
-                {searchQuery ? `No characters matched "${searchQuery}".` : 'No characters found through this chapter yet.'}
+                {searchQuery ? `No characters matched "${searchQuery}".` : avoidSpoilers ? 'No characters found before this page yet.' : 'No characters found in this book.'}
               </p>
             </div>
           ) : (
@@ -1057,6 +996,7 @@ function ReadCharacters({
               networkData={current}
               currentChapterIndex={currentChapterIndex}
               totalChapters={currentChapterIndex + 1}
+              avoidSpoilers={avoidSpoilers}
               bookTitle={bookTitle}
               isFullscreen={true}
               onOpenCharacterDetail={(char, portrait) => setSelectedDetail({ char, portrait })}

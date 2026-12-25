@@ -1,3 +1,5 @@
+import { CharacterPicker } from './CharacterPicker'
+import { CharacterFace } from './CharacterFace';
 import { useMemo, useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { CharacterNetworkData } from '@/lib/characterTracker';
@@ -11,8 +13,10 @@ const accent = 'text-[var(--ui-focus)] font-semibold';
 export function StoryExplorer({
   data,
   mode,
-  jump,
+  jump, online = true, bookTitle,
 }: {
+  online?: boolean;
+  bookTitle?: string;
   data: CharacterNetworkData;
   mode: 'timeline' | 'family';
   jump: Jump;
@@ -50,21 +54,10 @@ export function StoryExplorer({
       </p>
     );
   return (
-    <div className="space-y-3 text-xs text-[var(--text-primary)]">
-      <select
-        aria-label="Focus on a character"
-        className={control}
-        value={focused}
-        onChange={(e) => {
-          select(e.target.value);
-          expand(20);
-        }}
-      >
-        {mode === 'timeline' && <option value="">All characters</option>}
-        {names.map((name) => (
-          <option key={name}>{name}</option>
-        ))}
-      </select>
+    <div className="cast-explorer space-y-3 text-xs text-[var(--text-primary)]">
+      <CharacterPicker label="Focus on a character" names={names} value={focused}
+        emptyLabel={mode === 'timeline' ? 'All characters' : undefined}
+        onChange={name => { select(name); expand(20); }} />
       {mode === 'timeline' ? (
         <>
           <p className="text-[var(--text-secondary)]">First appearances and shared passages, newest first.</p>
@@ -81,7 +74,7 @@ export function StoryExplorer({
                     <ArrowUpRight size={13} />
                   </span>
                   <strong className="block">{event.names.join(' · ')}</strong>
-                  <span className="block font-serif leading-relaxed text-[var(--text-secondary)]">
+                  <span className="cast-quote">
                     {event.quote}
                   </span>
                 </button>
@@ -104,8 +97,9 @@ export function StoryExplorer({
               return (
                 <div
                   key={role}
-                  className="mx-auto w-fit rounded-full bg-[var(--ui-focus)] px-4 py-2 text-white font-semibold"
+                  className="mx-auto w-fit flex flex-col items-center gap-2 font-semibold"
                 >
+                  <CharacterFace key={focused} name={focused} online={online} bookTitle={bookTitle}/>
                   {focused}
                 </div>
               );
@@ -116,14 +110,15 @@ export function StoryExplorer({
                 <div className="h-3 w-px mx-auto bg-[var(--ui-border)]" />
                 {group.map((r) => (
                   <div key={r.name} className={control}>
-                    <button className={accent + ' w-full text-left py-1'} onClick={() => select(r.name)}>
+                    <button className={accent + ' flex items-center gap-2 w-full text-left py-1'} onClick={() => select(r.name)}>
+                      <CharacterFace name={r.name} online={online} bookTitle={bookTitle}/>
                       {role} · {r.name} →
                     </button>
                     <button
                       className="text-left leading-relaxed text-[var(--text-secondary)]"
                       onClick={() => jump(r.chapter, r.name, r.quote)}
                     >
-                      <span className="font-serif">{r.quote}</span>
+                      <span className="cast-quote">{r.quote}</span>
                       <span className={'block mt-1 ' + accent}>Read chapter {r.chapter + 1} ↗</span>
                     </button>
                   </div>

@@ -193,8 +193,8 @@ const defaultSettings = {
   fontFamily: 'eb-garamond',
   fontSize: isAndroid ? 16 : 24,
   lineHeight: isAndroid ? 1.8 : 1.6,
-  paragraphSpacing: isAndroid ? '2em' : '1em',
-  letterSpacing: isAndroid ? 'wide' : 'normal',
+  paragraphSpacing: '1em',
+  letterSpacing: 'normal',
   textAlign: 'justify' as const,
   hyphenate: true,
   backgroundColor: 'default',
@@ -207,8 +207,8 @@ const defaultSettings = {
   keepScreenOn: true,
   brightness: 1.0,
   pageFlipEnabled: true,
-  pageFlipSpeed: 300,
-  animationStyle: 'slide' as const,
+  pageFlipSpeed: 750,
+  animationStyle: 'curl' as const,
   paperTextureIntensity: isAndroid ? 0.11 : 0.08,
   uiScale: 1.0,
   marginaliaEnabled: false,
@@ -219,6 +219,18 @@ const defaultSettings = {
 };
 
 const READER_THEMES: ReaderTheme[] = ['light', 'black', 'paper', 'paper-dark', 'sepia', 'dark'];
+const sharedProfile = {
+  width: 'full', backgroundColor: 'default', textColor: 'default',
+  isPaginated: false, twoPageView: false, continuousFlow: false,
+  marginaliaEnabled: false, focusVignette: false, brightness: 1,
+} as const;
+
+export const readingProfiles = {
+  'day-study': { ...sharedProfile, theme: 'light', marginaliaEnabled: !isAndroid },
+  'night-focus': { ...sharedProfile, theme: 'black', focusVignette: !isAndroid, brightness: 0.85 },
+  'speed-scroll': { ...sharedProfile, theme: 'sepia', continuousFlow: true },
+} satisfies Record<ReadingProfile, Partial<ReadingSettings>>;
+
 const WIDTH_OPTIONS: Array<ReadingSettings['width']> = ['narrow', 'medium', 'wide', 'full'];
 const TEXT_ALIGN_OPTIONS: Array<ReadingSettings['textAlign']> = ['left', 'justify'];
 const ANIMATION_STYLE_OPTIONS: Array<ReadingSettings['animationStyle']> = ['slide', 'fade', 'curl', 'none'];
@@ -473,61 +485,26 @@ export const useReadingSettings = create<ReadingSettings>()(
       setRhythmBeads: (enabled) => set({ rhythmBeads: enabled }),
 
       applyReadingProfile: (profile) => {
-        if (profile === 'day-study') {
-          set({
-            theme: 'light',
-            backgroundColor: 'default',
-            textColor: 'default',
-            width: 'narrow',
-            continuousFlow: false,
-            isPaginated: false,
-            twoPageView: false,
-            marginaliaEnabled: !isAndroid,
-            focusVignette: false,
-            brightness: 1.0,
-          });
-          applyBrightnessToDOM(1.0);
-        } else if (profile === 'night-focus') {
-          set({
-            theme: 'black',
-            backgroundColor: 'default',
-            textColor: 'default',
-            width: 'medium',
-            continuousFlow: false,
-            isPaginated: false,
-            twoPageView: false,
-            marginaliaEnabled: false,
-            focusVignette: !isAndroid,
-            brightness: 0.85,
-          });
-          applyBrightnessToDOM(0.85);
-        } else if (profile === 'speed-scroll') {
-          set({
-            theme: 'sepia',
-            backgroundColor: 'default',
-            textColor: 'default',
-            width: isAndroid ? 'full' : 'wide',
-            continuousFlow: true,
-            isPaginated: false,
-            twoPageView: false,
-            marginaliaEnabled: false,
-            focusVignette: false,
-            brightness: 1.0,
-          });
-          applyBrightnessToDOM(1.0);
-        }
+        const preset = readingProfiles[profile];
+        set(preset);
+        applyBrightnessToDOM(preset.brightness);
       },
 
       resetToDefaults: () => set(defaultSettings),
     }),
     {
       name: 'shiori-reading-settings',
-      version: 5,
+      version: 6,
       migrate: (persistedState) => {
         if (!persistedState || typeof persistedState !== 'object') {
           return defaultSettings;
         }
-        return normalizeReadingSettingsState(persistedState);
+        const old = normalizeReadingSettingsState(persistedState);
+        // Upgrade the former stock transition without overriding custom settings.
+        if (old.pageFlipEnabled && old.animationStyle === 'slide' && old.pageFlipSpeed === 300) {
+          return { ...old, animationStyle: 'curl' as const, pageFlipSpeed: defaultSettings.pageFlipSpeed };
+        }
+        return old;
       },
       merge: (persistedState, currentState) => {
         const normalized = normalizeReadingSettingsState(persistedState);

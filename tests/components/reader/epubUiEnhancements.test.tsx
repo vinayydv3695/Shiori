@@ -24,25 +24,40 @@ describe('EPUB Reader UI Enhancements', () => {
     });
   });
 
+  it('uses the 750ms paper turn by default and migrates the stock slide only', async () => {
+    const defaults = { animationStyle: 'curl', pageFlipEnabled: true, pageFlipSpeed: 750 };
+    expect(useReadingSettings.getState()).toMatchObject(defaults);
+    const migrate = useReadingSettings.persist.getOptions().migrate!;
+    const old = { animationStyle: 'slide', pageFlipSpeed: 300, pageFlipEnabled: true };
+    expect(await migrate(old, 5)).toMatchObject(defaults);
+    expect(await migrate({...old, pageFlipEnabled: false}, 5)).toMatchObject({pageFlipEnabled:false});
+    expect(await migrate({...old, pageFlipSpeed: 450}, 5)).toMatchObject({pageFlipSpeed:450});
+  });
+
   it('applies reading profiles cleanly in useReadingSettings', () => {
     const store = useReadingSettings.getState();
 
+    store.setWidth('narrow');
     store.applyReadingProfile('night-focus');
     let state = useReadingSettings.getState();
     expect(state.theme).toBe('black');
+    expect(state.width).toBe('full');
     expect(state.brightness).toBe(0.85);
     expect(state.focusVignette).toBe(true);
 
+    store.setWidth('medium');
     store.applyReadingProfile('speed-scroll');
     state = useReadingSettings.getState();
     expect(state.theme).toBe('sepia');
+    expect(state.width).toBe('full');
     expect(state.continuousFlow).toBe(true);
     expect(state.brightness).toBe(1.0);
 
+    store.setWidth('wide');
     store.applyReadingProfile('day-study');
     state = useReadingSettings.getState();
     expect(state.theme).toBe('light');
-    expect(state.width).toBe('narrow');
+    expect(state.width).toBe('full');
     expect(state.marginaliaEnabled).toBe(true);
     expect(state.continuousFlow).toBe(false);
   });

@@ -38,3 +38,39 @@
         transform: none !important;
     }
 }
+
+.paper-turn {
+    position: absolute;
+    z-index: 4;
+    pointer-events: none;
+    overflow: hidden;
+    contain: strict;
+}
+.paper-turn > div { position: absolute; inset: 0; }
+.paper-turn .paper-copy {
+    background: var(--bg-primary);
+    opacity: 1 !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+    scrollbar-width: none;
+}
+.paper-turn .paper-shadow {
+    width: 1px;
+    transform-origin: left;
+    background: linear-gradient(90deg, transparent, rgb(0 0 0 / .26) 45%, transparent);
+}
+.paper-flap { filter: drop-shadow(-4px 7px 10px rgb(0 0 0 / .24)); }
+.paper-fold {
+    height: 100%;
+    clip-path: inset(100%);
+    background: linear-gradient(var(--paper-angle, 100deg),
+        color-mix(in srgb, var(--bg-primary), black 30%) 14%,
+        var(--bg-primary) 28%,
+        color-mix(in srgb, var(--bg-primary), white 24%) 50%,
+        var(--bg-primary) 60%,
+        color-mix(in srgb, var(--bg-primary), black 28%) 83%,
+        var(--bg-primary)) no-repeat var(--bg-primary);
+}
+@media (prefers-reduced-motion: reduce) {
+    .paper-turn { display: none; }
+}

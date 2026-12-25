@@ -54,7 +54,7 @@ export function SavedReadingProfiles({ manga = false }: { manga?: boolean }) {
     setStatus('Applied ' + p.name);
   }
   return (
-    <details className="mt-3 text-xs">
+    <details className={manga ? "mt-3 text-xs" : "reader-profiles mt-3 text-xs"}>
       <summary className="cursor-pointer py-2 font-semibold">My profiles ({profiles.length})</summary>
       <div className="flex gap-2 py-2">
         <input

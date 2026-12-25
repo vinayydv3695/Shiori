@@ -1,0 +1,241 @@
+/* All surfaces inherit the reader palette, including when it differs from the library. */
+.cast-panel {
+  --cast-tint: color-mix(in srgb, var(--ui-focus) 9%, var(--bg-elevated));
+  --cast-rule: 1px solid color-mix(in srgb, var(--ui-border) 76%, transparent);
+  --cast-ink: color-mix(in srgb, var(--ui-focus) 75%, var(--text-primary));
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  padding: clamp(14px, 2vw, 22px);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  container-type: inline-size;
+}
+.cast-panel :is(button, summary, select, label) { cursor: pointer; }
+.cast-panel :is(button, summary, select, input, textarea):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+.cast-nav {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 4px;
+  gap: 4px;
+  border-radius: 22px;
+  background: var(--bg-secondary);
+}
+.cast-nav button {
+  grid-column: span 2;
+  min-height: 38px;
+  padding: 5px;
+  border-radius: 999px;
+  font-weight: 550;
+  font-size: 12px;
+  line-height: 1.25;
+  color: var(--text-secondary);
+}
+.cast-nav button:nth-child(-n+2) { grid-column: span 3; }
+.cast-nav button:hover { color: var(--cast-ink); background: var(--cast-tint); }
+.cast-nav button[aria-pressed=true] {
+  color: var(--cast-ink);
+  background: var(--bg-elevated);
+  box-shadow: 0 2px 6px var(--shadow);
+  font-weight: 700;
+}
+.cast-tools, .cast-series-status, .cast-tools label, .cast-identity, .cast-kicker, .cast-card summary,
+.cast-picker, .cast-links h5, .cast-links > div, .cast-links button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cast-tools, .cast-series-status, .cast-help {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.cast-tools { padding-inline: 3px; flex-wrap: wrap; }
+.cast-tools label { min-height: 32px; font-weight: 550; }
+.cast-tools, .cast-scope { justify-content: space-between; }
+.cast-scope { margin-top: -8px; }
+.cast-tools input {
+  appearance: none;
+  border: 0;
+  width: 32px;
+  height: 19px;
+  border-radius: 999px;
+  padding: 3px;
+  background: var(--ui-divider);
+  cursor: pointer;
+}
+.cast-tools input::before {
+  content: '';
+  display: block;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--bg-elevated);
+}
+.cast-tools input:checked { background: var(--cast-ink); }
+.cast-tools input:checked::before { transform: translateX(13px); }
+.cast-tools button, .cast-series-status button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--cast-ink);
+  background: var(--cast-tint);
+}
+.cast-series { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; overflow-wrap: anywhere; }
+.cast-series-status { justify-content: space-between; padding-inline: 4px; }
+.cast-face {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--cast-tint);
+  color: var(--cast-ink);
+  font: 600 18px/1 var(--reading-font-family, Georgia, serif);
+  box-shadow: 0 0 0 2px var(--bg-elevated), 0 0 0 3px var(--ui-border);
+}
+.cast-face img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 25%; min-height: 0; }
+.cast-identity, .cast-entry, .cast-card, .cast-panel .cast-explorer :is(li > button,div.border) {
+  border-radius: 20px;
+  border: var(--cast-rule);
+  padding: 16px;
+  background: var(--bg-elevated);
+}
+.cast-identity { gap: 16px; background: var(--cast-tint); }
+.cast-identity .cast-face { width: 60px; height: 60px; font-size: 22px; }
+.cast-identity p { font-size: 12px; color: var(--text-secondary); margin: 0; }
+.cast-kicker, .cast-links h5 {
+  color: var(--cast-ink);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  line-height: 1.4;
+}
+.cast-picker {
+  width: 100%; text-align: left;
+  position: relative;
+  justify-content: space-between;
+  border-radius: 8px;
+  padding-block: 3px;
+}
+.cast-picker span { font: 650 21px/1.2 var(--reading-font-family, Georgia, serif); overflow-wrap: anywhere; }
+.cast-picker svg { flex: none; color: var(--cast-ink); }
+.cast-picker:focus-within { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.cast-card { padding: 0; }
+.cast-card[open] { padding-bottom: 12px; }
+.cast-card summary {
+  padding: 14px 16px;
+  min-height: 48px;
+  font-weight: 650;
+  list-style: none;
+  border-radius: 20px;
+}
+.cast-card summary::-webkit-details-marker { display: none; }
+.cast-card summary span { margin-left: auto; font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+.cast-card summary svg { color: var(--cast-ink); flex: none; }
+.cast-card:not(.cast-history) summary svg:last-child { margin-left: auto; }
+.cast-card[open] summary svg:last-child { transform: rotate(180deg); }
+.cast-card > :not(summary,ol) { margin: 0 16px 10px; }
+.cast-links h5 { margin: 0 0 8px; }
+.cast-links > div { flex-wrap: wrap; gap: 6px; }
+.cast-links button, .cast-action {
+  border-radius: 999px;
+  background: var(--cast-tint);
+  color: var(--cast-ink);
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.cast-links b { font-variant-numeric: tabular-nums; opacity: .8; }
+.cast-action { min-height: 36px; }
+.cast-panel .cast-action:disabled { opacity: .55; cursor: default; }
+.cast-panel .cast-field {
+  display: block;
+  width: 100%;
+  border-radius: 14px;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: var(--cast-rule);
+  font-size: 13px;
+  min-height: 42px;
+}
+.cast-card > .cast-field { width: calc(100% - 32px); }
+.cast-passages { list-style: none; padding: 0; margin: 4px 0; }
+.cast-passages li { margin-inline: 14px; border-top: var(--cast-rule); }
+.cast-passages li > *, .cast-intro {
+  display: block;
+  padding: 13px 4px;
+  width: 100%;
+  text-align: left;
+  border-radius: 10px;
+}
+.cast-intro { border-top: var(--cast-rule); padding-bottom: 3px; }
+.cast-kicker svg:last-child { margin-left: auto; flex: none; }
+.cast-quote {
+  display: block;
+  font: 400 15px/1.55 var(--reading-font-family, Georgia, serif);
+  margin-top: 6px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.cast-intro .cast-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.cast-panel :is(.cast-passages button,.cast-intro,summary):hover { background: var(--cast-tint); }
+.cast-panel :is(.cast-links button,.cast-action:enabled,.cast-tools button,.cast-series-status button):hover {
+  background: var(--bg-secondary);
+}
+.cast-panel .premium-search-input { border-radius: 999px; }
+.cast-explorer .cast-face { width: 36px; height: 36px; font-size: 14px; }
+@container (max-width: 305px) {
+  .cast-identity { gap: 12px; padding: 12px; }
+  .cast-identity .cast-face { width: 46px; height: 46px; }
+  .cast-nav button { font-size: 11px; }
+}
+
+.cast-panel .cast-filter {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: var(--bg-elevated);
+  min-height: 44px;
+}
+.cast-filter span { flex: 1; overflow-wrap: anywhere; }
+.cast-filter svg { flex: none; color: var(--cast-ink); }
+.cast-panel .cast-filter:is(:hover,[data-state=open]) { border-color: var(--ui-focus); }
+.cast-panel :is(.cast-picker,.cast-filter)[data-state=open] > svg:last-child { transform: rotate(180deg); }
+.cast-menu {
+  z-index: 1000001;
+  width: min(var(--radix-select-trigger-width), var(--radix-select-content-available-width));
+  max-height: min(320px, var(--radix-select-content-available-height));
+  overflow: hidden;
+  padding: 5px;
+  border: 1px solid var(--ui-border);
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--text-primary) 14%, transparent);
+  font: 500 14px/1.4 system-ui, sans-serif;
+}
+.cast-option {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  outline: none;
+}
+.cast-option[data-state=checked] { font-weight: 650; color: var(--ui-focus); }
+.cast-option[data-highlighted] { background: color-mix(in srgb, var(--ui-focus) 12%, transparent); }

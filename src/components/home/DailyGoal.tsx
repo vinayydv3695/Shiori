@@ -24,13 +24,24 @@ export function DailyGoal() {
   }, [])
   if (seconds == null || target <= 0) return null
   const minutes = Math.floor(seconds / 60)
+  const percent = Math.min(100, Math.max(0, seconds / (target * 60) * 100))
   return (
-    <button type="button" className="block text-left w-full py-2 min-h-12" onClick={() => useUIStore.getState().setCurrentView('statistics')}>
-      <span className="flex justify-between text-sm gap-3">
-        <span className="font-medium">{minutes >= target ? 'Daily goal reached' : 'Reading today'}</span>
+    <button type="button" className="flex items-center gap-3 text-left w-full rounded-full py-1 pr-4 hover:bg-primary/5"
+      onClick={() => useUIStore.getState().setCurrentView('statistics')}>
+      <span role="progressbar" aria-label="Daily reading goal" aria-valuenow={Math.floor(percent)}
+        aria-valuetext={minutes + ' of ' + target + ' minutes'}
+        className="relative grid size-14 shrink-0 place-items-center text-primary">
+        <svg className="absolute inset-0 size-full -rotate-90" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+          <circle cx="24" cy="24" r="21" stroke="currentColor" opacity=".14" strokeWidth="4" />
+          {percent > 0 && <circle cx="24" cy="24" r="21" stroke="currentColor" strokeWidth="4"
+            pathLength="100" strokeDasharray={percent + ' 100'} strokeLinecap="round" />}
+        </svg>
+        <span className="text-xs font-bold tabular-nums">{Math.floor(percent)}%</span>
+      </span>
+      <span className="grid gap-0.5 text-sm">
+        <span className="font-semibold">{minutes >= target ? 'Daily goal reached' : 'Reading today'}</span>
         <span className="tabular-nums text-muted-foreground">{minutes} / {target} min</span>
       </span>
-      <progress aria-label="Daily reading goal" className="block w-full h-1.5 mt-2 accent-primary" value={Math.min(target * 60, seconds)} max={target * 60} />
     </button>
   )
 }

@@ -541,40 +541,40 @@ export function HomePage({
                 Your personal {domain === 'manga_comics' ? 'manga & comics' : 'books'} library. 
                 You don't have any items in progress right now. Why not start something new?
               </p>
-              <button onClick={handleViewLibrary} className="mt-4 px-6 py-3 bg-primary text-primary-foreground font-bold rounded-xl hover:bg-primary/90 transition-colors flex items-center gap-2">
+              <button onClick={handleViewLibrary} className="mt-4 px-6 py-3 bg-primary text-primary-foreground font-bold rounded-full hover:bg-primary/90 transition-colors flex items-center gap-2">
                 Browse Library <ArrowRight size={16} />
               </button>
             </div>
           </div>
         )}
 
-        <div className="bento-widget hidden md:flex flex-col">
+        <div className="bento-widget home-overview hidden md:flex flex-col">
           <div className="bento-widget-header">
             <h2 className="bento-widget-title"><Activity size={18} /> Reading overview</h2>
           </div>
           <div className="flex flex-col gap-2">
             <DailyGoal />
-            <div className="flex justify-between items-center p-3 rounded-xl bg-muted/30">
+            <div className="home-stat">
               <span className="text-muted-foreground font-medium text-sm">Total {domain === 'manga_comics' ? 'Manga' : 'Books'}</span>
               <span className="font-bold text-lg tabular-nums tracking-tight">{domain === 'manga_comics' ? (libraryStats?.total_manga || 0) : (libraryStats?.total_books || 0)}</span>
             </div>
-            <div className="flex justify-between items-center p-3 rounded-xl bg-muted/30">
+            <div className="home-stat">
               <span className="text-muted-foreground font-medium text-sm">In Progress</span>
               <span className="font-bold text-lg text-primary tabular-nums tracking-tight">{allInProgress}</span>
             </div>
-            <div className="flex justify-between items-center p-3 rounded-xl bg-muted/30">
+            <div className="home-stat">
               <span className="text-muted-foreground font-medium text-sm">Library Size</span>
               <span className="font-bold text-lg tabular-nums tracking-tight">{formatFileSize(libraryStats?.total_size_bytes || 0)}</span>
             </div>
             <div className="flex gap-2 mt-2">
-              <button onClick={handleViewLibrary} className="flex-1 py-3 bg-primary/10 hover:bg-primary/20 text-primary font-bold rounded-xl transition-colors flex items-center justify-center gap-2">
+              <button onClick={handleViewLibrary} className="flex-1 py-3 bg-primary/10 hover:bg-primary/20 text-primary font-semibold rounded-full transition-colors flex items-center justify-center gap-2">
                 Browse Library <ArrowRight size={16} />
               </button>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button 
                     onClick={() => setCurrentView('statistics')} 
-                    className="px-4 py-3 bg-muted/50 hover:bg-muted text-foreground font-bold rounded-xl transition-colors flex items-center justify-center cursor-pointer active:scale-95 shadow-xs"
+                    className="size-11 self-center bg-muted/50 hover:bg-muted text-foreground font-bold rounded-full transition-colors flex items-center justify-center cursor-pointer active:scale-95 shadow-xs"
                     aria-label="View Detailed Statistics"
                   >
                     <BarChart2 size={18} />
@@ -601,9 +601,9 @@ export function HomePage({
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('favorites')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-rose-500/10 text-rose-500 group-hover:bg-rose-500/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-rose-500/10 text-rose-500 group-hover:bg-rose-500/20 group-hover:scale-105 transition-all shrink-0">
             <Heart size={13} className="fill-rose-500/20 group-hover:fill-rose-500 transition-colors" />
           </div>
           <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 tabular-nums shrink-0">
@@ -618,9 +618,9 @@ export function HomePage({
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('reading')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-primary/10 text-primary group-hover:bg-primary/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-primary/10 text-primary group-hover:bg-primary/20 group-hover:scale-105 transition-all shrink-0">
             <BookOpen size={13} />
           </div>
           <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 tabular-nums shrink-0">
@@ -635,9 +635,9 @@ export function HomePage({
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('completed')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:scale-105 transition-all shrink-0">
             <CheckCircle2 size={13} />
           </div>
           <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 tabular-nums shrink-0">
@@ -653,9 +653,9 @@ export function HomePage({
           <motion.button
             type="button"
             onClick={() => handleFilterCollection('on_hold')}
-            className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+            className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
           >
-            <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-amber-500/20 group-hover:scale-105 transition-all shrink-0">
+            <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-amber-500/20 group-hover:scale-105 transition-all shrink-0">
               <PauseCircle size={13} />
             </div>
             <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 tabular-nums shrink-0">

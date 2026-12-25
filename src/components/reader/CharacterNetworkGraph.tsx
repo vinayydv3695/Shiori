@@ -308,6 +308,7 @@ interface SimLink {
 interface CharacterNetworkGraphProps {
   online?: boolean;
   networkData: CharacterNetworkData;
+  avoidSpoilers?: boolean;
   currentChapterIndex?: number;
   totalChapters: number;
   bookTitle?: string;
@@ -356,7 +357,8 @@ const sceneCardVariants: Variants = {
 
 export function CharacterNetworkGraph({
   networkData: fullNetwork,
-  online = false,
+  online = true,
+  avoidSpoilers = false,
   currentChapterIndex = 0,
   totalChapters,
   bookTitle,
@@ -1747,7 +1749,7 @@ export function CharacterNetworkGraph({
                       {char.name.slice(0, 2).toUpperCase()}
                     </div>
                   )}
-                  <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[var(--ui-focus)] text-white flex items-center justify-center shadow-xs group-hover:scale-110 transition-transform">
+                  <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[var(--ui-focus)] text-[var(--bg-primary)] flex items-center justify-center shadow-xs group-hover:scale-110 transition-transform">
                     <BookOpen size={9} />
                   </span>
                 </button>
@@ -1859,7 +1861,7 @@ export function CharacterNetworkGraph({
                         }}
                         className={`h-5 min-w-[20px] px-1 rounded-md text-[9.5px] font-mono font-bold flex items-center justify-center transition-all ${
                           isPresent
-                            ? 'bg-[var(--ui-focus)] text-white hover:scale-110 active:scale-95 cursor-pointer shadow-2xs'
+                            ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] hover:scale-110 active:scale-95 cursor-pointer shadow-2xs'
                             : 'bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] text-[var(--text-tertiary)] opacity-35 cursor-default'
                         }`}
                       >
@@ -1921,7 +1923,7 @@ export function CharacterNetworkGraph({
                       onClick={() => setSidebarSort('scenes')}
                       className={`px-1.5 py-0.5 rounded transition-all cursor-pointer ${
                         sidebarSort === 'scenes'
-                          ? 'bg-[var(--ui-focus)] text-white shadow-2xs'
+                          ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] shadow-2xs'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -1932,7 +1934,7 @@ export function CharacterNetworkGraph({
                       onClick={() => setSidebarSort('alphabetical')}
                       className={`px-1.5 py-0.5 rounded transition-all cursor-pointer ${
                         sidebarSort === 'alphabetical'
-                          ? 'bg-[var(--ui-focus)] text-white shadow-2xs'
+                          ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] shadow-2xs'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -1943,7 +1945,7 @@ export function CharacterNetworkGraph({
                       onClick={() => setSidebarSort('chapters')}
                       className={`px-1.5 py-0.5 rounded transition-all cursor-pointer ${
                         sidebarSort === 'chapters'
-                          ? 'bg-[var(--ui-focus)] text-white shadow-2xs'
+                          ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] shadow-2xs'
                           : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                       }`}
                     >
@@ -2089,7 +2091,7 @@ export function CharacterNetworkGraph({
                                   onClick={() => handleToggleScenes(conn.otherNode.id)}
                                   className={`px-2 py-1 rounded-lg text-[10.5px] font-semibold flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                                     isCurrentActive
-                                      ? 'bg-[var(--ui-focus)] text-white shadow-2xs font-bold'
+                                      ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] shadow-2xs font-bold'
                                       : 'bg-[var(--bg-secondary)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_15%,var(--bg-secondary))] text-[var(--text-secondary)] hover:text-[var(--text-primary)] border border-[color-mix(in_srgb,var(--ui-border)_45%,transparent)]'
                                   }`}
                                 >
@@ -2379,7 +2381,7 @@ export function CharacterNetworkGraph({
               }}
               className={`p-1 rounded-md transition-all cursor-pointer ${
                 isPlayingRecap
-                  ? 'bg-[var(--ui-focus)] text-white animate-pulse shadow-2xs'
+                  ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] animate-pulse shadow-2xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
               }`}
               aria-label={isPlayingRecap ? 'Pause recap' : 'Play recap'}
@@ -2390,19 +2392,19 @@ export function CharacterNetworkGraph({
 
           <ReaderTooltip
             content={
-              maxChapter > currentChapterIndex + 1
-                ? 'Spoiler Warning: Showing beyond current reading progress'
-                : 'Spoiler Guard Active: Future chapter interactions are hidden'
+              !avoidSpoilers
+                ? 'Entire book available. Turn on Avoid spoilers in Characters to limit the graph.'
+                : 'Only passages up to your reading position are included.'
             }
           >
             <div
               className={`px-2 py-0.5 rounded-md flex items-center gap-1.5 text-[11px] font-bold shrink-0 cursor-default transition-colors ${
-                maxChapter > currentChapterIndex + 1
+                !avoidSpoilers
                   ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/25'
                   : 'bg-[color-mix(in_srgb,var(--ui-focus)_12%,transparent)] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)]'
               }`}
             >
-              {maxChapter > currentChapterIndex + 1 ? (
+              {!avoidSpoilers ? (
                 <Unlock size={11} strokeWidth={2.4} />
               ) : (
                 <ShieldCheck size={11} strokeWidth={2.4} />
@@ -2433,27 +2435,15 @@ export function CharacterNetworkGraph({
           </span>
 
           {maxChapter < (totalChapters || 1) ? (
-            <ReaderTooltip content="Return to your reading position">
+            <ReaderTooltip content={avoidSpoilers ? 'Return to your reading position' : 'Show the entire book'}>
               <button
                 type="button"
                 onClick={() => setMaxChapter(totalChapters || 1)}
                 className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--ui-focus)] hover:text-white border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] text-[var(--text-secondary)] transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95 shadow-2xs inline-flex items-center gap-1"
-                title="Return to your reading position"
+                title={avoidSpoilers ? 'Return to your reading position' : 'Show the entire book'}
               >
                 <Eye size={11} strokeWidth={2.2} />
-                <span className="hidden sm:inline">My place</span>
-              </button>
-            </ReaderTooltip>
-          ) : currentChapterIndex > 0 ? (
-            <ReaderTooltip content={`Reset to current reading chapter (${currentChapterIndex + 1}) to prevent spoilers`}>
-              <button
-                type="button"
-                onClick={() => setMaxChapter(currentChapterIndex + 1)}
-                className="text-[10.5px] font-bold px-2 py-0.5 rounded-md bg-[var(--bg-elevated)] hover:bg-[var(--ui-focus)] hover:text-white border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] text-[var(--text-secondary)] transition-all cursor-pointer shrink-0 whitespace-nowrap active:scale-95 shadow-2xs inline-flex items-center gap-1"
-                title="Clamp to current reading chapter"
-              >
-                <RotateCcw size={10} strokeWidth={2.2} />
-                <span className="hidden sm:inline">Sync Ch.{currentChapterIndex + 1}</span>
+                <span className="hidden sm:inline">{avoidSpoilers ? 'My place' : 'Entire book'}</span>
               </button>
             </ReaderTooltip>
           ) : null}
@@ -2544,7 +2534,7 @@ export function CharacterNetworkGraph({
               onClick={() => setMinWeight((prev) => (prev >= 2 ? 1 : 2))}
               className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] transition-all cursor-pointer shadow-2xs active:scale-95 ${
                 minWeight >= 2
-                  ? 'bg-[var(--ui-focus)] text-white font-bold'
+                  ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] font-bold'
                   : 'bg-[var(--bg-secondary)] border border-[color-mix(in_srgb,var(--ui-border)_55%,transparent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium'
               }`}
             >
@@ -3248,7 +3238,7 @@ export function CharacterNetworkGraph({
                   }}
                   className={`flex items-center gap-1 px-2 py-0.5 rounded-lg font-medium transition-all cursor-pointer ${
                     activeBondFilter === null
-                      ? 'bg-[var(--ui-focus)] text-white shadow-xs font-bold'
+                      ? 'bg-[var(--ui-focus)] text-[var(--bg-primary)] shadow-xs font-bold'
                       : 'text-[var(--text-secondary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)]'
                   }`}
                 >

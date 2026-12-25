@@ -10,7 +10,7 @@ interface PageFlipEngineProps {
     prevContent?: string | null;
     flipSpeed: number;
     enabled: boolean;
-    animationStyle: 'slide' | 'fade' | 'curl' | 'none';
+    animationStyle: 'slide' | 'fade' | 'none';
     onFlipComplete?: (direction: 'forward' | 'backward') => void;
     onRendered?: () => void;
     className?: string;
@@ -39,10 +39,9 @@ function sanitizePageFlipContent(content: string): string {
 /**
  * Framer Motion Page Transition Engine for Shiori EPUB Reader.
  *
- * Supports four clean animation styles:
+ * Chapter transitions (paper turns run on the reading viewport):
  * - slide: smooth horizontal slide transition
  * - fade: soft crossfade transition
- * - curl: realistic 3D book page curl with paper perspective & shadow depth
  * - none: instant page switch
  */
 export const PageFlipEngine = memo(
@@ -105,30 +104,6 @@ export const PageFlipEngine = memo(
             exit: { opacity: 0 },
         };
 
-        const curlVariants: Variants = {
-            enter: (dir: number) => ({
-                rotateY: dir > 0 ? 0 : -45,
-                x: dir > 0 ? '0%' : '-8%',
-                scale: dir > 0 ? 0.97 : 1,
-                opacity: dir > 0 ? 0.6 : 0.2,
-                transformOrigin: 'left center',
-            }),
-            center: {
-                rotateY: 0,
-                x: '0%',
-                scale: 1,
-                opacity: 1,
-                transformOrigin: 'left center',
-            },
-            exit: (dir: number) => ({
-                rotateY: dir > 0 ? -45 : 0,
-                x: dir > 0 ? '-8%' : '0%',
-                scale: dir > 0 ? 1 : 0.97,
-                opacity: dir > 0 ? 0.2 : 0.6,
-                transformOrigin: 'left center',
-            }),
-        };
-
         const noneVariants: Variants = {
             enter: { opacity: 1 },
             center: { opacity: 1 },
@@ -139,7 +114,6 @@ export const PageFlipEngine = memo(
             switch (animationStyle) {
                 case 'slide': return slideVariants;
                 case 'fade': return fadeVariants;
-                case 'curl': return curlVariants;
                 case 'none': return noneVariants;
             }
         };
@@ -153,12 +127,6 @@ export const PageFlipEngine = memo(
                 return {
                     duration: durationSec,
                     ease: [0.25, 1, 0.5, 1] as [number, number, number, number],
-                };
-            }
-            if (animationStyle === 'curl') {
-                return {
-                    duration: durationSec * 1.1,
-                    ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
                 };
             }
             return {
@@ -182,7 +150,9 @@ export const PageFlipEngine = memo(
             ref,
             () => ({
                 flipForward: () => {
-                    if (!enabled || isFlippingRef.current) return false;
+                    if (!enabled) return false;
+                    if (isFlippingRef.current) return true;
+                    if (animationStyle === 'none') return false;
                     clearFlipTimer();
                     isFlippingRef.current = true;
                     setDirection(1);
@@ -194,7 +164,9 @@ export const PageFlipEngine = memo(
                 },
 
                 flipBackward: () => {
-                    if (!enabled || isFlippingRef.current) return false;
+                    if (!enabled) return false;
+                    if (isFlippingRef.current) return true;
+                    if (animationStyle === 'none') return false;
                     clearFlipTimer();
                     isFlippingRef.current = true;
                     setDirection(-1);
@@ -207,7 +179,7 @@ export const PageFlipEngine = memo(
 
                 isFlipping: () => isFlippingRef.current,
             }),
-            [enabled, flipSpeed, handleAnimationComplete, clearFlipTimer]
+            [enabled, animationStyle, flipSpeed, handleAnimationComplete, clearFlipTimer]
         );
 
         // ────────────────────────────────────────────────────────────

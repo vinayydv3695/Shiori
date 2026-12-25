@@ -1,3 +1,6 @@
+import { CharacterPicker } from './CharacterPicker'
+import { ArrowUpRight, BookOpen, ChevronDown, NotebookPen, RotateCcw, Users } from 'lucide-react'
+import { CharacterFace } from './CharacterFace'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/tauri'
 import { scanBookCharacterNetwork, type CharacterNetworkData } from '@/lib/characterTracker'
@@ -8,9 +11,9 @@ import type { StoryBoundary } from '@/lib/storyBoundary'
 import { useAIStore } from '@/store/aiStore'
 import { executeAICompletion } from '@/lib/ai/aiClient'
 
-const action = 'rounded-lg px-3 py-2 bg-[var(--bg-secondary)] text-[var(--ui-focus)] font-semibold disabled:opacity-50'
-const field = 'w-full rounded-lg p-2 bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--ui-border)]'
-const card = 'space-y-2 rounded-xl p-3 bg-[var(--bg-elevated)] border border-[var(--ui-border)]'
+const action = 'cast-action'
+const field = 'cast-field'
+const card = 'cast-card'
 
 function Recap({ volume }: { volume: Volume }) {
   const events = useMemo(() => recapEvents(volume), [volume])
@@ -52,12 +55,51 @@ function Recap({ volume }: { volume: Volume }) {
 
 interface Props {
   id: number
+  online?: boolean
+  bookTitle?: string
   current: CharacterNetworkData
   boundary: StoryBoundary
   jump: (chapter: number, name: string, quote?: string) => void
 }
 
-export function SeriesMemory({id, current, boundary, jump}: Props) {
+function VolumeHistory({ item, here, jump, choose }: {
+  item: ReturnType<typeof relationshipHistory>[number]
+  here: boolean
+  jump: Props['jump']
+  choose: (name:string) => void
+}) {
+  const {volume, events, links} = item
+  const [limit, setLimit] = useState(6)
+  const [all, showAll] = useState(false)
+  const recent = events.slice(-limit).reverse()
+  return <details className="cast-card cast-history" open={here}>
+    <summary><BookOpen size={16}/>{here ? 'This book' : 'Volume '+volume.index}
+      <span>{events.length} {events.length === 1 ? 'passage' : 'passages'}</span><ChevronDown size={15}/></summary>
+    {!!links.length && <div className="cast-links">
+      <h5><Users size={14}/> Shared scenes</h5>
+      <div>{links.slice(0, all ? links.length : 4).map(([name,count]) =>
+        <button type="button" key={name} onClick={() => choose(name)}>{name}<b>{count}</b></button>)}
+        {links.length > 4 && <button type="button" onClick={() => showAll(!all)}>{all ? 'Show fewer' : '+' + (links.length-4) + ' more'}</button>}
+      </div>
+    </div>}
+    <ol className="cast-passages">
+      {recent.map((event,i) => {
+        const content = <>
+          <span className="cast-kicker">Chapter {event.chapter+1}{event.introduction && ' · First mention'}
+            {here && <><span className="sr-only">Go to passage</span><ArrowUpRight size={15}/></>}</span>
+          <span className="cast-quote">{event.quote}</span>
+        </>
+        return <li key={events.length-i}>{here ?
+          <button type="button" onClick={() => jump(event.chapter,event.names[0],event.quote)}>{content}</button> :
+          <div>{content}</div>}</li>
+      })}
+    </ol>
+    {events.length > limit && <button className={action} type="button" onClick={() => setLimit(n => n+6)}>
+      Earlier passages · {events.length-limit} left</button>}
+  </details>
+}
+
+export function SeriesMemory({id, current, boundary, jump, online = false, bookTitle}: Props) {
   const [prior, setPrior] = useState<Volume[]>([])
   const [status, setStatus] = useState('Checking your series…')
   const [attempt, setAttempt] = useState(0)
@@ -84,7 +126,7 @@ export function SeriesMemory({id, current, boundary, jump}: Props) {
         setStorage(key)
       } catch { setFailed(true) }
       if (!book.series?.trim() || book.series_index == null) {
-        setStatus('Add a series and volume number in book details to include earlier books.')
+        setStatus('Set a series and volume in Book details for earlier books.')
         return
       }
       const rows = earlierVolumes(book, await api.getSeriesBooksByName(book.series))
@@ -134,34 +176,37 @@ export function SeriesMemory({id, current, boundary, jump}: Props) {
     if (!person) return
     save([...entries, {book:id, chapter:boundary.chapter, offset:boundary.prefix.length, name:person.name, ...value}])
   }
-  return <section className="space-y-3 text-xs text-[var(--text-primary)] break-words">
-    <div className="flex items-center justify-between gap-2">
+  function choose(name:string) {
+    setFocus(name)
+    setAlias('')
+    setNote('')
+  }
+  const active = person && current.characters.find(c => canonical(c.name) === person.name)
+  return <section className="cast-series">
+    {failed && <p role="alert">Local notes and alias changes could not be stored. Check device storage.</p>}
+    {person && <div className="cast-identity">
+      <CharacterFace key={person.name} name={active?.name ?? person.name} src={active?.imageUrl}
+        bookTitle={active ? bookTitle : history.at(-1)?.volume.title} online={online} />
+      <div className="min-w-0 flex-1">
+        <span className="cast-kicker">Character history</span>
+        <CharacterPicker heading label="Series character" names={people.map(p => p.name)}
+          value={person.name} onChange={choose} />
+        <p>{person.mentions} mentions · {person.volumes.size} {person.volumes.size === 1 ? 'book' : 'books'}</p>
+        {person.forms.size > 1 && <p>Also known as {[...person.forms].filter(n => n!==person.name).join(', ')}</p>}
+      </div>
+    </div>}
+    <div className="cast-series-status">
       <span role="status">{status}</span>
-      <button className={action} onClick={() => { setFocus(''); setAlias(''); setNote(''); setAttempt(n => n+1) }}>Refresh</button>
+      <button type="button" aria-label="Refresh series" title="Refresh series" onClick={() => { choose(''); setAttempt(n => n+1) }}><RotateCcw size={14}/></button>
     </div>
     {!!prior.length && <>
-      <h4 className="font-semibold text-sm">Previously in this series</h4>
+      <h4>Previously in this series</h4>
       {prior.map(v => <Recap key={v.id} volume={v} />)}
     </>}
-    {failed && <p role="alert">Local notes and alias changes could not be stored. Check device storage.</p>}
     {person && <>
-      <h4 className="font-semibold text-sm">Character history</h4>
-      <select className={field} aria-label="Series character" value={person.name}
-        onChange={e => { setFocus(e.target.value); setAlias(''); setNote('') }}>
-        {people.map(p => <option key={p.name} value={p.name}>{p.name} · {p.volumes.size} {p.volumes.size === 1 ? 'book' : 'books'}</option>)}
-      </select>
-      <p>{[...person.forms].join(' / ')} · {person.mentions} mentions</p>
-      <p className="text-[var(--text-secondary)]">Identical names are grouped. Shared passages suggest a connection, not its meaning.</p>
-      {history.map(({volume, events, links}) => <details key={volume.id} className={card}>
-        <summary className="cursor-pointer font-semibold">{volume.id === id ? 'This book' : 'Vol. '+volume.index} · {events.length} passages</summary>
-        {!!links.length && <p>Shared scenes · {links.map(([name,count]) => name+' ×'+count).join(' · ')}</p>}
-        {events.map((event,i) => <div key={i} className="leading-relaxed">
-          <strong>Ch. {event.chapter+1}</strong> · {event.quote}
-          {volume.id === id && <button className={action} onClick={() => jump(event.chapter,event.names[0],event.quote)}>Go to passage</button>}
-        </div>)}
-      </details>)}
-      <div className={card}>
-        <h4 className="font-semibold">My notes and aliases</h4>
+      <details className={card}>
+        <summary><NotebookPen size={16}/> My notes and aliases <ChevronDown size={15}/></summary>
+        <p className="cast-help">Identical names are grouped. Link alternate spellings here.</p>
         {visible.filter(e => canonical(e.name) === person.name && (!e.alias || canonical(e.alias) === person.name)).map(e =>
           <div className="flex justify-between items-center gap-2" key={entries.indexOf(e)}>
             <span className="min-w-0 whitespace-pre-wrap">{e.alias ? e.alias + ' → ' + e.name : e.note}</span>
@@ -170,12 +215,13 @@ export function SeriesMemory({id, current, boundary, jump}: Props) {
         <textarea className={field} aria-label="Personal series note" placeholder={'Note about '+person.name}
           value={note} maxLength={2000} onChange={e => { setFocus(person.name); setNote(e.target.value) }} />
         <button className={action} disabled={!storage || !note.trim()} onClick={() => add({note:note.trim()})}>Save note</button>
-        <select className={field} aria-label="Alternate character name" value={alias} onChange={e => { setFocus(person.name); setAlias(e.target.value) }}>
-          <option value="">Choose another name for {person.name}</option>
-          {people.filter(p => p !== person).map(p => <option key={p.name}>{p.name}</option>)}
-        </select>
+        <CharacterPicker label="Alternate character name" names={people.filter(p => p !== person).map(p => p.name)}
+          emptyLabel={'Choose another name for '+person.name} value={alias}
+          onChange={name => { setFocus(person.name); setAlias(name) }} />
         <button className={action} disabled={!storage || !alias || alias === person.name} onClick={() => add({alias})}>Link alias in series</button>
-      </div>
+      </details>
+      {history.slice().reverse().map(item => <VolumeHistory key={person.name+'-'+item.volume.id}
+        item={item} here={item.volume.id === id} jump={jump} choose={choose}/>)}
     </>}
   </section>
 }

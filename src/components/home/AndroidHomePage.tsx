@@ -354,7 +354,7 @@ export function AndroidHomePage({
                 <div
                   key={book.id || book.uuid}
                   onClick={() => handleOpenDeepDive(item)}
-                  className="w-[142px] sm:w-[158px] aspect-[2/3] shrink-0 rounded-lg overflow-hidden relative shadow-sm border border-border/40 bg-card cursor-pointer group active:scale-[0.98] transition-transform"
+                  className="w-[142px] sm:w-[158px] aspect-[2/3] shrink-0 rounded-2xl overflow-hidden relative shadow-sm border border-border/40 bg-card cursor-pointer group active:scale-[0.98] transition-transform"
                 >
                   {coverUrl ? (
                     <img

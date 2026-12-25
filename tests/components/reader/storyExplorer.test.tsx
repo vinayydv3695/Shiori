@@ -1,3 +1,4 @@
+import { selectCharacter } from './selectCharacter'
 import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { StoryExplorer } from '@/components/reader/StoryExplorer';
@@ -15,15 +16,15 @@ it('focuses a relative and opens the passage behind the link', () => {
   const jump = vi.fn();
   render(<StoryExplorer mode="family" data={data} jump={jump} />);
   fireEvent.click(screen.getByRole('button', { name: /Sibling · Rem/ }));
-  expect(screen.getByRole('combobox')).toHaveValue('Rem');
+  expect(screen.getByRole('combobox')).toHaveTextContent('Rem');
   fireEvent.click(screen.getByRole('button', { name: /Read chapter 3/ }));
   expect(jump).toHaveBeenCalledWith(2, 'Ram', quote);
 });
 
-it('filters the timeline and opens a shared passage for the chosen person', () => {
+it('filters the timeline and opens a shared passage for the chosen person', async () => {
   const jump = vi.fn();
   render(<StoryExplorer mode="timeline" data={data} jump={jump} />);
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Rem' } });
+  await selectCharacter('Focus on a character', 'Rem')
   expect(screen.getAllByText(/First mention/)).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: /Shared passage/ }));
   expect(jump).toHaveBeenCalledWith(2, 'Rem', quote);

@@ -32,7 +32,7 @@
   --reading-line-height: 1.7;
   --reading-paragraph-spacing: 1em;
   --reading-letter-spacing: 0;
-  --reading-text-align: left;
+  --reading-text-align: justify;
   --reading-margin: 0px;
   --reading-brightness: 1;
 
@@ -201,23 +201,23 @@ select {
   top: calc(var(--spacing-sm) + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
-  height: 44px;
+  height: 50px;
   width: 92vw;
   max-width: 920px;
   background: var(--bg-elevated);
   border: 1px solid var(--ui-border);
-  border-radius: 22px;
+  border-radius: 25px;
   z-index: 100;
   opacity: 1;
   transition: transform var(--transition-normal), opacity var(--transition-normal), box-shadow var(--transition-fast);
   will-change: transform;
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  box-shadow: 0 10px 38px rgba(0, 0, 0, 0.08), 0 4px 12px rgba(0, 0, 0, 0.04);
+  box-shadow: 0 4px 18px var(--shadow);
 }
 
 .premium-top-bar:hover {
-  box-shadow: 0 14px 50px rgba(0, 0, 0, 0.12);
+  box-shadow: 0 6px 22px var(--shadow);
 }
 
 /* Desktop hidden: slide up with -50% X offset intact */
@@ -262,7 +262,7 @@ select {
   border-right: none !important;
   border-bottom: 1px solid var(--ui-border) !important;
   border-radius: 0 0 20px 20px !important;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.05) !important;
+  box-shadow: 0 4px 14px var(--shadow) !important;
   backdrop-filter: blur(28px) !important;
   -webkit-backdrop-filter: blur(28px) !important;
   transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease !important;
@@ -341,7 +341,8 @@ select {
   height: 100%;
   width: 100%;
   margin: 0 auto;
-  padding: 0 var(--spacing-md);
+  padding: 0 7px;
+  gap: 12px;
 }
 
 .premium-dropdown-menu.premium-dropdown-menu--android {
@@ -463,8 +464,8 @@ select {
     transform: translateX(-50%);
     width: calc(100% - 16px);
     max-width: calc(100% - 16px);
-    height: 42px;
-    max-height: 42px;
+    height: 46px;
+    max-height: 46px;
     border-radius: 9999px;
     border: 1px solid color-mix(in srgb, var(--ui-border) 65%, transparent);
     background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
@@ -515,7 +516,7 @@ select {
 .premium-top-bar-left {
   display: flex;
   align-items: center;
-  gap: var(--spacing-md);
+  gap: 8px;
   flex: 1;
   min-width: 0;
 }
@@ -531,8 +532,35 @@ select {
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
-  flex: 1;
+  flex: none;
   justify-content: flex-end;
+}
+
+.reader-title-block {
+  grid-template-columns: minmax(0, 1fr);
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  text-align: left;
+  line-height: 1.2;
+}
+.reader-chapter-line {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+.reader-chapter-line .premium-chapter-indicator { color: inherit; font-size: inherit; }
+.reader-percent { flex: none; font-variant-numeric: tabular-nums; }
+.premium-chapter-indicator + .reader-percent::before { content: '·'; margin-right: 7px; }
+.premium-top-bar .premium-control-icon { stroke-width: 1.8; }
+.premium-top-bar .premium-control-button:focus-visible { outline: 2px solid var(--ui-focus); }
+@media (max-width: 768px) {
+  .premium-top-bar-content { gap: 4px; }
+  .premium-top-bar-content .premium-top-bar-right { gap: 2px; }
 }
 
 .premium-book-title {
@@ -897,7 +925,26 @@ select {
 .premium-chapter-content p {
   orphans: 2;
   widows: 2;
-  margin-bottom: var(--reading-paragraph-spacing);
+  margin-block: 0 var(--reading-paragraph-spacing);
+}
+
+/* Keep the reader's rhythm when the publisher sets different paragraph
+   margins. Leave illustrated pages, verse and deliberate alignments alone. */
+.premium-chapter-page .premium-chapter-content p:not(:where(
+  blockquote *, pre *, table *, li *, aside *, figure *, nav *, header *, footer *,
+  [align="center" i], [align="right" i], [style*="center" i], [style*="right" i],
+  [class*="caption" i], [class*="title" i], [class*="center" i], [class*="poem" i],
+  [class*="verse" i], [class*="poem" i] *, [class*="verse" i] *, [class*="stanza" i] *,
+  [class*="dedication" i], [class*="scene-break" i], :has(img, svg, br)
+)) {
+  margin-block: 0 var(--reading-paragraph-spacing) !important;
+  padding-block: 0 !important;
+  text-align: var(--reading-text-align) !important;
+  text-align-last: auto;
+  line-height: var(--reading-line-height) !important;
+  letter-spacing: var(--reading-letter-spacing);
+  hyphens: var(--reading-hyphens, auto);
+  -webkit-hyphens: var(--reading-hyphens, auto);
 }
 
 .premium-chapter-content p:empty {
@@ -4885,7 +4932,9 @@ select {
   background: var(--bg-elevated);
   border: 1px solid var(--ui-border);
   border-radius: 2rem;
-  box-shadow: 0 3px 14px #0002;
+  box-shadow: 0 3px 14px var(--shadow);
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
   animation: fadeIn 150ms ease-out;
 }
 .reading-return button { padding: 0 0.9rem; min-height: 44px; font-size: 0.8rem; }
@@ -4906,3 +4955,69 @@ select {
     opacity: 0;
   }
 }
+
+/* Use the active reading palette in both the reader and the settings portal. */
+.reader-profiles button, .reader-progress-controls .premium-progress-icon-bubble {
+  background: color-mix(in srgb, var(--ui-focus) 10%, var(--bg-elevated));
+  color: color-mix(in srgb, var(--ui-focus) 80%, var(--text-primary));
+}
+.reader-profiles button:enabled:hover, .reading-return button:hover {
+  background: var(--bg-secondary);
+}
+.reader-profiles {
+  color: var(--text-secondary);
+  border-top: 1px solid var(--ui-border);
+  padding-top: 6px;
+}
+.reader-profiles summary { min-height: 36px; color: var(--text-primary); }
+.reader-profiles input { background: var(--bg-elevated); color: var(--text-primary); border-radius: 14px; padding: 0 12px; }
+.reader-profiles button { border-radius: 999px; padding: 9px 12px; min-height: 38px; }
+.reader-profiles > div:not(:first-of-type) { padding-block: 6px; gap: 8px; }
+.reader-profiles > div:not(:first-of-type) button:first-child { background: transparent; color: var(--text-primary); }
+.reader-progress-controls {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--ui-border);
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  box-shadow: 0 3px 12px var(--shadow);
+}
+.reader-progress-controls .premium-reading-progress-indicator {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  min-height: 36px;
+  color: var(--text-secondary);
+}
+.reader-progress-controls .reader-progress-toggle { padding: 0 12px; }
+.reader-progress-controls .premium-reading-progress-indicator:hover { background: var(--bg-secondary); }
+.reader-progress-controls .premium-progress-icon { color: var(--ui-focus); }
+@media (max-width: 360px) {
+  .reading-return button { padding-inline: 10px; font-size: 12px; }
+}
+
+.reader-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+.reader-presets button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 3px;
+  border-radius: 16px;
+  border: 1px solid var(--ui-border);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font: 600 12px/1.35 system-ui, sans-serif;
+  transition: background-color .18s, border-color .18s;
+}
+.reader-presets button svg { color: var(--text-secondary); }
+.reader-presets button:is(:hover, [aria-pressed=true]) {
+  background: color-mix(in srgb, var(--ui-focus) 10%, var(--bg-elevated));
+  border-color: var(--ui-focus);
+}
+.reader-presets button[aria-pressed=true] svg { color: var(--ui-focus); }

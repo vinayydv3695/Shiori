@@ -13,7 +13,6 @@ import { ConvertToEpubMenuItem } from '@/components/conversion/ConvertToEpubMenu
 import { AudiobookConvertDialog } from '@/components/audiobook/AudiobookConvertDialog';
 import { AudiobookConversionFloatingPill } from '@/components/audiobook/AudiobookConversionFloatingPill';
 import { useAudiobookConversionStore } from '@/store/audiobookConversionStore';
-import { checkHiatus } from '@/lib/catchUpService';
 import { ChapterCatchUpModal } from './ChapterCatchUpModal';
 import { api, isAndroid } from '@/lib/tauri';
 import { useIsMobile } from '@/hooks/useIsMobile';
@@ -94,7 +93,7 @@ export function ReaderTopBar({
     }).catch(() => {});
   }, [bookId, lastRead]);
 
-  const { isHiatus, daysAgo } = checkHiatus(savedLastRead);
+  const percent = Number.isFinite(progress) && progress > 0 ? Math.min(100, Math.round(progress)) : null;
 
   // Automatically ensure menus close whenever the topbar hides, sidebar opens, or book changes
   React.useEffect(() => {
@@ -202,7 +201,7 @@ export function ReaderTopBar({
     >
       <div className="premium-top-bar-content">
         {/* ── LEFT: Back Button + Title & Subtitle ── */}
-        <div className="premium-top-bar-left min-w-0 flex-1 md:max-w-[440px] lg:max-w-[560px]">
+        <div className="premium-top-bar-left">
           <ReaderTooltip content="Back to library">
             <button
               onClick={onClose}
@@ -212,42 +211,21 @@ export function ReaderTopBar({
               <ArrowLeft className="premium-control-icon" />
             </button>
           </ReaderTooltip>
-          <div className="flex flex-col min-w-0 overflow-hidden text-left justify-center h-full py-0.5">
-            <ReaderTooltip content={title} side="bottom">
-              <span className="premium-book-title truncate block w-full leading-tight font-extrabold text-xs sm:text-sm">{title}</span>
+          <div className="reader-title-block">
+            <ReaderTooltip content={title} side="bottom" delayDuration={450}>
+              <span className="premium-book-title">{title}</span>
             </ReaderTooltip>
-            {subtitle && (
-              <ReaderTooltip
-                content={
-                  typeof progress === 'number' && progress > 0
-                    ? `${subtitle} • ${Math.round(progress)}% completed`
-                    : subtitle
-                }
-                side="bottom"
-              >
-                <span className="premium-chapter-indicator truncate block w-full leading-tight text-[10px] sm:text-xs opacity-75 font-medium mt-0.5">
-                  {subtitle}
-                  {typeof progress === 'number' && progress > 0 && (
-                    <span className="opacity-60 ml-1.5 font-normal tracking-tight">
-                      • {Math.round(progress)}%
-                    </span>
-                  )}
-                </span>
-              </ReaderTooltip>
+            {(subtitle || percent !== null) && (
+              <div className="reader-chapter-line">
+                {subtitle && (
+                  <ReaderTooltip content={subtitle} side="bottom" delayDuration={450}>
+                    <span className="premium-chapter-indicator">{subtitle}</span>
+                  </ReaderTooltip>
+                )}
+                {percent !== null && <span className="reader-percent">{percent}%</span>}
+              </div>
             )}
           </div>
-          {!isCompact && isHiatus && (
-            <ReaderTooltip content={`Hiatus: Last read ${daysAgo} days ago. Click for recap!`}>
-              <button
-                type="button"
-                onClick={() => setIsCatchUpOpen(true)}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 border border-amber-500/30 transition-all shrink-0 cursor-pointer animate-pulse hover:animate-none"
-              >
-                <History className="w-3 h-3" />
-                <span>Catch-Up</span>
-              </button>
-            </ReaderTooltip>
-          )}
         </div>
 
         {/* ── CENTER: Desktop Extra Controls (Android uses Left Title+Chapter) ── */}
@@ -258,14 +236,14 @@ export function ReaderTopBar({
         )}
 
         {/* ── RIGHT: Streamlined Reading Tools ── */}
-        <div className="premium-top-bar-right flex items-center gap-1 sm:gap-1.5 shrink-0">
+        <div className="premium-top-bar-right">
           <div className="flex items-center gap-0.5 sm:gap-1">
             {primaryToolbarItems}
           </div>
 
           {!isCompact && (
             <>
-              <span className="premium-top-bar-divider" />
+              <span className="premium-top-bar-divider" aria-hidden />
               <div className="flex items-center">
                 <ReaderSettings
                   format={format}
@@ -273,7 +251,6 @@ export function ReaderTopBar({
                   onOpenChange={setQuickSettingsOpen}
                 />
               </div>
-              <span className="premium-top-bar-divider" />
               <div className="flex items-center gap-0.5 sm:gap-1">
                 <ReaderTooltip content="Ambient Soundscapes">
                   <button
@@ -318,7 +295,6 @@ export function ReaderTopBar({
                   </ReaderTooltip>
                 </div>
               </div>
-              <span className="premium-top-bar-divider" />
             </>
           )}
 
@@ -338,6 +314,7 @@ export function ReaderTopBar({
               <button
                 className={`premium-control-button ${isMoreMenuOpen ? 'premium-control-button--active' : ''}`}
                 aria-label="More options"
+                aria-expanded={isMoreMenuOpen}
                 onClick={() => {
                   setIsMoreMenuOpen(!isMoreMenuOpen);
                   setShowAmbientBar(false);
@@ -469,9 +446,9 @@ export function ReaderTopBar({
                               setIsCatchUpOpen(true);
                             }}
                             className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
-                            aria-label="Previously On... (Catch-Up Recap)"
+                            aria-label="Recap"
                           >
-                            <History className="w-[15px] h-[15px] shrink-0 text-amber-500" />
+                            <History className="w-[15px] h-[15px] shrink-0 text-[var(--ui-focus)]" />
                             <span className="truncate leading-none">Recap</span>
                           </button>
                         </div>
@@ -499,7 +476,7 @@ export function ReaderTopBar({
                             className="flex items-center justify-center gap-2 w-full px-3 py-2 rounded-xl text-[12px] font-semibold text-[var(--text-secondary)] active:bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] active:scale-[0.98] transition-all"
                             aria-label="Convert to Audiobook"
                           >
-                            <Headphones className={`w-[15px] h-[15px] shrink-0 ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
+                            <Headphones className={`w-[15px] h-[15px] shrink-0 ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-[var(--ui-focus)]'}`} />
                             <span className="truncate">
                               {isAudiobookConverting ? 'Audiobook Progress...' : 'Convert to Audiobook'}
                             </span>
@@ -579,11 +556,11 @@ export function ReaderTopBar({
                             setIsCatchUpOpen(true);
                           }}
                           className="premium-menu-item"
-                          aria-label="Previously On... (Catch-Up Recap)"
+                          aria-label="Recap"
                         >
-                          <History className="premium-control-icon text-amber-500" />
+                          <History className="premium-control-icon text-[var(--ui-focus)]" />
                           <span className="premium-menu-item-label">
-                            Previously On... (Recap)
+                            Recap
                           </span>
                         </motion.button>
 
@@ -612,7 +589,7 @@ export function ReaderTopBar({
                           className="premium-menu-item"
                           aria-label="Convert to Audiobook"
                         >
-                          <Headphones className={`premium-control-icon ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-amber-600 dark:text-amber-400'}`} />
+                          <Headphones className={`premium-control-icon ${isAudiobookConverting ? 'text-primary animate-pulse' : 'text-[var(--ui-focus)]'}`} />
                           <span className="premium-menu-item-label">
                             {isAudiobookConverting ? 'View Conversion Progress...' : 'Convert to Audiobook...'}
                           </span>
@@ -629,16 +606,6 @@ export function ReaderTopBar({
           </div>
         </div>
       </div>
-
-      {/* Hairline Reading Progress indicator along bottom edge of topbar pill */}
-      {typeof progress === 'number' && progress > 0 && (
-        <div className="absolute bottom-0 inset-x-6 h-[2px] overflow-hidden rounded-full pointer-events-none opacity-80">
-          <div
-            className="h-full bg-[var(--progress-bar,#3b82f6)] transition-all duration-300 rounded-full"
-            style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
-          />
-        </div>
-      )}
 
       <AmbientSoundBar open={showAmbientBar} onClose={() => setShowAmbientBar(false)} />
 

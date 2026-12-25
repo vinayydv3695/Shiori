@@ -18,6 +18,7 @@ import { useReadingSession } from '@/hooks/useReadingSession';
 import { PremiumSidebar } from './PremiumSidebar';
 import { DoodleCanvas } from './DoodleCanvas';
 import { DoodleToolbar } from './DoodleToolbar';
+import { turnPaper, usesPaper } from './paperTurn';
 import { PageFlipEngine, type PageFlipHandle } from './PageFlipEngine';
 import { TextSelectionToolbar } from './TextSelectionToolbar';
 import { ReaderAnnotationTooltip } from './ReaderAnnotationTooltip';
@@ -875,6 +876,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const canvasRef = useRef<HTMLDivElement>(null);
   const contentContainerRef = useRef<HTMLDivElement>(null);
   const readerContainerRef = useRef<HTMLDivElement>(null);
+  const cancelTurn = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelTurn.current?.(), [bookId, continuousFlow, animationStyle, pageFlipEnabled]);
+  const liftPage = useCallback((forward: boolean) => {
+    cancelTurn.current?.();
+    const canvas = canvasRef.current;
+    if (canvas) cancelTurn.current = turnPaper(canvas, forward, useReadingSettings.getState());
+  }, []);
   const pageFlipRef = useRef<PageFlipHandle>(null);
   const returnPlace = useRef<ReadingPlace | null>(null);
   const [previewing, setPreviewing] = useState(false);
@@ -1035,6 +1043,10 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
       const processedChapter = effectiveChapter;
 
+      if (currentChapter && effectiveIndex !== currentIndex && !target && !termToHighlight &&
+          !targetSnippet && initialScrollRatio !== undefined) {
+        liftPage(effectiveIndex > currentIndex);
+      }
       setCurrentChapter(processedChapter);
       setFlowWords(0);
       setCurrentIndex(effectiveIndex);
@@ -1192,7 +1204,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         chapterLoadInFlightRef.current = false;
       }
     }
-  }, [bookId, currentChapter, currentIndex, metadata, searchHighlight, continuousFlow]);
+  }, [bookId, currentChapter, currentIndex, metadata, searchHighlight, continuousFlow, liftPage]);
 
   useEffect(() => {
     loadChapterRef.current = loadChapter;
@@ -1930,7 +1942,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   }, [pendingAnnotationId, currentIndex, isLoading, continuousFlow, bookId]);
 
   const isHorizontalPaging = twoPageView || isPaginated;
-  const pageBehavior = animationStyle !== 'none' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const paper = usesPaper(readingSettings);
+  const pageBehavior = !paper && animationStyle !== 'none' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ? 'smooth' : 'instant';
 
   const lastPageNavigationRef = useRef(0);
@@ -1955,12 +1968,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           nextChapter();
         } else {
           const target = Math.min(maxScroll, scrollLeft + clientWidth);
+          liftPage(true);
           canvasRef.current.scrollTo({ 
             left: target, 
             behavior: pageBehavior
           });
         }
-      } else if (pageFlipEnabled && pageFlipRef.current) {
+      } else if (!paper && pageFlipEnabled && pageFlipRef.current) {
         const flipped = pageFlipRef.current.flipForward();
         if (!flipped) {
           nextChapter();
@@ -1971,6 +1985,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         if (maxScroll <= 20 || scrollTop >= maxScroll - 50) {
           nextChapter();
         } else {
+          liftPage(true);
           canvasRef.current.scrollBy({ 
             top: clientHeight * 0.85, 
             behavior: pageBehavior
@@ -1980,7 +1995,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     } else {
       nextChapter();
     }
-  }, [nextChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, isFocusMode, isTopBarShortcutOnly]);
+  }, [nextChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, paper, liftPage, isFocusMode, isTopBarShortcutOnly]);
 
   const prevPage = useCallback(() => {
     const now = Date.now();
@@ -1999,12 +2014,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           prevChapter(true);
         } else {
           const target = Math.max(0, scrollLeft - clientWidth);
+          liftPage(false);
           canvasRef.current.scrollTo({ 
             left: target, 
             behavior: pageBehavior
           });
         }
-      } else if (pageFlipEnabled && pageFlipRef.current) {
+      } else if (!paper && pageFlipEnabled && pageFlipRef.current) {
         const flipped = pageFlipRef.current.flipBackward();
         if (!flipped) {
           prevChapter(true);
@@ -2014,6 +2030,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         if (scrollTop <= 50) {
           prevChapter(true);
         } else {
+          liftPage(false);
           canvasRef.current.scrollBy({ 
             top: -clientHeight * 0.85, 
             behavior: pageBehavior
@@ -2023,7 +2040,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     } else {
       prevChapter(true);
     }
-  }, [prevChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, isFocusMode, isTopBarShortcutOnly]);
+  }, [prevChapter, isHorizontalPaging, pageFlipEnabled, pageBehavior, paper, liftPage, isFocusMode, isTopBarShortcutOnly]);
 
   // Mouse wheel navigation, Ctrl+Wheel zoom, trackpad flip & Scroll Up/Down topbar visibility
   const lastWheelTimeRef = useRef(0);
@@ -3127,7 +3144,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
             }}
             className={`premium-content-container premium-content-container--${width} ${twoPageView ? 'premium-content-container--two-page' : ''} ${isPaginated ? 'premium-content-container--paginated' : ''}`}
           >
-            {pageFlipEnabled && !isHorizontalPaging ? (
+            {pageFlipEnabled && !paper && !isHorizontalPaging ? (
               /* Page flip mode */
               <PageFlipEngine
                 ref={pageFlipRef}
@@ -3137,7 +3154,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
                 prevContent={prevChapterContent}
                 flipSpeed={pageFlipSpeed}
                 enabled={pageFlipEnabled}
-                animationStyle={window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : animationStyle}
+                animationStyle={animationStyle === 'curl' || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : animationStyle}
                 onFlipComplete={handleFlipComplete}
                 onRendered={applyAnnotationsNow}
                 className={`premium-chapter-page ${currentIndex === 0 ? 'premium-chapter-page--first' : ''}`}

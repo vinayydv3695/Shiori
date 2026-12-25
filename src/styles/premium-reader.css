@@ -242,31 +242,23 @@ select {
 /* ────────────────────────────────────────────────────────────
    ANDROID MINIMALIST TOP BAR (Edge-to-Edge, Safe-Area Flush, Spacious)
    ──────────────────────────────────────────────────────────── */
+/* Android handles status-bar insets natively. */
 .premium-top-bar.premium-top-bar--android {
-  position: fixed !important;
-  top: 0 !important;
-  left: 0 !important;
-  right: 0 !important;
-  transform: translateY(0) !important;
-  width: 100vw !important;
-  max-width: 100vw !important;
-  height: auto !important;
-  min-height: calc(52px + env(safe-area-inset-top, 0px)) !important;
-  padding-top: max(6px, env(safe-area-inset-top, 0px)) !important;
-  padding-bottom: 8px !important;
-  padding-left: max(env(safe-area-inset-left, 0px), 8px) !important;
-  padding-right: max(env(safe-area-inset-right, 0px), 8px) !important;
-  background: var(--bg-elevated) !important;
-  border-top: none !important;
-  border-left: none !important;
-  border-right: none !important;
-  border-bottom: 1px solid var(--ui-border) !important;
-  border-radius: 0 0 20px 20px !important;
-  box-shadow: 0 4px 14px var(--shadow) !important;
-  backdrop-filter: blur(28px) !important;
-  -webkit-backdrop-filter: blur(28px) !important;
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease !important;
-  z-index: 100 !important;
+  inset: 0 0 auto;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  height: 54px;
+  max-height: none;
+  padding: 5px max(6px, env(safe-area-inset-right)) 4px max(6px, env(safe-area-inset-left));
+  background: var(--bg-elevated);
+  border: none;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: transform .2s ease-out, opacity .18s ease-out;
 }
 
 .premium-top-bar.premium-top-bar--android.premium-top-bar--hidden {
@@ -275,64 +267,22 @@ select {
   pointer-events: none !important;
 }
 
-.premium-top-bar--android .premium-top-bar-content {
-  padding: 0 !important;
-  height: 44px !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: space-between !important;
-  width: 100% !important;
+.premium-top-bar--android .premium-top-bar-content { padding: 0; gap: 4px; }
+.premium-top-bar--android .premium-top-bar-left { gap: 4px; }
+.premium-top-bar--android .premium-top-bar-right { gap: 0; }
+.premium-top-bar.premium-top-bar--android .premium-top-bar-content .premium-control-button {
+  width: clamp(40px, 11vw, 44px);
+  height: 44px;
+  min-width: clamp(40px, 11vw, 44px);
+  min-height: 44px;
+  color: var(--text-primary);
 }
-
-.premium-top-bar--android .premium-top-bar-left {
-  display: flex !important;
-  align-items: center !important;
-  gap: 8px !important;
-  flex: 1 1 0% !important;
-  min-width: 0 !important;
-  overflow: hidden !important;
+.premium-top-bar--android .premium-top-bar-content .premium-control-button .premium-control-icon {
+  width: 20px;
+  height: 20px;
 }
-
-.premium-top-bar--android .premium-top-bar-right {
-  display: flex !important;
-  align-items: center !important;
-  gap: 2px !important;
-  flex: 0 0 auto !important;
-  flex-shrink: 0 !important;
-}
-
-.premium-top-bar--android .premium-control-button {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-  color: var(--text-primary) !important;
-  width: 36px !important;
-  height: 36px !important;
-  min-width: 36px !important;
-  min-height: 36px !important;
-  padding: 6px !important;
-  border-radius: 9999px !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  transition: transform 0.15s ease, opacity 0.15s ease, background 0.15s ease !important;
-}
-
-.premium-top-bar--android .premium-control-button:active {
-  transform: scale(0.92) !important;
-  opacity: 0.8 !important;
-  background: color-mix(in srgb, var(--text-primary) 10%, transparent) !important;
-}
-
-.premium-top-bar--android .premium-control-button--active {
-  color: var(--ui-focus, #eab308) !important;
-}
-
-.premium-top-bar--android .premium-control-icon {
-  width: 22px !important;
-  height: 22px !important;
-  stroke-width: 2 !important;
-}
+.premium-top-bar--android .premium-control-button:active { background: var(--ui-hover); }
+.premium-top-bar--android .premium-control-button--active { color: var(--ui-focus); }
 
 .premium-top-bar-content {
   display: flex;
@@ -3297,7 +3247,7 @@ select {
     padding: 0 var(--spacing-unit);
   }
 
-  .premium-content-container--full:not(.premium-content-container--paginated):not(.premium-content-container--two-page) {
+  .premium-content-container--full:not(.premium-content-container--paginated,.premium-content-container--two-page) {
     padding-left: 6px !important;
     padding-right: 6px !important;
   }
@@ -4798,62 +4748,169 @@ select {
 /* ────────────────────────────────────────────────────────────
    NEW READER UI FEATURES (Android Bottom Bar, Docked Sidebar, Quick Find, Brightness HUD)
    ──────────────────────────────────────────────────────────── */
+/* Android's MainActivity already places the WebView below the status bar. */
+.android-epub {
+  --reader-header: 54px;
+  --reader-footer: calc(94px + env(safe-area-inset-bottom, 0px));
+  --reader-rest: calc(40px + env(safe-area-inset-bottom, 0px));
+}
+.android-epub .premium-reading-canvas {
+  padding-block: 0;
+  max-height: calc(100dvh - var(--reader-rest));
+  scroll-padding-block: var(--reader-header) 12px;
+}
+.android-epub[data-controls-visible=true] .premium-reading-canvas {
+  max-height: calc(100dvh - var(--reader-footer));
+}
+.android-epub .premium-content-container {
+  padding-block: calc(var(--reader-header) + 18px) 24px;
+}
+.android-epub .premium-content-container--full:not(.premium-content-container--paginated, .premium-content-container--two-page) {
+  padding-inline: clamp(16px, 5vw, 26px) !important;
+}
+/* Keep column breaks stable as controls appear and disappear. */
+.android-epub .premium-reading-canvas:is(.premium-reading-canvas--paginated,.premium-reading-canvas--two-page) {
+  padding-top: var(--reader-header);
+  max-height: calc(100dvh - var(--reader-footer));
+}
+.android-epub :is(.premium-reading-canvas--paginated,.premium-reading-canvas--two-page) .marginalia-wrapper {
+  height: 100%;
+}
+.android-epub :is(.premium-content-container--paginated,.premium-content-container--two-page) .premium-chapter-content {
+  height: 100% !important;
+}
+.android-epub.premium-reader--focus-mode {
+  --reader-footer: env(safe-area-inset-bottom, 0px);
+  --reader-rest: var(--reader-footer);
+}
+.android-epub .reading-return { bottom: calc(var(--reader-rest) + 6px); }
+.android-epub[data-controls-visible=true] .reading-return { bottom: calc(var(--reader-footer) + 6px); }
+
+/* Body justification should never stretch a short heading or quotation. */
+.is-android .premium-chapter-content :is(h1,h2,h3,h4,h5,h6,[role=heading]),
+.is-android .premium-chapter-title {
+  text-align: start !important;
+  text-align-last: auto !important;
+  text-indent: 0 !important;
+  text-wrap: balance;
+  hyphens: none;
+  letter-spacing: -.018em;
+  word-spacing: normal;
+  line-height: 1.25 !important;
+  font-weight: 650;
+  margin-block: 1.15em .55em !important;
+  break-after: avoid;
+}
+.is-android .premium-chapter-content :is(h1,h2,h3,h4,h5,h6) :is(span,a,strong) {
+  font-size: inherit !important;
+  line-height: inherit !important;
+}
+.is-android .premium-chapter-content h1, .is-android .premium-chapter-title {
+  font-size: 1.55em !important;
+}
+.is-android .premium-chapter-content h2 { font-size: 1.28em !important; }
+.is-android .premium-chapter-content h3 { font-size: 1.12em !important; }
+.is-android .premium-chapter-content :is(h1,h2,h3):first-child { margin-top: 0 !important; }
+.is-android .premium-chapter-content blockquote {
+  margin: 1.1em 0 !important;
+  padding: 0 0 0 .85em;
+  border-left: 2px solid color-mix(in srgb, var(--ui-focus) 55%, var(--ui-border));
+  color: var(--text-secondary);
+}
+.is-android .premium-chapter-content :is(blockquote,blockquote p) {
+  text-align: start !important;
+  hyphens: none;
+  line-height: 1.6;
+}
+.is-android .premium-chapter-content blockquote p:last-child { margin-bottom: 0; }
+
 .premium-android-bottom-bar {
   position: fixed;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 10px);
-  left: 10px;
-  right: 10px;
-  max-width: 560px;
-  margin: 0 auto;
+  inset: auto 0 0;
   z-index: 100;
-  padding: 12px 14px 8px;
-  background: color-mix(in srgb, var(--bg-elevated) 95%, transparent);
-  border: 1px solid var(--ui-border);
-  border-radius: 22px;
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.16), 0 3px 10px rgba(0, 0, 0, 0.06);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
-  transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease;
+  padding: 3px max(10px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left));
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-top: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  transition: transform .2s ease-out, opacity .18s ease-out;
 }
-
 .premium-android-bottom-bar--hidden {
-  transform: translateY(calc(100% + 28px));
+  transform: translateY(100%);
   opacity: 0;
   pointer-events: none;
 }
-
+.android-chapter-seek, .android-reader-actions {
+  max-width: 560px;
+  margin-inline: auto;
+}
+.android-chapter-seek {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  gap: 14px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.android-chapter-seek span span { color: var(--text-secondary); font-weight: 400; }
+.android-reader-actions {
+  display: grid;
+  grid-template-columns: repeat(5,minmax(0,1fr));
+}
+.android-reader-actions button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 14px;
+  color: var(--text-secondary);
+  gap: 4px;
+  height: 49px;
+  font: 500 11px/1.2 system-ui, sans-serif;
+}
+.android-reader-actions button svg { width: 20px; height: 20px; stroke-width: 1.8; }
+.android-reader-actions button span { font: 600 19px/20px Georgia, serif; color: var(--ui-focus); }
+.android-reader-actions button:disabled { opacity: .35; }
+.android-reader-actions button:enabled:active { background: var(--ui-hover); }
 .premium-android-scrubber {
-  -webkit-appearance: none;
   appearance: none;
-  height: 5px;
-  border-radius: 9999px;
-  background: linear-gradient(
-    to right,
-    var(--ui-focus, #8b5a2b) 0%,
-    var(--ui-focus, #8b5a2b) var(--scrub-progress, 0%),
-    color-mix(in srgb, var(--text-primary) 14%, transparent) var(--scrub-progress, 0%),
-    color-mix(in srgb, var(--text-primary) 14%, transparent) 100%
-  );
-  outline: none;
+  min-width: 0;
+  flex: 1;
+  height: 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: linear-gradient(to right, var(--ui-focus) var(--scrub-progress), var(--ui-border) var(--scrub-progress)) center / 100% 3px no-repeat;
+  touch-action: none;
   cursor: pointer;
 }
-
 .premium-android-scrubber::-webkit-slider-thumb {
   -webkit-appearance: none;
-  appearance: none;
-  width: 18px;
-  height: 18px;
-  border-radius: 9999px;
-  background: var(--ui-focus, #8b5a2b);
-  border: 2.5px solid var(--bg-elevated, #ffffff);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-  transition: transform 0.12s ease;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--ui-focus);
+  border: 2px solid var(--bg-elevated);
+  box-shadow: 0 1px 3px var(--shadow);
 }
-
-.premium-android-scrubber:active::-webkit-slider-thumb {
-  transform: scale(1.18);
+.premium-android-scrubber::-moz-range-thumb {
+  background: var(--ui-focus);
+  border: 2px solid var(--bg-elevated);
+  border-radius: 50%;
 }
-
+.premium-android-scrubber:active::-webkit-slider-thumb { transform: scale(1.2); }
+@media (max-height: 500px) and (min-width: 560px) {
+  .android-epub { --reader-footer: calc(58px + env(safe-area-inset-bottom, 0px)); }
+  .premium-android-bottom-bar {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .android-chapter-seek { flex: 1; margin: 0; max-width: 360px; }
+  .android-reader-actions { flex: 1.6; min-width: 320px; margin: 0; }
+}
 @media (min-width: 769px) {
   .premium-sidebar--docked {
     border-radius: 0;
@@ -4939,9 +4996,6 @@ select {
 }
 .reading-return button { padding: 0 0.9rem; min-height: 44px; font-size: 0.8rem; }
 .reading-return button:first-child { color: var(--ui-focus); font-weight: 600; border-right: 1px solid var(--ui-border); }
-.premium-reader:has(.premium-android-bottom-bar:not(.premium-android-bottom-bar--hidden)) .reading-return {
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 9rem);
-}
 @media (prefers-reduced-motion: reduce) {
   .premium-reader *, .premium-settings-panel * {
     animation-duration: 0.01ms !important;

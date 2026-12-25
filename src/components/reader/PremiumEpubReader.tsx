@@ -33,6 +33,7 @@ import { notifyAnnotationsChanged, onAnnotationsChanged } from '@/lib/annotation
 import { handleExternalLinkClick } from '@/lib/externalLinks';
 import { useToastStore } from '@/store/toastStore';
 import { ReaderTopBar } from './ReaderTopBar';
+import { AndroidReaderControls } from './AndroidReaderControls';
 import { ReadingProgressIndicator } from './ReadingProgressIndicator';
 import { BedtimeNightVeil } from './BedtimeNightVeil';
 import { useSleepTimerStore } from '@/store/sleepTimerStore';
@@ -47,7 +48,7 @@ import '@/styles/themes/paper-theme.css';
 import '@/styles/page-flip.css';
 import '@/styles/marginalia.css';
 import { TTSControlBar } from './TTSControlBar';
-import { Compass, Brain, Calendar, Sun, Moon, ChevronUp, ChevronDown, X } from 'lucide-react';
+import { Compass, Brain, Calendar, Sun, ChevronUp, ChevronDown, X } from 'lucide-react';
 import { CartographyHUD } from './CartographyHUD';
 import { VocabularyReviewModal } from './VocabularyReviewModal';
 import { ReaderBorderDeckle } from './ReaderBorderDeckle';
@@ -710,8 +711,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const scrollProgress = useReaderUIStore(state => state.scrollProgress);
 
   // Android bottom scrubber & left-edge brightness drag state
-  const [androidScrubIndex, setAndroidScrubIndex] = useState<number | null>(null);
-  const isAndroidScrubbingRef = useRef(false);
+  const [isScrubbing, setScrubbing] = useState(false);
+
   const brightnessDragRef = useRef<{ startY: number; startBrightness: number; active: boolean } | null>(null);
   const [brightnessHudValue, setBrightnessHudValue] = useState<number | null>(null);
 
@@ -1303,13 +1304,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   // (desktop hover over the top bar / its dropdowns) is active; re-arm 2s
   // after they clear.
   useEffect(() => {
-    if (!isTopBarVisible || isSidebarOpen || isReaderSettingsOpen || isPointerOverTopBar || isMapHUDOpen || isVocabModalOpen) {
+    if (!isTopBarVisible || isScrubbing || isSidebarOpen || isReaderSettingsOpen || isPointerOverTopBar || isMapHUDOpen || isVocabModalOpen) {
       cancelTopBarHide();
       return;
     }
     scheduleTopBarHide();
     return cancelTopBarHide;
-  }, [isTopBarVisible, isSidebarOpen, isReaderSettingsOpen, isPointerOverTopBar, isMapHUDOpen, isVocabModalOpen, scheduleTopBarHide, cancelTopBarHide]);
+  }, [isTopBarVisible, isScrubbing, isSidebarOpen, isReaderSettingsOpen, isPointerOverTopBar, isMapHUDOpen, isVocabModalOpen, scheduleTopBarHide, cancelTopBarHide]);
 
   // Automatically hide reader top bar when Cartography HUD or Vocabulary Review modal opens
   useEffect(() => {
@@ -2879,7 +2880,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     <div 
       ref={setReaderContainerNode} 
       data-controls-visible={isTopBarVisible}
-      className={`premium-reader ${isFocusMode ? 'premium-reader--focus-mode' : ''} ${cursorHidden ? 'premium-reader--cursor-hidden' : ''}`} 
+      className={`premium-reader ${isAndroid ? 'android-epub' : ''} ${isFocusMode ? 'premium-reader--focus-mode' : ''} ${cursorHidden ? 'premium-reader--cursor-hidden' : ''}`}
       onClick={handleContainerClick} 
       onDoubleClick={handleContainerDoubleClick}
       onContextMenu={handleContextMenu}
@@ -3382,132 +3383,21 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         </div>
       )}
 
-      {/* Android Bottom Quick Bar */}
-      {isAndroid && !isFocusMode && (() => {
-        const totalChapters = Math.max(1, metadata?.total_chapters ?? 1);
-        const activeChapterIdx = androidScrubIndex ?? currentIndex;
-        const scrubPct = totalChapters > 1 ? (activeChapterIdx / (totalChapters - 1)) * 100 : 100;
-        const isDarkReaderTheme = readingSettings.theme === 'dark' || readingSettings.theme === 'black' || readingSettings.theme === 'paper-dark';
-        return (
-          <div
-            className={`premium-android-bottom-bar ${isTopBarVisible ? '' : 'premium-android-bottom-bar--hidden'}`}
-          >
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums shrink-0 bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)]">
-                  Ch. {activeChapterIdx + 1} / {totalChapters}
-                </span>
-                <span className="truncate text-[11.5px] font-medium text-[var(--text-secondary)]">
-                  {chapterSubtitle}
-                </span>
-              </div>
-              {typeof progressPercentage === 'number' && progressPercentage > 0 && (
-                <span className="shrink-0 text-[11px] font-bold tabular-nums text-[var(--text-primary)]">
-                  {Math.round(progressPercentage)}%
-                </span>
-              )}
-            </div>
-
-            <input
-              type="range"
-              min={0}
-              max={Math.max(0, totalChapters - 1)}
-              value={activeChapterIdx}
-              aria-label="Chapter scrubber"
-              style={{ '--scrub-progress': `${scrubPct}%` } as React.CSSProperties}
-              onPointerDown={() => { isAndroidScrubbingRef.current = true; }}
-              onChange={(e) => {
-                const nextIdx = Number(e.target.value);
-                setAndroidScrubIndex(nextIdx);
-                if (!isAndroidScrubbingRef.current) {
-                  void loadChapter(nextIdx);
-                  setAndroidScrubIndex(null);
-                }
-              }}
-              onPointerUp={() => {
-                isAndroidScrubbingRef.current = false;
-                if (androidScrubIndex !== null) {
-                  void loadChapter(androidScrubIndex);
-                  setAndroidScrubIndex(null);
-                }
-              }}
-              onTouchEnd={() => {
-                isAndroidScrubbingRef.current = false;
-                if (androidScrubIndex !== null) {
-                  void loadChapter(androidScrubIndex);
-                  setAndroidScrubIndex(null);
-                }
-              }}
-              onMouseUp={() => {
-                isAndroidScrubbingRef.current = false;
-                if (androidScrubIndex !== null) {
-                  void loadChapter(androidScrubIndex);
-                  setAndroidScrubIndex(null);
-                }
-              }}
-              className="premium-android-scrubber w-full mb-2.5"
-            />
-
-            <div className="grid grid-cols-5 gap-1 pt-1.5 border-t border-[color-mix(in_srgb,var(--ui-border)_55%,transparent)]">
-              <button
-                type="button"
-                onClick={() => void prevChapter(true)}
-                disabled={currentIndex <= 0}
-                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] disabled:opacity-35 transition-all"
-                aria-label="Previous chapter"
-              >
-                <ChevronLeft className="w-[17px] h-[17px]" />
-                <span className="text-[10.5px] font-medium leading-none">Prev</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setSidebarTab('toc')}
-                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
-                aria-label="Table of Contents"
-              >
-                <List className="w-[17px] h-[17px]" />
-                <span className="text-[10.5px] font-medium leading-none">Contents</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setQuickSettingsOpen(true)}
-                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
-                aria-label="Typography settings"
-              >
-                <span className="font-serif font-bold text-[15px] leading-[17px] text-[var(--ui-focus)]">Aa</span>
-                <span className="text-[10.5px] font-medium leading-none">Display</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => useReadingSettings.getState().toggleTheme()}
-                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] transition-all"
-                aria-label="Toggle theme"
-              >
-                {isDarkReaderTheme ? (
-                  <Sun className="w-[17px] h-[17px]" />
-                ) : (
-                  <Moon className="w-[17px] h-[17px]" />
-                )}
-                <span className="text-[10.5px] font-medium leading-none">Theme</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void nextChapter()}
-                disabled={metadata ? currentIndex >= metadata.total_chapters - 1 : false}
-                className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] rounded-xl text-[var(--text-primary)] active:scale-95 active:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] disabled:opacity-35 transition-all"
-                aria-label="Next chapter"
-              >
-                <ChevronRight className="w-[17px] h-[17px]" />
-                <span className="text-[10.5px] font-medium leading-none">Next</span>
-              </button>
-            </div>
-          </div>
-        );
-      })()}
+      {isAndroid && !isFocusMode && (
+        <AndroidReaderControls
+          visible={isTopBarVisible}
+          current={currentIndex}
+          total={metadata?.total_chapters || toc.length || 1}
+          dark={theme === 'dark' || theme === 'black' || theme === 'paper-dark'}
+          onPrevious={() => prevChapter(true)}
+          onNext={nextChapter}
+          onContents={() => setSidebarTab('toc')}
+          onDisplay={() => setQuickSettingsOpen(true)}
+          onTheme={readingSettings.toggleTheme}
+          onSeek={index => void loadChapter(index)}
+          onScrubbing={setScrubbing}
+        />
+      )}
 
       {/* Reading Progress Indicator with dynamic Kindle-style pacing */}
       <ReadingProgressIndicator

@@ -1,3 +1,4 @@
+import { LibraryMatches } from '@/components/library/LibraryMatches'
 import { cn } from "@/lib/utils"
 import { motion } from "framer-motion"
 import { IconBooks, IconManga, IconSearch, IconFilter } from "@/components/icons/ShioriIcons"
@@ -29,10 +30,8 @@ export function MobileStickyHeader({ searchQuery, onSearchChange, onOpenAdvanced
   const [searchFocused, setSearchFocused] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // Sync external changes (derived state: adjust during render, per React docs)
-  if (searchQuery !== undefined && searchQuery !== internalValue) {
-    setInternalValue(searchQuery)
-  }
+  // Accept external resets without discarding keystrokes during the debounce.
+  useEffect(() => { setInternalValue(searchQuery || '') }, [searchQuery])
 
   // Debounce the callback to parent
   useEffect(() => {
@@ -147,6 +146,8 @@ export function MobileStickyHeader({ searchQuery, onSearchChange, onOpenAdvanced
 
       {/* Search Input */}
       <div
+        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setSearchFocused(false) }}
+        onKeyDown={e => { if (e.key === 'Escape') { setSearchFocused(false); inputRef.current?.blur() } }}
         className={cn(
           'relative flex items-center h-10 w-full rounded-ui-full transition-all duration-300 ease-out',
           searchFocused
@@ -167,7 +168,7 @@ export function MobileStickyHeader({ searchQuery, onSearchChange, onOpenAdvanced
           value={internalValue}
           onChange={(e) => setInternalValue(e.target.value)}
           onFocus={() => setSearchFocused(true)}
-          onBlur={() => setSearchFocused(false)}
+          onClick={() => setSearchFocused(true)}
           placeholder={`Search ${currentDomain === 'books' ? 'Books' : 'Manga'}…`}
           className={cn(
             'w-full h-full pl-10 pr-9 rounded-ui-full',
@@ -175,6 +176,7 @@ export function MobileStickyHeader({ searchQuery, onSearchChange, onOpenAdvanced
             'focus:outline-none caret-primary'
           )}
         />
+      {searchFocused && <LibraryMatches value={internalValue} dismiss={() => { setSearchFocused(false); setInternalValue(''); onSearchChange(''); inputRef.current?.blur() }} />}
         {internalValue && (
           <button
             type="button"

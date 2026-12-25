@@ -320,7 +320,7 @@ function ShelfCard({
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-44 p-1.5 rounded-2xl bg-popover text-popover-foreground border border-border shadow-2xl z-[150]">
-                {onEdit && !isFavorite && !shelf.isSmart && (
+                {onEdit && !isFavorite && (
                   <DropdownMenuItem
                     onClick={onEdit}
                     className="flex items-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl cursor-pointer hover:bg-muted"
@@ -338,7 +338,7 @@ function ShelfCard({
                     <span>Add Books</span>
                   </DropdownMenuItem>
                 )}
-                {onDelete && !isFavorite && !shelf.isSmart && (
+                {onDelete && !isFavorite && (
                   <>
                     <DropdownMenuSeparator className="my-1 bg-border/50" />
                     <DropdownMenuItem
@@ -870,8 +870,8 @@ export function ShelfGrid({
                   shelf={shelf}
                   covers={shelfCovers[shelf.id!] || []}
                   onClick={() => onSelectShelf(shelf)}
-                  onEdit={onEditShelf && shelf.shelfType !== 'favorites' && !shelf.isSmart ? () => onEditShelf(shelf) : undefined}
-                  onDelete={onDeleteShelf && shelf.shelfType !== 'favorites' && !shelf.isSmart ? () => onDeleteShelf(shelf) : undefined}
+                  onEdit={onEditShelf && shelf.shelfType !== 'favorites' ? () => onEditShelf(shelf) : undefined}
+                  onDelete={onDeleteShelf && shelf.shelfType !== 'favorites' ? () => onDeleteShelf(shelf) : undefined}
                   onAddBooks={onAddBooks && !shelf.isSmart ? () => onAddBooks(shelf) : undefined}
                   delay={idx}
                 />

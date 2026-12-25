@@ -23,6 +23,16 @@ interface CreateShelfDialogProps {
   parentId?: number | null;
 }
 
+const presets = [
+  ['Currently reading', 'reading_status', 'equals', 'reading'],
+  ['Finished books', 'reading_status', 'equals', 'completed'],
+  ['Added in the last 30 days', 'added_date', 'in_last_days', '30'],
+  ['Four stars and up', 'rating', 'greater_than', '3'],
+  ['Part of a series', 'series', 'is_not_empty', ''],
+].map(([label, field, operator, value]) => ({
+  label, rules: JSON.stringify([{ field, operator, value, matchType: 'all' }]),
+}))
+
 const ESSENTIAL_ICONS = [
   { id: 'bookopen', icon: BookOpen, label: 'Books' },
   { id: 'folder', icon: FolderOpen, label: 'Shelf' },
@@ -39,6 +49,16 @@ export const CreateShelfDialog = ({
   const [description, setDescription] = useState('');
   const [icon, setIcon] = useState('bookopen');
   const [shelfType, setShelfType] = useState<'regular' | 'books' | 'manga' | 'mixed' | 'shelf'>('mixed');
+  const [rules, setRules] = useState('');
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (!open || !rules) return;
+    let current = true;
+    setCount(null);
+    void api.previewSmartShelf(rules).then(n => { if (current) setCount(n); })
+      .catch(() => { if (current) setCount(-1); });
+    return () => { current = false; };
+  }, [open, rules]);
   const [loading, setLoading] = useState(false);
   const [errors, setErrors] = useState<{ name?: string }>({});
 
@@ -49,6 +69,7 @@ export const CreateShelfDialog = ({
   useEffect(() => {
     if (open) {
       if (editShelf) {
+        setRules(editShelf.isSmart ? editShelf.smartRules || '' : '');
         setName(editShelf.name);
         setDescription(editShelf.description || '');
         setIcon(editShelf.icon || 'bookopen');
@@ -60,6 +81,7 @@ export const CreateShelfDialog = ({
   }, [open, editShelf]);
 
   const resetForm = () => {
+    setRules('');
     setName('');
     setDescription('');
     setIcon('bookopen');
@@ -83,12 +105,12 @@ export const CreateShelfDialog = ({
       const shelfData = {
         name: name.trim(),
         description: description.trim() || null,
-        parent_id: parentId ?? null,
-        is_smart: false,
-        smart_rules: null,
+        parent_id: editShelf?.parentId ?? parentId ?? null,
+        is_smart: Boolean(rules),
+        smart_rules: rules || null,
         icon: icon || null,
-        color: null,
-        shelf_type: shelfType,
+        color: editShelf?.color ?? null,
+        shelf_type: rules ? "mixed" : shelfType,
       };
 
       if (editShelf && editShelf.id !== undefined) {
@@ -115,7 +137,7 @@ export const CreateShelfDialog = ({
         <Dialog.Overlay className="dialog-overlay fixed inset-0 z-[200] bg-black/60 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0" />
         <Dialog.Content
           aria-describedby={undefined}
-          className="fixed left-[50%] top-[50%] z-[200] w-[90vw] max-w-[420px] translate-x-[-50%] translate-y-[-50%] bg-card/95 backdrop-blur-2xl p-6 shadow-2xl border border-border/60 rounded-3xl duration-200 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%] data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]"
+          className="fixed inset-x-0 bottom-0 z-[210] w-full max-h-[92dvh] overflow-y-auto bg-card p-5 pb-[calc(1.25rem+env(safe-area-inset-bottom))] shadow-lg border rounded-t-2xl sm:rounded-xl sm:bottom-auto sm:left-1/2 sm:top-1/2 sm:max-w-[420px] sm:-translate-x-1/2 sm:-translate-y-1/2"
         >
           {/* Header */}
           <div className="flex items-center justify-between pb-3 border-b border-border/40">
@@ -183,7 +205,25 @@ export const CreateShelfDialog = ({
               </div>
             </div>
 
-            {/* Content Type Segmented Switcher */}
+            {(!editShelf || editShelf.isSmart) && (
+              <label className="block text-sm font-medium">
+                Shelf membership
+                <select value={rules} onChange={e => setRules(e.target.value)}
+                  className="mt-1 block w-full min-h-11 rounded-lg px-3 bg-background border text-sm">
+                  {!editShelf && <option value="">Choose books manually</option>}
+                  {editShelf?.isSmart && !presets.some(p => p.rules === editShelf.smartRules) &&
+                    <option value={editShelf.smartRules}>Keep existing rules</option>}
+                  <optgroup label="Smart shelves">
+                    {presets.map(p => <option key={p.label} value={p.rules}>{p.label}</option>)}
+                  </optgroup>
+                </select>
+                {rules && <span role="status" className="block text-xs font-normal text-muted-foreground mt-2">
+                  {count === null ? 'Checking library…' : count < 0 ? 'Preview unavailable' :
+                    `${count} matching ${count === 1 ? 'item' : 'items'}. Updates automatically across books and manga.`}
+                </span>}
+              </label>
+            )}
+            {!rules && !editShelf && (
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-foreground">Type</label>
               <div className="grid grid-cols-3 gap-1 p-1 bg-secondary/60 border border-border/50 rounded-2xl">
@@ -215,6 +255,7 @@ export const CreateShelfDialog = ({
               </div>
             </div>
 
+            )}
             {/* Description (Optional) */}
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-muted-foreground">Description (Optional)</label>
@@ -241,7 +282,7 @@ export const CreateShelfDialog = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="px-5 py-2 rounded-2xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-extrabold shadow-md shadow-primary/25 transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                className="px-5 min-h-11 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-extrabold shadow-md shadow-primary/25 transition-all hover:scale-[1.02] active:scale-[0.98] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{loading ? 'Saving...' : editShelf ? 'Save Changes' : 'Create Shelf'}</span>

@@ -1,4 +1,6 @@
-import React, { useState, useRef, useMemo, useEffect } from 'react';
+import { DailyGoal } from './DailyGoal'
+import { LibraryMatches } from '@/components/library/LibraryMatches'
+import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Search,
@@ -35,7 +37,7 @@ import { usePreferencesStore } from '@/store/preferencesStore';
 import type { Book, ReadingProgress } from '@/lib/tauri';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { proxyExternalCover, cn } from '@/lib/utils';
-import type { GroupedItem, SeriesGroup } from '@/hooks/useGroupedLibrary';
+import type { GroupedItem } from '@/hooks/useGroupedLibrary';
 import { AndroidBookDeepDive } from './AndroidBookDeepDive';
 import { IconBooks, IconManga } from '@/components/icons/ShioriIcons';
 
@@ -79,14 +81,8 @@ export interface AndroidHomePageProps {
   domain: DomainView;
   groupedContinueReading: GroupedItem[];
   groupedRecentlyAdded: GroupedItem[];
-  groupedRecommended: GroupedItem[];
-  groupedFavorites: GroupedItem[];
-  groupedCompleted: GroupedItem[];
-  libraryStats: { total_books: number; total_manga: number; total_size_bytes: number } | null;
   progressMap: Record<number, ReadingProgress>;
-  libraryBooks: Book[];
   onOpenBook: (book: Book) => void;
-  onViewSeries?: (series: SeriesGroup) => void;
   onViewRSS: () => void;
   searchQuery?: string;
   onSearchChange?: (query: string) => void;
@@ -100,14 +96,8 @@ export function AndroidHomePage({
   domain,
   groupedContinueReading,
   groupedRecentlyAdded,
-  groupedRecommended,
-  groupedFavorites,
-  groupedCompleted,
-  libraryStats,
   progressMap,
-  libraryBooks,
   onOpenBook,
-  onViewSeries,
   onViewRSS,
   searchQuery = '',
   onSearchChange = () => {},
@@ -163,45 +153,9 @@ export function AndroidHomePage({
     }
   };
 
-  // Trending Books for horizontal card row (Top Section)
-  const trendingItems = useMemo(() => {
-    const pool = [...groupedRecommended, ...groupedFavorites, ...groupedRecentlyAdded];
-    if (pool.length === 0 && libraryBooks.length > 0) {
-      return libraryBooks.slice(0, 10).map((b) => ({ type: 'book' as const, data: b }));
-    }
-    const seen = new Set<number>();
-    const deduplicated: GroupedItem[] = [];
-    for (const item of pool) {
-      const book = extractBookFromItem(item);
-      if (book.id && !seen.has(book.id)) {
-        seen.add(book.id);
-        deduplicated.push(item);
-      }
-    }
-    return deduplicated.slice(0, 10);
-  }, [groupedRecommended, groupedFavorites, groupedRecentlyAdded, libraryBooks]);
-
-  // Recently Played for vertical list (Middle Section)
-  const recentlyPlayedItems = useMemo(() => {
-    const pool = [...groupedContinueReading, ...groupedRecentlyAdded, ...groupedFavorites];
-    if (pool.length === 0 && libraryBooks.length > 0) {
-      return libraryBooks.slice(0, 8).map((b) => ({ type: 'book' as const, data: b }));
-    }
-    const seen = new Set<number>();
-    const deduplicated: GroupedItem[] = [];
-    for (const item of pool) {
-      const book = extractBookFromItem(item);
-      if (book.id && !seen.has(book.id)) {
-        seen.add(book.id);
-        deduplicated.push(item);
-      }
-    }
-    return deduplicated.slice(0, 6);
-  }, [groupedContinueReading, groupedRecentlyAdded, groupedFavorites, libraryBooks]);
-
-  // Active book for the floating quick-resume player bar
-  const activeBookItem = groupedContinueReading[0] || recentlyPlayedItems[0] || null;
-  const activeBook = activeBookItem ? extractBookFromItem(activeBookItem) : (libraryBooks[0] || null);
+  const resumeItems = groupedContinueReading.slice(0, 8);
+  const recentItems = groupedRecentlyAdded.slice(0, 6);
+  const activeBook = resumeItems.length ? extractBookFromItem(resumeItems[0]) : null;
 
   const handleOpenDeepDive = (item: GroupedItem) => {
     const book = extractBookFromItem(item);
@@ -249,7 +203,7 @@ export function AndroidHomePage({
               {currentDomain === 'books' && (
                 <motion.div
                   layoutId="android-home-domain-indicator"
-                  className="absolute inset-0 rounded-full bg-gradient-to-b from-primary via-primary to-primary/90 shadow-[0_2px_8px_rgba(0,0,0,0.22),0_1px_3px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.25)] border-t border-white/20 ring-1 ring-primary/30 z-0"
+                  className="absolute inset-0 rounded-full bg-primary"
                   transition={{ type: 'spring', stiffness: 480, damping: 36 }}
                 />
               )}
@@ -272,7 +226,7 @@ export function AndroidHomePage({
               {currentDomain === 'manga_comics' && (
                 <motion.div
                   layoutId="android-home-domain-indicator"
-                  className="absolute inset-0 rounded-full bg-gradient-to-b from-primary via-primary to-primary/90 shadow-[0_2px_8px_rgba(0,0,0,0.22),0_1px_3px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.25)] border-t border-white/20 ring-1 ring-primary/30 z-0"
+                  className="absolute inset-0 rounded-full bg-primary"
                   transition={{ type: 'spring', stiffness: 480, damping: 36 }}
                 />
               )}
@@ -356,7 +310,7 @@ export function AndroidHomePage({
                 type="text"
                 value={localSearch}
                 onChange={(e) => setLocalSearch(e.target.value)}
-                placeholder="Search titles, authors, genres..."
+                placeholder="Books, authors, shelves, notes…"
                 className="w-full h-11 pl-10 pr-10 rounded-2xl bg-card border border-border/60 text-sm font-medium text-foreground placeholder:text-muted-foreground/70 focus:outline-none focus:ring-2 focus:ring-primary/30 shadow-xs"
               />
               {localSearch && (
@@ -370,28 +324,29 @@ export function AndroidHomePage({
                 </button>
               )}
             </div>
+            <LibraryMatches inline value={localSearch} dismiss={() => { setLocalSearch(''); setIsSearchOpen(false) }} />
           </motion.form>
         )}
       </AnimatePresence>
 
-      {/* ── 2. TRENDING BOOKS (HORIZONTAL CARD CAROUSEL ROW) ── */}
+      <div className="px-5"><DailyGoal /></div>
       <section className="mt-2">
         <div className="px-5 mb-2.5 flex items-center justify-between">
-          <h2 className="text-xs sm:text-sm font-black tracking-wider uppercase text-foreground/80">
-            Trending Books
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">
+            Continue Reading
           </h2>
           <button
             type="button"
-            onClick={onViewLibrary}
+            onClick={() => onFilterCollection('reading')}
             className="text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
           >
             See All
           </button>
         </div>
 
-        {trendingItems.length > 0 ? (
+        {resumeItems.length > 0 ? (
           <div className="flex items-center gap-3.5 px-5 overflow-x-auto no-scrollbar scrollbar-none [&::-webkit-scrollbar]:hidden pb-2 pt-1">
-            {trendingItems.map((item) => {
+            {resumeItems.map((item) => {
               const book = extractBookFromItem(item);
               const coverUrl = getCoverUrl(book.cover_path);
               const progress = book.id ? progressMap[book.id] : undefined;
@@ -399,7 +354,7 @@ export function AndroidHomePage({
                 <div
                   key={book.id || book.uuid}
                   onClick={() => handleOpenDeepDive(item)}
-                  className="w-[142px] sm:w-[158px] aspect-[2/3] shrink-0 rounded-[20px] overflow-hidden relative shadow-lg shadow-black/15 border border-border/40 bg-card cursor-pointer group active:scale-[0.98] transition-transform"
+                  className="w-[142px] sm:w-[158px] aspect-[2/3] shrink-0 rounded-lg overflow-hidden relative shadow-sm border border-border/40 bg-card cursor-pointer group active:scale-[0.98] transition-transform"
                 >
                   {coverUrl ? (
                     <img
@@ -408,14 +363,14 @@ export function AndroidHomePage({
                       className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />
                   ) : (
-                    <div className="w-full h-full p-4 flex flex-col justify-between bg-gradient-to-br from-card via-muted to-card">
+                    <div className="w-full h-full p-4 flex flex-col justify-between bg-muted">
                       <BookOpen className="w-8 h-8 text-primary/50" />
                       <span className="text-xs font-bold line-clamp-3">{book.title}</span>
                     </div>
                   )}
 
                   {/* Realistic book spine shadow on left edge */}
-                  <div className="absolute inset-y-0 left-0 w-3 bg-gradient-to-r from-black/40 via-black/10 to-transparent pointer-events-none rounded-l-[20px]" />
+
 
                   {/* Top-left format badge */}
                   <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md text-[9px] font-black text-white uppercase tracking-wider border border-white/15 pointer-events-none shadow-xs">
@@ -459,29 +414,29 @@ export function AndroidHomePage({
         ) : (
           <div className="px-5 py-6 mx-5 rounded-2xl bg-card/60 border border-border/60 text-center">
             <BookOpen className="w-8 h-8 text-muted-foreground/40 mx-auto mb-2" />
-            <p className="text-xs text-muted-foreground">No books available yet.</p>
+            <p className="text-xs text-muted-foreground">Start a book to pick it up here.</p>
           </div>
         )}
       </section>
 
-      {/* ── 3. RECENTLY PLAYED (VERTICAL EDITORIAL LIST) ── */}
+
       <section className="mt-5">
         <div className="px-5 mb-1.5 flex items-center justify-between">
-          <h2 className="text-xs sm:text-sm font-black tracking-wider uppercase text-foreground/80">
-            Recently Played
+          <h2 className="text-lg font-semibold tracking-tight text-foreground">
+            Recently Added
           </h2>
           <button
             type="button"
-            onClick={() => onFilterCollection('reading')}
+            onClick={onViewLibrary}
             className="text-xs font-semibold text-muted-foreground hover:text-foreground cursor-pointer transition-colors"
           >
             See All
           </button>
         </div>
 
-        {recentlyPlayedItems.length > 0 ? (
+        {recentItems.length > 0 ? (
           <div className="px-4 flex flex-col gap-1">
-            {recentlyPlayedItems.map((item) => {
+            {recentItems.map((item) => {
               const book = extractBookFromItem(item);
               const coverUrl = getCoverUrl(book.cover_path);
               const author = getItemAuthor(item);
@@ -507,7 +462,7 @@ export function AndroidHomePage({
                         <BookOpen className="w-5 h-5 text-primary/60" />
                       </div>
                     )}
-                    <div className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/35 to-transparent pointer-events-none" />
+
                     {progress && progress.progressPercent > 0 && (
                       <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60 pointer-events-none">
                         <div
@@ -661,7 +616,7 @@ export function AndroidHomePage({
           </div>
         ) : (
           <div className="px-5 py-4 mx-5 rounded-2xl bg-card/60 border border-border/60 text-center">
-            <p className="text-xs text-muted-foreground">No recent books yet.</p>
+            <p className="text-xs text-muted-foreground">New additions will appear here.</p>
           </div>
         )}
       </section>

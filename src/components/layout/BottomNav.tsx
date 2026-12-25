@@ -254,8 +254,9 @@ function NavButton({
       type="button"
       onClick={onClick}
       aria-label={label}
+      aria-current={isActive ? 'page' : undefined}
       className={cn(
-        "relative flex flex-col items-center justify-center h-full w-full gap-1 transition-all duration-200 active:scale-90 cursor-pointer select-none py-1.5",
+        "relative flex flex-col items-center justify-center h-full w-full gap-1 transition-colors duration-150 cursor-pointer select-none py-1.5",
         isActive ? "text-primary" : "text-muted-foreground/75 hover:text-foreground"
       )}
     >
@@ -264,18 +265,7 @@ function NavButton({
         {icon}
       </div>
 
-      {/* Subtle Dot Indicator Matching Reference */}
-      <div className="h-1 flex items-center justify-center">
-        {isActive ? (
-          <motion.span
-            layoutId="bottomNavDot"
-            transition={{ type: "spring", stiffness: 480, damping: 32 }}
-            className="w-1.5 h-1.5 rounded-full bg-primary"
-          />
-        ) : (
-          <span className="w-1.5 h-1.5 rounded-full opacity-0 pointer-events-none" />
-        )}
-      </div>
+      <span className="text-[11px] font-medium leading-none">{label}</span>
     </button>
   )
 }

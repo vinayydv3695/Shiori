@@ -1452,6 +1452,10 @@ export const api = {
   },
 
   // Shelfs
+  async searchShelfNames(query: string): Promise<Shelf[]> {
+    return invoke("search_shelf_names", { query })
+  },
+
   async getShelfs(): Promise<Shelf[]> {
     return invoke("get_shelves")
   },

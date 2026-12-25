@@ -486,7 +486,7 @@ impl ReaderService {
             FROM annotations a
             JOIN annotations_fts fts ON a.id = fts.rowid
             JOIN books b ON a.book_id = b.id
-            WHERE annotations_fts MATCH ?1
+            WHERE annotations_fts MATCH ?1 AND b.in_trash = 0
               AND (?2 IS NULL OR a.book_id = ?2)
               AND (?3 IS NULL OR a.type = ?3)
               AND (?4 IS NULL OR a.category_id = ?4)

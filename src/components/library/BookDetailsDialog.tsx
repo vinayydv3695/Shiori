@@ -213,10 +213,10 @@ export const BookDetailsDialog = ({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay fixed inset-0 bg-black/60 backdrop-blur-xl z-[200] transition-all data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 duration-200" />
+        <Dialog.Overlay className="dialog-overlay fixed inset-0 bg-black/45 z-[200] transition-all data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 duration-200" />
         <Dialog.Content 
           aria-describedby={undefined} 
-          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[92vw] max-w-xl md:max-w-4xl lg:max-w-5xl max-h-[90vh] md:h-[680px] lg:h-[720px] md:max-h-[85vh] bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col md:flex-row overflow-hidden focus:outline-none transition-all duration-200 max-md:left-0 max-md:right-0 max-md:top-auto max-md:bottom-0 max-md:translate-x-0 max-md:translate-y-0 max-md:w-full max-md:max-w-full max-md:max-h-[92dvh] max-md:rounded-b-none max-md:rounded-t-[26px] max-md:border-x-0 max-md:border-b-0 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 md:data-[state=closed]:zoom-out-95 md:data-[state=open]:zoom-in-95 md:data-[state=closed]:slide-out-to-left-1/2 md:data-[state=closed]:slide-out-to-top-[48%] md:data-[state=open]:slide-in-from-left-1/2 md:data-[state=open]:slide-in-from-top-[48%] max-md:data-[state=open]:slide-in-from-bottom max-md:data-[state=closed]:slide-out-to-bottom"
+          className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-28px)] sm:w-[92vw] max-w-xl md:max-w-4xl lg:max-w-5xl max-h-[90vh] md:h-[680px] lg:h-[720px] md:max-h-[85vh] bg-card text-card-foreground border border-border/80 rounded-3xl shadow-2xl z-[210] flex flex-col md:flex-row overflow-hidden focus:outline-none transition-all duration-200 max-md:left-0 max-md:right-0 max-md:top-auto max-md:bottom-0 max-md:translate-x-0 max-md:translate-y-0 max-md:w-full max-md:max-w-full max-md:max-h-[92dvh] max-md:rounded-b-none max-md:rounded-t-2xl max-md:pb-[env(safe-area-inset-bottom)] max-md:border-x-0 max-md:border-b-0 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 md:data-[state=closed]:zoom-out-95 md:data-[state=open]:zoom-in-95 md:data-[state=closed]:slide-out-to-left-1/2 md:data-[state=closed]:slide-out-to-top-[48%] md:data-[state=open]:slide-in-from-left-1/2 md:data-[state=open]:slide-in-from-top-[48%] max-md:data-[state=open]:slide-in-from-bottom max-md:data-[state=closed]:slide-out-to-bottom"
           style={{ backgroundColor: 'hsl(var(--card))', opacity: 1 }}
         >
           {/* Mobile Bottom Sheet Handle */}
@@ -353,7 +353,7 @@ export const BookDetailsDialog = ({
                   {onRead && (
                     <Button
                       size="lg"
-                      className="w-full max-w-[280px] sm:max-w-[320px] mx-auto rounded-2xl text-sm lg:text-base font-bold h-12 shadow-lg shadow-primary/25 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all cursor-pointer"
+                      className="w-full max-w-[280px] sm:max-w-[320px] mx-auto rounded-lg text-sm lg:text-base font-semibold h-12 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2.5 active:scale-[0.98] transition-all cursor-pointer"
                       onClick={() => { onOpenChange(false); onRead(); }}
                     >
                       <BookOpen className="w-5 h-5" />
@@ -466,11 +466,11 @@ export const BookDetailsDialog = ({
                     {onRead && (
                       <Button 
                         size="lg" 
-                        className="w-full rounded-2xl text-xs sm:text-sm font-bold h-11 shadow-lg shadow-primary/25 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer" 
+                        className="w-full rounded-lg text-sm font-semibold h-12 bg-primary text-primary-foreground hover:bg-primary/90 flex items-center justify-center gap-2 active:scale-[0.98] transition-all cursor-pointer"
                         onClick={() => { onOpenChange(false); onRead(); }}
                       >
                         <BookOpen className="w-4 h-4" /> 
-                        <span>Read Now</span>
+                        <span>{readingProgress && readingProgress > 0 ? 'Continue Reading' : 'Read Now'}</span>
                       </Button>
                     )}
 
@@ -645,7 +645,7 @@ export const BookDetailsDialog = ({
                         <FileText className="w-3.5 h-3.5 text-primary" />
                         <span>Synopsis & Notes</span>
                       </div>
-                      <div className="text-xs sm:text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap bg-muted/30 border border-border/60 p-4 rounded-2xl max-h-56 overflow-y-auto custom-scrollbar">
+                      <div className="text-xs sm:text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap bg-muted/30 border border-border/60 p-4 rounded-lg">
                         {book.notes}
                       </div>
                     </div>

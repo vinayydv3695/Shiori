@@ -6,12 +6,11 @@ export function tryExtractSeries(title: string): string | null {
   const cached = seriesExtractCache.get(title);
   if (cached !== undefined) return cached;
 
-  // Matches titles like "Harry Potter 1 - Harry Potter and the Sorcerer's Stone"
-  // Mirroring the backend Rust MANGA_VOLUME_REGEX
-  const seriesRegex = /^(?:\[[^\]]+\]\s*)?(.*?)\s*[-_#]?\s*(?:Vol\.?|Volume|v|Bk\.?|Book|Ch\.?|Chapter|Ep\.?|Episode|#)?\s*(\d+(?:\.\d+)?)\s*(?:\((?:Digital|Scan|Web)?\s*\)?\s*)?(?:\((?:\d{4})\))?.*$/i;
-  
-  const match = title.match(seriesRegex);
-  const result = (match && match[1].trim()) ? match[1].trim() : null;
+  // A bare number inside a title or a publication year is not a volume.
+  const clean = title.replace(/^\[[^\]]+\]\s*/, '').trim()
+  const explicit = clean.match(/^(.+?)(?:[\s:–—_-]+|(?=#))(?:vol(?:ume)?\.?|v|bk\.?|book|ch(?:apter)?\.?|ep(?:isode)?\.?|#)\s*\d+(?:\.\d+)?\b/i)
+  const numbered = clean.match(/^(.+?)[\s_-]+\d{1,3}(?:\.\d+)?(?:\s*[-–—:]\s+.+|\s*\((?:digital|scan|web)\))?$/i)
+  const result = (explicit || numbered)?.[1].trim() || null
 
   if (seriesExtractCache.size >= MAX_EXTRACT_CACHE) {
     seriesExtractCache.clear();
@@ -36,7 +35,7 @@ import { useMemo } from 'react'
 import type { Book } from '@/lib/tauri'
 import { compareBooksNatural } from '@/lib/seriesSorting'
 
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
 
 export interface SeriesGroup {
   id: string
@@ -72,34 +71,39 @@ export function groupBooksBySeries(
   }
 
   const seriesMap = new Map<string, Book[]>()
-  const standaloneBooks: Book[] = []
+  const order: (Book | string)[] = []
 
   for (let i = 0; i < books.length; i++) {
     const book = books[i]
     const series = extractSeriesTitle(book)
     if (series) {
-      let list = seriesMap.get(series)
+      const key = series.toLowerCase().replace(/\s+/g, " ")
+      let list = seriesMap.get(key)
       if (!list) {
         list = []
-        seriesMap.set(series, list)
+        seriesMap.set(key, list)
+        order.push(key)
       }
       list.push(book)
     } else {
-      standaloneBooks.push(book)
+      order.push(book)
     }
   }
 
   const groupedItems: GroupedItem[] = []
 
-  const sortedSeries = Array.from(seriesMap.entries()).sort((a, b) => collator.compare(a[0], b[0]))
-  for (let i = 0; i < sortedSeries.length; i++) {
-    const [seriesTitle, seriesBooks] = sortedSeries[i]
-    
-    if (seriesBooks.length <= 1) {
-      standaloneBooks.push(...seriesBooks)
+  // Keep the user's library sort order. Sort only the volumes inside each group.
+  for (const entry of order) {
+    if (typeof entry !== 'string') {
+      groupedItems.push({ type: 'book', data: entry })
       continue
     }
-
+    const seriesBooks = seriesMap.get(entry)!
+    if (seriesBooks.length === 1) {
+      groupedItems.push({ type: 'book', data: seriesBooks[0] })
+      continue
+    }
+    const seriesTitle = extractSeriesTitle(seriesBooks[0])!
     seriesBooks.sort((a, b) => compareBooksNatural(a, b, 'chapter_asc'))
 
     const authorsSet = new Set<string>()
@@ -140,10 +144,6 @@ export function groupBooksBySeries(
         publisher: firstBook?.publisher,
       }
     })
-  }
-
-  for (let i = 0; i < standaloneBooks.length; i++) {
-    groupedItems.push({ type: 'book', data: standaloneBooks[i] })
   }
 
   return groupedItems

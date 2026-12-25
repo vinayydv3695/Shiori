@@ -152,6 +152,7 @@ macro_rules! generate_shiori_handlers {
             commands::rendering::get_pdf_file_size,
             commands::rendering::read_pdf_range,
             commands::shelves::get_shelves,
+            commands::shelves::search_shelf_names,
             commands::shelves::get_shelf,
             commands::shelves::create_shelf,
             commands::shelves::update_shelf,

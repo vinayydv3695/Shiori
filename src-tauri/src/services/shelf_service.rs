@@ -19,6 +19,18 @@ pub struct ShelfService;
 impl ShelfService {
     // ==================== Shelf CRUD ====================
 
+    // Avoid evaluating every smart shelf to populate typeahead.
+    pub fn search_names(conn: &Connection, query: &str) -> Result<Vec<Shelf>> {
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, parent_id, is_smart, smart_rules, icon, color,
+                    shelf_type, sort_order, created_at, updated_at
+             FROM shelves WHERE instr(lower(name), lower(?1)) > 0
+             ORDER BY instr(lower(name), lower(?1)), name COLLATE NOCASE LIMIT 4",
+        )?;
+        let rows = stmt.query_map([query.trim()], Self::shelf_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn get_shelves(conn: &Connection) -> Result<Vec<Shelf>> {
         let mut stmt = conn.prepare(
             "SELECT c.id, c.name, c.description, c.parent_id, c.is_smart, c.smart_rules, c.icon, c.color, 
@@ -462,7 +474,7 @@ impl ShelfService {
                     b.online_metadata_fetched, b.metadata_source, b.metadata_last_sync, b.anilist_id,
                     b.is_favorite, b.reading_status, b.domain, b.is_wishlist, b.in_trash, b.deleted_at
              FROM books b
-             WHERE {}
+             WHERE b.in_trash = 0 AND ({})
              ORDER BY b.title ASC",
             where_sql
         );
@@ -924,4 +936,22 @@ mod tests {
         assert_eq!(r0.children[0].children.len(), 1);
         assert_eq!(r0.children[0].children[0].name, "Grandchild-0");
     }
+}
+
+#[test]
+fn smart_membership_changes_without_manual_assignment() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = crate::db::Database::new(temp.path().join("library.db")).unwrap();
+    let conn = db.get_connection().unwrap();
+    let rules = r#"[{"field":"reading_status","operator":"equals","value":"reading","matchType":"all"}]"#;
+    let shelf = ShelfService::create_shelf(&conn, "Reading 100%", None, None, true,
+        Some(rules), None, None, Some("mixed")).unwrap();
+    let matches = ShelfService::search_names(&conn, "READING 100%").unwrap();
+    assert_eq!(matches[0].id, shelf.id);
+    assert!(ShelfService::search_names(&conn, "_").unwrap().is_empty());
+    conn.execute_batch("INSERT INTO books(uuid,title,file_path,file_format,reading_status)
+        VALUES ('sample','Sample','sample.epub','epub','reading');").unwrap();
+    assert_eq!(ShelfService::preview_smart_shelf(&conn, rules).unwrap(), 1);
+    conn.execute("UPDATE books SET in_trash=1", []).unwrap();
+    assert_eq!(ShelfService::preview_smart_shelf(&conn, rules).unwrap(), 0);
 }

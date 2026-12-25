@@ -1,3 +1,4 @@
+import { LibraryMatches } from '@/components/library/LibraryMatches'
 /**
  * PremiumTopbar — Shiori Redesign v3.3
  *
@@ -65,13 +66,14 @@ interface PremiumTopbarProps {
 
 // ─── Command Search Input ─────────────────────────────
 interface SearchBarProps {
+  local: boolean
   onSearch?: (query: string) => void
   currentDomain: DomainView
   value?: string
   placeholder?: string
 }
 
-const SearchBar = ({ onSearch, currentDomain, value: controlledValue, placeholder }: SearchBarProps) => {
+const SearchBar = ({ local, onSearch, currentDomain, value: controlledValue, placeholder }: SearchBarProps) => {
   const [internalValue, setInternalValue] = useState(controlledValue || '')
   const [focused, setFocused] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -103,6 +105,22 @@ const SearchBar = ({ onSearch, currentDomain, value: controlledValue, placeholde
 
   return (
     <div
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false) }}
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          setFocused(false)
+          inputRef.current?.focus()
+          inputRef.current?.blur()
+        }
+        if (!local || !['ArrowDown', 'ArrowUp'].includes(e.key)) return
+        const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="region"] button'))
+        if (!buttons.length) return
+        e.preventDefault()
+        const index = buttons.indexOf(e.target as HTMLButtonElement)
+        const next = index + (e.key === 'ArrowDown' ? 1 : -1)
+        if (next < 0 || next >= buttons.length) inputRef.current?.focus()
+        else buttons[next].focus()
+      }}
       className={cn(
         'relative flex items-center h-11 transition-all duration-300 ease-out rounded-2xl select-none',
         focused
@@ -123,10 +141,12 @@ const SearchBar = ({ onSearch, currentDomain, value: controlledValue, placeholde
         value={internalValue}
         onChange={(e) => setValue(e.target.value)}
         onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-        placeholder={placeholder ?? `Search ${currentDomain === 'books' ? 'Books' : 'Manga & Comics'}...`}
+        onClick={() => setFocused(true)}
+        aria-label={local ? 'Search books, authors, shelves and notes' : placeholder}
+        placeholder={local ? 'Search books, authors, shelves and notes…' : placeholder ?? `Search ${currentDomain === 'books' ? 'Books' : 'Manga & Comics'}...`}
         className="w-full h-full pl-10 pr-16 rounded-xl bg-transparent text-xs sm:text-sm text-foreground placeholder:text-muted-foreground/70 focus:outline-none caret-primary"
       />
+      {local && focused && <LibraryMatches value={internalValue} dismiss={() => { setFocused(false); setInternalValue(''); onSearch?.(''); inputRef.current?.blur() }} />}
       {internalValue ? (
         <button
           type="button"
@@ -328,6 +348,7 @@ export function PremiumTopbar({
         {/* ── ZONE 2: Center Search Bar ── */}
         <div className="flex-1 max-w-2xl px-2 min-w-0 transition-all duration-200">
           <SearchBar
+            local={currentView === 'home' || currentView === 'library' || currentView === 'shelves'}
             onSearch={onSearch}
             currentDomain={currentDomain}
             value={searchValue}

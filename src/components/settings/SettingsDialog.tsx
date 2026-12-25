@@ -174,6 +174,8 @@ const ALL_SETTINGS: SettingDefinition[] = [
   { label: 'Metadata Fetch Policy', description: 'How to fetch book metadata', tab: 'general', section: 'Library' },
   { label: 'Auto-fetch Cover Images', description: 'Download covers when missing', tab: 'general', section: 'Library' },
   { label: 'Enable Recycle Bin', description: 'Move deleted items to trash (kept for 7 days)', tab: 'general', section: 'Library' },
+  { label: 'Auto-Group Series Volumes', description: 'Group books and manga by series', tab: 'manga-reading', section: 'Library Organization' },
+  { label: 'Sync history', description: 'Restore positions and notes from daily backups', tab: 'companion', section: 'Wi-Fi Sync' },
   { label: 'Daily Reading Goal', description: 'Daily reading target in minutes', tab: 'general', section: 'Library' },
   { label: 'Translation Target Language', description: 'Language for text translation', tab: 'general', section: 'Translation' },
   { label: 'Font Family', description: 'Book reader font', tab: 'book-reading', section: 'Font Settings' },
@@ -254,41 +256,22 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
     }
   }, [open])
 
-  const matchingTabs = useMemo(() => {
-    if (!searchQuery.trim()) return null
-    const query = searchQuery.toLowerCase()
-    const tabs = new Set<SettingsTab>()
-    ALL_SETTINGS.forEach((setting) => {
-      if (
-        setting.label.toLowerCase().includes(query) ||
-        setting.description?.toLowerCase().includes(query) ||
-        setting.section.toLowerCase().includes(query)
-      ) {
-        tabs.add(setting.tab)
-      }
+  const matchedSettings = useMemo(() => {
+    const words = searchQuery.trim().toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+    if (!words.length) return null
+    return ALL_SETTINGS.filter(setting => {
+      const text = [setting.label, setting.description, setting.section, setting.tab].join(' ').toLowerCase()
+      return words.every(word => text.includes(word))
     })
-    return tabs
   }, [searchQuery])
-
-  const isSettingVisible = (label: string, description?: string, section?: string): boolean => {
-    if (!searchQuery.trim()) return true
-    const query = searchQuery.toLowerCase()
-    return (
-      label.toLowerCase().includes(query) ||
-      (description?.toLowerCase().includes(query) ?? false) ||
-      (section?.toLowerCase().includes(query) ?? false)
-    )
-  }
-
-  const isSectionVisible = (sectionName: string, settings: string[]): boolean => {
-    if (!searchQuery.trim()) return true
-    const query = searchQuery.toLowerCase()
-    if (sectionName.toLowerCase().includes(query)) return true
-    return settings.some(s => s.toLowerCase().includes(query))
-  }
+  const matchingTabs = matchedSettings && new Set(matchedSettings.map(setting => setting.tab))
+  const isSettingVisible = (label: string, _description?: string, section?: string) =>
+    !matchedSettings || matchedSettings.some(s => s.label === label || s.section === section && s.section.toLowerCase().includes(searchQuery.trim().toLowerCase()))
+  const isSectionVisible = (sectionName: string, settings: string[]) =>
+    !matchedSettings || matchedSettings.some(s => s.section === sectionName || settings.includes(s.label))
 
   const visibleTabSet = matchingTabs
-  const activeTabIsVisible = !visibleTabSet || visibleTabSet.has(activeTab) || activeTab === 'about'
+  const activeTabIsVisible = !visibleTabSet || visibleTabSet.has(activeTab)
   const selectedTab = activeTabIsVisible
     ? activeTab
     : ((visibleTabSet?.values().next().value as SettingsTab | undefined) ?? 'general')
@@ -308,8 +291,25 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
   ]
 
   const filteredTabs = matchingTabs
-    ? tabs.filter(tab => matchingTabs.has(tab.id) || tab.id === 'about')
+    ? tabs.filter(tab => matchingTabs.has(tab.id))
     : tabs
+
+  const matchingLabels = (tab: SettingsTab) => matchedSettings?.filter(s => s.tab === tab)
+    .map(s => s.label).slice(0, 3).join(' · ')
+  const shortcuts = !matchedSettings && (
+    <div className="flex flex-wrap gap-2 px-2 py-2">
+      {['Daily Reading Goal', 'Font Size', 'Wi-Fi Sync', 'Auto-Group Series Volumes'].map(label => (
+        <button key={label} type="button" className="text-xs text-primary rounded-lg border px-3 min-h-10 hover:bg-muted"
+          onClick={() => {
+            const setting = ALL_SETTINGS.find(s => s.label === label)
+            if (!setting) return
+            setSearchQuery(label)
+            setActiveTab(setting.tab)
+            if (isMobile) setMobileView('detail')
+          }}>{label}</button>
+      ))}
+    </div>
+  )
 
   const selectedTabObj = tabs.find(t => t.id === selectedTab)
 
@@ -432,6 +432,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
             {/* ── 3. MOBILE CATEGORY LIST ── */}
             {isMobile && mobileView === 'root' ? (
               <div className="flex-1 overflow-y-auto custom-scrollbar px-4 sm:px-6 py-4 space-y-3 pb-28">
+                {shortcuts}
                 {filteredTabs.length > 0 ? (
                   filteredTabs.map((tab) => (
                     <button
@@ -450,6 +451,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                         </div>
                         <span className="text-[15px] sm:text-base font-semibold text-foreground tracking-tight truncate">
                           {tab.name}
+                          {matchedSettings && <span className="block text-xs font-normal text-muted-foreground whitespace-normal">{matchingLabels(tab.id)}</span>}
                         </span>
                       </div>
                     </button>
@@ -509,6 +511,8 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                   </div>
                 </div>
 
+                {shortcuts}
+                {matchedSettings?.length === 0 && <p role="status" className="p-4 text-sm">No matching settings.</p>}
                 {/* Sidebar Categories List */}
                 <Tabs.List className="flex-1 overflow-y-auto custom-scrollbar p-2.5 space-y-1 flex flex-col">
                   {filteredTabs.map((tab) => {
@@ -531,7 +535,9 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                         )}>
                           <tab.icon className="w-4 h-4 stroke-[2]" />
                         </div>
-                        <span className="truncate">{tab.name}</span>
+                        <span className="min-w-0">{tab.name}
+                          {matchedSettings && <span className="block text-xs font-normal text-muted-foreground">{matchingLabels(tab.id)}</span>}
+                        </span>
                       </Tabs.Trigger>
                     );
                   })}
@@ -579,13 +585,13 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                   animate="show"
                   exit="hidden"
                   variants={{
-                    hidden: { opacity: 0, x: isMobile ? 50 : 0, y: isMobile ? 0 : 10, filter: 'blur(4px)' },
+                    hidden: { opacity: 0 },
                     show: { 
                       opacity: 1, 
                       x: 0,
                       y: 0, 
                       filter: 'blur(0px)',
-                      transition: { duration: 0.2, staggerChildren: 0.05, delayChildren: 0.05 } 
+                      transition: { duration: 0.12 }
                     }
                   }}
                   className="flex-1 p-4 md:p-8 pb-32 md:pb-12 overflow-y-auto custom-scrollbar"

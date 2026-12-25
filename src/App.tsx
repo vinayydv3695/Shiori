@@ -1,3 +1,4 @@
+import { OpenSearchResult } from './components/library/openSearchResult'
 import { useEffect, useState, lazy, Suspense, useCallback, startTransition } from "react"
 import { ViewRouter } from "./components/ViewRouter"
 import { Layout } from "./components/layout/Layout"
@@ -286,6 +287,7 @@ function App() {
     return (
       <>
         <DevBanner />
+        <OpenSearchResult.Provider value={handleOpenBook}>
         <Layout
           onOpenSettings={() => dialogs.setSettingsDialogOpen(true)}
           onOpenShortcuts={() => dialogs.setShortcutsDialogOpen(true)}
@@ -312,10 +314,10 @@ function App() {
         <AnimatePresence mode="wait">
           <motion.div
             key={currentView}
-            initial={{ opacity: 0, y: 10, scale: 0.995 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -8, scale: 0.995 }}
-            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            initial={false}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.1 }}
             className="w-full h-full"
           >
             <ViewRouter
@@ -335,6 +337,7 @@ function App() {
           </motion.div>
         </AnimatePresence>
       </Layout>
+      </OpenSearchResult.Provider>
 
       <ToastContainer />
       {/* Global Dialogs */}

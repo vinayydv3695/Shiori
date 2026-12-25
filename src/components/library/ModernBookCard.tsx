@@ -366,7 +366,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
         animationDelay: `${animationDelay}ms`
       }}
       className={cn(
-        'group relative flex flex-col rounded-xl max-md:rounded-ui-xl overflow-hidden',
+        'group relative flex flex-col rounded-lg overflow-hidden',
         'bg-card border border-border/40',
         'cursor-pointer select-none',
         'transition-transform duration-300 ease-out',
@@ -374,7 +374,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
         visible && 'animate-card-in',
         isSelected
           ? 'ring-2 ring-primary border-primary shadow-[0_8px_30px_rgba(var(--primary),0.4)]'
-          : 'shadow-lg dark:shadow-[0_8px_20px_rgba(0,0,0,0.8)] ring-1 ring-black/10 dark:ring-white/10 hover:shadow-2xl hover:shadow-primary/20 dark:hover:shadow-primary/10 hover:-translate-y-1.5 hover:ring-black/20 dark:hover:ring-white/20',
+          : 'shadow-sm ring-1 ring-border hover:ring-primary/50',
         isManga && !isSelected && 'ring-[color-mix(in_srgb,var(--manga-accent,#ec4899)_40%,transparent)] hover:ring-[color-mix(in_srgb,var(--manga-accent,#ec4899)_80%,transparent)]',
       )}
     >
@@ -394,12 +394,12 @@ export const PremiumBookCard = memo(function PremiumBookCard({
               onError={() => setImgError(true)}
               className={cn(
                 'absolute inset-0 w-full h-full object-cover bg-muted',
-                'transition-all duration-500 ease-out group-hover:scale-105',
+                'transition-opacity duration-150',
                 imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-[1.02]',
               )}
             />
             {/* Premium Inner Sheen / Glare */}
-            <div className="absolute inset-0 bg-gradient-to-tr from-transparent via-white/0 to-white/30 pointer-events-none mix-blend-overlay opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
+
             <div className="absolute inset-0 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.1)] dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)] pointer-events-none z-20" />
           </>
         )}
@@ -500,7 +500,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
             <AppTooltip content={parsedTitle.fullFormattedTitle} side="top" className="max-w-xs text-center">
               <h3
                 className={cn(
-                  'font-bold leading-snug text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]',
+                  'font-semibold leading-snug text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]',
                   book.file_format === 'online-manga' ? 'line-clamp-1 text-[12px]' : 'line-clamp-2',
                   book.file_format !== 'online-manga' && coverSize === 'small' && 'text-[11px]',
                   book.file_format !== 'online-manga' && coverSize === 'medium' && 'text-xs sm:text-sm',

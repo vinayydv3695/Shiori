@@ -8,6 +8,12 @@ use tauri::State;
 // ==================== Shelf CRUD Commands ====================
 
 #[tauri::command]
+pub fn search_shelf_names(query: String, state: State<AppState>) -> Result<Vec<Shelf>> {
+    let conn = state.db.get_connection()?;
+    ShelfService::search_names(&conn, &query)
+}
+
+#[tauri::command]
 pub fn get_shelves(state: State<AppState>) -> Result<Vec<Shelf>> {
     let conn = state.db.get_connection()?;
     ShelfService::get_shelves(&conn)
@@ -64,7 +70,7 @@ pub fn update_shelf(
     icon: Option<String>,
     color: Option<String>,
     state: State<AppState>,
-) -> Result<()> {
+) -> Result<Shelf> {
     validate::require_positive_id(id, "id")?;
     validate::require_non_empty(&name, "name")?;
     validate::require_max_length(&name, 500, "name")?;
@@ -84,7 +90,8 @@ pub fn update_shelf(
         smart_rules.as_deref(),
         icon.as_deref(),
         color.as_deref(),
-    )
+    )?;
+    ShelfService::get_shelf(&conn, id)
 }
 
 #[tauri::command]

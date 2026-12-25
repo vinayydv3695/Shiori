@@ -1,5 +1,4 @@
 import React from 'react';
-import { motion } from 'framer-motion';
 import { PlayCircle, BookOpen, Layers } from 'lucide-react';
 import type { Book, ReadingProgress } from '@/lib/tauri';
 import type { SeriesGroup } from '@/hooks/useGroupedLibrary';
@@ -45,35 +44,13 @@ export function FeaturedContinueCard({
   };
 
   return (
-    <motion.div
-      initial={{ opacity: 0, x: 20 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ duration: 0.5, delay: 0.1 }}
-      className="relative flex flex-col justify-end h-full min-h-[280px] rounded-2xl overflow-hidden cursor-pointer group border border-transparent shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_0_0_1px_hsl(var(--border)/0.4),0_8px_32px_rgba(0,0,0,0.3)] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_0_0_1px_hsl(var(--primary)/0.4),0_12px_40px_hsl(var(--primary)/0.15)] hover:-translate-y-[2px] transition-all duration-400 ease-[cubic-bezier(0.25,0.46,0.45,0.94)]"
-      onClick={handleClick}
-    >
-      {/* Background Image - Sharp & Crisp */}
-      <div className="absolute inset-0 bg-card z-0 overflow-hidden">
-        {coverUrl ? (
-          <img
-            src={coverUrl}
-            alt="Background"
-            decoding="async"
-            className="w-full h-full object-cover object-center opacity-75 group-hover:scale-105 transition-transform duration-700 ease-out"
-          />
-        ) : (
-          <div className="w-full h-full bg-gradient-to-br from-primary/15 to-accent/15" />
-        )}
-        {/* Contrast-tuned gradient overlay so background artwork remains vivid in both Sepia & Dark modes */}
-        <div className="absolute inset-0 bg-gradient-to-r from-background via-background/40 to-transparent pointer-events-none" />
-        <div className="absolute inset-0 bg-gradient-to-t from-background/70 via-transparent to-transparent pointer-events-none" />
-      </div>
-
+    <div className="flex flex-col justify-center h-full min-h-[280px] rounded-xl bg-card border cursor-pointer group hover:border-primary/40"
+      onClick={handleClick}>
       {/* Content */}
       <div className="relative z-10 p-6 flex flex-col gap-4">
         <div className="flex items-start gap-5">
           {/* Cover Thumbnail */}
-          <div className="w-20 h-28 flex-shrink-0 rounded-lg overflow-hidden shadow-2xl ring-1 ring-border/40 group-hover:-translate-y-1 transition-transform duration-300 bg-muted">
+          <div className="w-28 aspect-[2/3] shrink-0 rounded-md overflow-hidden shadow-sm bg-muted">
             {coverUrl ? (
               <img src={coverUrl} alt={title} decoding="async" className="w-full h-full object-cover" />
             ) : (
@@ -95,7 +72,7 @@ export function FeaturedContinueCard({
                 </span>
               )}
             </div>
-            <h2 className="text-xl font-black leading-tight line-clamp-2 text-foreground">
+            <h2 className="text-2xl font-semibold leading-tight line-clamp-2 text-foreground">
               {title}
             </h2>
             <p className="text-sm text-muted-foreground line-clamp-1">
@@ -108,20 +85,20 @@ export function FeaturedContinueCard({
         <div className="flex items-center gap-4 mt-2">
           <div className="flex-1 h-2 rounded-full bg-foreground/10 overflow-hidden relative">
             <div 
-              className="absolute top-0 left-0 h-full bg-gradient-to-r from-primary to-primary/60 shadow-[0_0_8px_hsl(var(--primary)/0.4)] rounded-full transition-all duration-500 ease-out"
+              className="absolute top-0 left-0 h-full bg-primary rounded-full transition-all duration-500 ease-out"
               style={{ width: `${clampedProgress}%` }}
             />
           </div>
           <span className="text-xs font-semibold text-foreground/80 min-w-[3ch]">
-            {Math.round(percent)}%
+            {Math.round(clampedProgress)}%
           </span>
           <button 
             onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleClick(); }}
-            className="flex items-center justify-center w-10 h-10 rounded-full bg-primary text-primary-foreground shadow-lg group-hover:bg-primary/90 group-hover:scale-105 transition-all">
-            <PlayCircle size={20} />
+            className="flex items-center justify-center px-4 gap-2 min-h-11 rounded-lg bg-primary text-primary-foreground group-hover:bg-primary/90 text-sm font-semibold">
+            <PlayCircle size={18} /> Resume
           </button>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }

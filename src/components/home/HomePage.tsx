@@ -1,3 +1,4 @@
+import { DailyGoal } from './DailyGoal'
 /**
  * HomePage — Shiori v3.0
  *
@@ -33,7 +34,6 @@ import { groupBooksBySeries, extractSeriesTitle, type GroupedItem, type SeriesGr
 import { parseVolumeOrChapterNumber } from '@/lib/seriesSorting'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
-const EMPTY_HOME_BOOKS: Book[] = []
 
 function getCoverUrl(path: string | null | undefined): string {
   if (!path) return '';
@@ -44,14 +44,6 @@ function getCoverUrl(path: string | null | undefined): string {
 }
 
 // ── Animation variants ───────────────────────────
-const containerVariants = {
-  hidden: { opacity: 0 },
-  show: {
-    opacity: 1,
-    transition: { staggerChildren: 0.08, delayChildren: 0.1 },
-  },
-}
-
 const itemVariants = {
   hidden: { opacity: 0, y: 20 },
   show: {
@@ -232,7 +224,6 @@ export function HomePage({
  const isMobile = useIsMobile();
   const [libraryStats, setLibraryStats] = useState<{total_books: number, total_manga: number, total_size_bytes: number} | null>(null);
   const favoriteBookIds = useLibraryStore(s => s.favoriteBookIds)
- const libraryBooks = useLibraryStore(s => isAndroid ? s.books : EMPTY_HOME_BOOKS)
   const currentDomain = useUIStore(state => state.currentDomain);
   const setCurrentView = useUIStore(state => state.setCurrentView);
   const [progressMap, setProgressMap] = useState<Record<number, ReadingProgress>>({})
@@ -265,9 +256,14 @@ export function HomePage({
  setLibraryStats(stats)
 
  // Apply one classifier consistently across the Home lists.
- const recent = (recentBooks as unknown as Book[]).filter(b =>
- domain === 'manga_comics' ? isMangaDomain(b) : !isMangaDomain(b)
- );
+      // Summaries omit authors and series. Hydrate a single bounded preview, preserving recency.
+      const recentIds = recentBooks.slice(0, 24).flatMap(b => b.id ? [b.id] : [])
+      const fullBooks = recentIds.length ? await api.getBooksByIds(recentIds).catch(() => []) : []
+      if (request !== homeRequest.current) return
+      const details = new Map(fullBooks.map(book => [book.id, book]))
+      const recent = recentBooks.slice(0, 24).map(b => details.get(b.id) ?? b as Book).filter(b =>
+        domain === 'manga_comics' ? isMangaDomain(b) : !isMangaDomain(b)
+      )
 
       // 2. Continue Reading (Reading Status)
  const domainReading = readingBooks.filter(b =>
@@ -289,7 +285,7 @@ export function HomePage({
       );
 
       // 5. Reading Progress Map
-      const bookIdsToFetch = [...domainReading, ...recent, ...domainFavs].slice(0, 50).map(b => b.id!);
+      const bookIdsToFetch = [...new Set([...domainReading, ...recent, ...domainFavs].map(b => b.id!))].slice(0, 50);
  const map: Record<number, ReadingProgress> = {};
       if (bookIdsToFetch.length > 0) {
         const batchResult = await api.getReadingProgressBatch(bookIdsToFetch);
@@ -304,7 +300,7 @@ export function HomePage({
       // 6. Batch State Updates
       setRecentlyAdded(recent);
       setContinueReading(domainReading);
-      setAllInProgress(readingBooks.length);
+      setAllInProgress(domainReading.length);
       setLastReadBooks(domainReading);
       setFavoriteBooks(domainFavs);
       setRecommendedBooks(domainRecommended);
@@ -322,7 +318,6 @@ export function HomePage({
  }, [loadHomeData]);
 
  useEffect(() => {
- if (isAndroid) return
  let timer: ReturnType<typeof setTimeout> | undefined
  let unlisten: (() => void) | undefined
  let cancelled = false
@@ -451,14 +446,8 @@ export function HomePage({
         domain={domain}
         groupedContinueReading={groupedContinueReading}
         groupedRecentlyAdded={groupedRecentlyAdded}
-        groupedRecommended={groupedRecommended}
-        groupedFavorites={groupedFavorites}
-        groupedCompleted={groupedCompleted}
-        libraryStats={libraryStats}
         progressMap={progressMap}
-        libraryBooks={libraryBooks}
         onOpenBook={handleOpenBook}
-        onViewSeries={onViewSeries}
         onViewRSS={onViewRSS}
         searchQuery={searchQuery}
         onSearchChange={onSearchChange}
@@ -506,9 +495,7 @@ export function HomePage({
   return (
     <motion.div
       className="home-bento-layout p-4 pt-0 md:p-6 max-w-[1400px] mx-auto"
-      variants={containerVariants}
-      initial="hidden"
-      animate="show"
+      initial={false}
     >
       <MobileStickyHeader 
         searchQuery={searchQuery} 
@@ -517,100 +504,10 @@ export function HomePage({
         hideThemeToggle={true}
       />
       
-      {/* ── COMPACT COLLECTIONS BAR ── */}
-      <div className={cn(
-        "mb-4 sm:mb-6 w-full",
-        isAndroid
-          ? "grid grid-cols-3 gap-1.5 p-0.5"
-          : "flex items-center flex-wrap sm:flex-nowrap sm:overflow-x-auto gap-2 sm:gap-3 p-0.5"
-      )}>
-        {/* Favorites */}
-        <motion.button 
-          type="button"
-          onClick={() => handleFilterCollection('favorites')}
-          whileHover={{ y: -1.5, scale: 1.02 }}
-          whileTap={{ y: 0.5, scale: 0.98 }}
-          transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-          className="group relative flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-card/85 hover:bg-card border border-border/70 hover:border-rose-500/40 text-muted-foreground hover:text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05),inset_0_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_4px_12px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_4px_16px_-4px_rgba(244,63,94,0.18)] transition-all duration-200 cursor-pointer select-none min-w-0"
-        >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-rose-500/10 text-rose-500 group-hover:bg-rose-500/20 group-hover:scale-105 transition-all shrink-0">
-            <Heart size={13} className="fill-rose-500/20 group-hover:fill-rose-500 transition-colors" />
-          </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 tabular-nums shrink-0">
-            {groupedFavorites.length}
-          </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
-            Favorites
-          </span>
-        </motion.button>
-
-        {/* Reading */}
-        <motion.button 
-          type="button"
-          onClick={() => handleFilterCollection('reading')}
-          whileHover={{ y: -1.5, scale: 1.02 }}
-          whileTap={{ y: 0.5, scale: 0.98 }}
-          transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-          className="group relative flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-card/85 hover:bg-card border border-border/70 hover:border-primary/40 text-muted-foreground hover:text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05),inset_0_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_4px_12px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_4px_16px_-4px_rgba(var(--primary),0.18)] transition-all duration-200 cursor-pointer select-none min-w-0"
-        >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-primary/10 text-primary group-hover:bg-primary/20 group-hover:scale-105 transition-all shrink-0">
-            <BookOpen size={13} />
-          </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 tabular-nums shrink-0">
-            {groupedContinueReading.length}
-          </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
-            Reading
-          </span>
-        </motion.button>
-
-        {/* Completed */}
-        <motion.button 
-          type="button"
-          onClick={() => handleFilterCollection('completed')}
-          whileHover={{ y: -1.5, scale: 1.02 }}
-          whileTap={{ y: 0.5, scale: 0.98 }}
-          transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-          className="group relative flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-card/85 hover:bg-card border border-border/70 hover:border-emerald-500/40 text-muted-foreground hover:text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05),inset_0_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_4px_12px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_4px_16px_-4px_rgba(16,185,129,0.18)] transition-all duration-200 cursor-pointer select-none min-w-0"
-        >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:scale-105 transition-all shrink-0">
-            <CheckCircle2 size={13} />
-          </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 tabular-nums shrink-0">
-            {groupedCompleted.length}
-          </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
-            Completed
-          </span>
-        </motion.button>
-
-        {/* On Hold (Always visible on desktop, hidden on Android) */}
-        {!isAndroid && (
-          <motion.button 
-            type="button"
-            onClick={() => handleFilterCollection('on_hold')}
-            whileHover={{ y: -1.5, scale: 1.02 }}
-            whileTap={{ y: 0.5, scale: 0.98 }}
-            transition={{ type: 'spring', stiffness: 450, damping: 25 }}
-            className="group relative flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-3.5 py-2 sm:py-2.5 rounded-2xl bg-card/85 hover:bg-card border border-border/70 hover:border-amber-500/40 text-muted-foreground hover:text-foreground shadow-[0_2px_8px_-2px_rgba(0,0,0,0.05),inset_0_1px_0_rgba(255,255,255,0.4)] dark:shadow-[0_4px_12px_-2px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.06)] hover:shadow-[0_4px_16px_-4px_rgba(245,158,11,0.18)] transition-all duration-200 cursor-pointer select-none min-w-0"
-          >
-            <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-amber-500/20 group-hover:scale-105 transition-all shrink-0">
-              <PauseCircle size={13} />
-            </div>
-            <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 tabular-nums shrink-0">
-              {groupedOnHold.length}
-            </span>
-            <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
-              On Hold
-            </span>
-          </motion.button>
-        )}
-      </div>
-
       {/* ── ROW 1: THE "NOW" ROW ── */}
       <div className="bento-row now-row">
         {groupedContinueReading.length > 0 ? (
-          <div className="bento-widget p-0 overflow-hidden flex flex-col h-full border-none bg-transparent">
+          <div className="min-w-0">
             {groupedContinueReading[0].type === 'series' ? (
               <FeaturedContinueCard 
                 series={groupedContinueReading[0].data} 
@@ -653,9 +550,10 @@ export function HomePage({
 
         <div className="bento-widget hidden md:flex flex-col">
           <div className="bento-widget-header">
-            <h2 className="bento-widget-title"><Activity size={18} /> Quick Stats</h2>
+            <h2 className="bento-widget-title"><Activity size={18} /> Reading overview</h2>
           </div>
-          <div className="flex flex-col gap-4 mt-2">
+          <div className="flex flex-col gap-2">
+            <DailyGoal />
             <div className="flex justify-between items-center p-3 rounded-xl bg-muted/30">
               <span className="text-muted-foreground font-medium text-sm">Total {domain === 'manga_comics' ? 'Manga' : 'Books'}</span>
               <span className="font-bold text-lg tabular-nums tracking-tight">{domain === 'manga_comics' ? (libraryStats?.total_manga || 0) : (libraryStats?.total_books || 0)}</span>
@@ -692,12 +590,90 @@ export function HomePage({
       </div>
 
       {/* ── ROW 2: ACTIVITY & DISCOVERY ── */}
+      {/* ── COMPACT COLLECTIONS BAR ── */}
+      <div className={cn(
+        "w-full",
+        isAndroid
+          ? "grid grid-cols-3 gap-1.5 p-0.5"
+          : "flex items-center flex-wrap sm:flex-nowrap sm:overflow-x-auto gap-2 sm:gap-3 p-0.5"
+      )}>
+        {/* Favorites */}
+        <motion.button
+          type="button"
+          onClick={() => handleFilterCollection('favorites')}
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+        >
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-rose-500/10 text-rose-500 group-hover:bg-rose-500/20 group-hover:scale-105 transition-all shrink-0">
+            <Heart size={13} className="fill-rose-500/20 group-hover:fill-rose-500 transition-colors" />
+          </div>
+          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 tabular-nums shrink-0">
+            {groupedFavorites.length}
+          </span>
+          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+            Favorites
+          </span>
+        </motion.button>
+
+        {/* Reading */}
+        <motion.button
+          type="button"
+          onClick={() => handleFilterCollection('reading')}
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+        >
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-primary/10 text-primary group-hover:bg-primary/20 group-hover:scale-105 transition-all shrink-0">
+            <BookOpen size={13} />
+          </div>
+          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 tabular-nums shrink-0">
+            {groupedContinueReading.length}
+          </span>
+          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+            Reading
+          </span>
+        </motion.button>
+
+        {/* Completed */}
+        <motion.button
+          type="button"
+          onClick={() => handleFilterCollection('completed')}
+          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+        >
+          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:scale-105 transition-all shrink-0">
+            <CheckCircle2 size={13} />
+          </div>
+          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 tabular-nums shrink-0">
+            {groupedCompleted.length}
+          </span>
+          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+            Completed
+          </span>
+        </motion.button>
+
+        {/* On Hold (Always visible on desktop, hidden on Android) */}
+        {!isAndroid && (
+          <motion.button
+            type="button"
+            onClick={() => handleFilterCollection('on_hold')}
+            className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-lg border bg-card hover:bg-muted text-foreground min-w-0"
+          >
+            <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-lg sm:rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-amber-500/20 group-hover:scale-105 transition-all shrink-0">
+              <PauseCircle size={13} />
+            </div>
+            <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 tabular-nums shrink-0">
+              {groupedOnHold.length}
+            </span>
+            <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+              On Hold
+            </span>
+          </motion.button>
+        )}
+      </div>
+
       <div className="bento-row activity-row">
         
-        {/* Jump Back In */}
+        {/* Continue Reading */}
         <div className="bento-widget hidden md:flex flex-col">
           <div className="bento-widget-header">
-            <h2 className="bento-widget-title"><Clock size={18} /> Jump Back In</h2>
+            <h2 className="bento-widget-title"><Clock size={18} /> Continue Reading</h2>
           </div>
           <div className="bento-widget-content">
             {groupedContinueReading.slice(1, 4).map((item) => {
@@ -750,10 +726,10 @@ export function HomePage({
           </div>
         </div>
 
-        {/* Recent Activity */}
+        {/* Recently Added */}
         <div className="bento-widget">
           <div className="bento-widget-header">
-            <h2 className="bento-widget-title"><History size={18} /> Recent Activity</h2>
+            <h2 className="bento-widget-title"><History size={18} /> Recently Added</h2>
           </div>
           <div className="bento-widget-content overflow-y-auto pr-2" style={{ maxHeight: '300px' }}>
             {groupedRecentlyAdded.slice(0, 5).map((item) => {

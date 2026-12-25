@@ -374,6 +374,9 @@ class MockBackendStore {
     }
 
     // Shelves & Tags
+    if (cmd === 'search_shelf_names') {
+      return INITIAL_SHELVES.filter(s => s.name.toLowerCase().includes(String(args.query).toLowerCase())).slice(0, 4);
+    }
     if (cmd === 'get_shelves' || cmd === 'get_collections') {
       return INITIAL_SHELVES;
     }

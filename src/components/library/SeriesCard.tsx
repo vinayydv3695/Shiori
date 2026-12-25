@@ -238,12 +238,12 @@ export const SeriesCard = memo(function SeriesCard({
               {/* Layer 1 (front cover) — the actual card */}
               <div
                 className={cn(
-                  "relative rounded-md overflow-hidden",
+                  "relative rounded-lg overflow-hidden",
                   "bg-card border border-border",
                   "transition-all duration-[150ms]",
                   effectiveIsSelected
                     ? "ring-2 ring-primary border-primary shadow-md"
-                    : "hover:border-border/80 hover:shadow-md hover:-translate-y-px",
+                    : "hover:border-primary/50",
                   "border-[color-mix(in_srgb,var(--manga-accent)_20%,transparent)]",
                 )}
               >
@@ -357,12 +357,12 @@ export const SeriesCard = memo(function SeriesCard({
                       'absolute bottom-0 left-0 right-0 z-20',
                       'flex flex-col justify-end',
                       'bg-gradient-to-t from-black/95 via-black/80 to-transparent',
-                      'px-2 pt-8 pb-2 rounded-b-[inherit]',
+                      'px-2.5 pt-5 pb-2 rounded-b-[inherit]',
                     )}>
                       <AppTooltip content={series.title} side="top" className="max-w-xs text-center">
                         <h3
                           className={cn(
-                            'font-bold leading-tight drop-shadow-sm text-white/95 line-clamp-2 text-sm',
+                            'font-semibold leading-snug drop-shadow-sm text-white line-clamp-2 text-xs sm:text-sm',
                           )}
                         >
                           {series.title}

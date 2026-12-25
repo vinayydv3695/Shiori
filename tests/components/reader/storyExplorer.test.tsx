@@ -1,3 +1,4 @@
+import { isTouchOnSelectionOrModal } from '@/lib/selectionLock';
 import { selectCharacter } from './selectCharacter'
 import { render, screen, fireEvent } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
@@ -29,3 +30,35 @@ it('filters the timeline and opens a shared passage for the chosen person', asyn
   fireEvent.click(screen.getByRole('button', { name: /Shared passage/ }));
   expect(jump).toHaveBeenCalledWith(2, 'Rem', quote);
 });
+
+it('keeps timeline filter taps inside the sidebar, including the portalled All characters option', async () => {
+  const jump = vi.fn()
+  const outside = vi.fn()
+  function readerGesture(event: React.SyntheticEvent) {
+    if (!isTouchOnSelectionOrModal(event.target as Element)) outside()
+  }
+  const scroll = Element.prototype.scrollIntoView
+  Element.prototype.scrollIntoView ??= () => {}
+  try {
+    render(
+      <div onClick={readerGesture} onTouchStart={readerGesture} onTouchEnd={readerGesture}>
+        <div className="premium-sidebar">
+          <StoryExplorer mode="timeline" data={data} jump={jump} />
+        </div>
+      </div>
+    )
+    for (const name of ['Rem', 'All characters']) {
+      fireEvent.click(screen.getByRole('combobox'))
+      const item = await screen.findByRole('option', {name})
+      fireEvent.touchStart(item)
+      fireEvent.touchEnd(item)
+      fireEvent.click(item)
+      expect(screen.getByRole('combobox')).toHaveTextContent(name)
+      expect(outside).not.toHaveBeenCalled()
+      expect(jump).not.toHaveBeenCalled()
+    }
+    expect(screen.getAllByText(/First mention/)).toHaveLength(2)
+  } finally {
+    Element.prototype.scrollIntoView = scroll
+  }
+})

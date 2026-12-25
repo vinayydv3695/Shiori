@@ -85,7 +85,8 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const loadPreview = useCallback(async () => {
+  const loadPreview = useCallback(async (signal: AbortSignal) => {
+    setExportData(null);
     setLoading(true);
     try {
       const backendFormat = (format === 'obsidian' || format === 'anki') ? 'json' : format;
@@ -95,6 +96,7 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
         include_book_info: true,
       });
 
+      if (signal.aborted) return;
       let finalContent = data.content;
       if (format === 'obsidian') {
         finalContent = formatForObsidian(data.content);
@@ -108,19 +110,22 @@ export function AnnotationExportDialog({ open, onOpenChange, bookId }: Annotatio
         format,
       });
     } catch (err) {
+      if (signal.aborted) return;
       useToastStore.getState().addToast({
         title: 'Failed to generate export preview',
         description: getErrorMessage(err),
         variant: 'error',
       });
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }, [format, bookId]);
 
   useEffect(() => {
     if (open) {
-      loadPreview();
+      const controller = new AbortController();
+      void loadPreview(controller.signal);
+      return () => controller.abort();
     }
   }, [open, loadPreview]);
 

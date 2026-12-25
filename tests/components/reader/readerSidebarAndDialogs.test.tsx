@@ -235,6 +235,7 @@ describe('Sidebar, ConversionProgress, and AnnotationExportDialog regressions', 
     await waitFor(() => {
       expect(mockApi.exportAnnotations).toHaveBeenCalledTimes(2);
     });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save to File' })).toBeEnabled());
     await act(async () => {
       fireEvent.click(screen.getByText('Save to File'));
     });
@@ -252,6 +253,7 @@ describe('Sidebar, ConversionProgress, and AnnotationExportDialog regressions', 
     await waitFor(() => {
       expect(mockApi.exportAnnotations).toHaveBeenCalledTimes(3);
     });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Save to File' })).toBeEnabled());
     await act(async () => {
       fireEvent.click(screen.getByText('Save to File'));
     });

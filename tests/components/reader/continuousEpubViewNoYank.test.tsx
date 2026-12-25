@@ -113,6 +113,20 @@ describe('ContinuousEpubView scroll yank prevention', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the reader’s new position when they scroll immediately after restoring a book', async () => {
+    render(<ContinuousEpubView bookId={101} metadata={metadata}
+      initialChapterIndex={0} initialScrollRatio={0.4} onChapterChange={vi.fn()}
+      widthClass="medium" isFocusMode={false} navigationKey={1} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    const scroll = vi.mocked(Element.prototype.scrollTo);
+    expect(scroll).toHaveBeenCalled();
+    const container = scroll.mock.contexts[0] as HTMLElement;
+    container.scrollTop = 250;
+    scroll.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
   it('does not call smooth scrollIntoView when IntersectionObserver updates initialChapterIndex via onChapterChange', async () => {
     const onChapterChange = vi.fn();
     const { container, rerender } = render(

@@ -320,8 +320,13 @@ export function ContinuousEpubView({
           // Allow some time for image loading but set immediately too
           const scrollTarget = el.offsetTop + (el.scrollHeight * initialScrollRatio);
           container.scrollTo({ top: scrollTarget, behavior: 'instant' });
+          const restoredTop = container.scrollTop;
           setTimeout(() => {
-            if (container) container.scrollTo({ top: el.offsetTop + (el.scrollHeight * initialScrollRatio), behavior: 'instant' });
+            // A delayed image can change chapter height. Never override a swipe.
+            if (containerRef.current !== container || !container.contains(el) ||
+                container.scrollTop !== restoredTop) return;
+            const corrected = el.offsetTop + el.scrollHeight * initialScrollRatio;
+            if (corrected !== scrollTarget) container.scrollTo({ top: corrected, behavior: 'instant' });
           }, 100);
         } else {
           el.scrollIntoView({ behavior: 'instant', block: 'start' });

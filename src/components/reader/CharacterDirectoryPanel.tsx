@@ -1,3 +1,4 @@
+import { SeriesMemory } from './SeriesMemory';
 import { StoryExplorer } from './StoryExplorer';
 import { useStoryBoundary, type StoryBoundary } from '@/lib/storyBoundary';
 import { storyTimeline, type StoryEvent } from '@/lib/storyEvidence';
@@ -770,7 +771,7 @@ function ReadCharacters({
   const characters = current.characters;
   const evidenceFor = (name: string) => storyTimeline(current)
     .filter(event => !event.introduction && event.names.includes(name)).slice(-3).reverse();
-  const [viewMode, setViewMode] = useState<'list' | 'network' | 'timeline' | 'family'>('list');
+  const [viewMode, setViewMode] = useState<'list' | 'network' | 'timeline' | 'family' | 'series'>('list');
   const [isGraphFullscreen, setIsGraphFullscreen] = useState(false);
   const [bookTitle, setBookTitle] = useState<string>(initialBookTitle || '');
   const [isLoading, setIsLoading] = useState(false);
@@ -844,10 +845,10 @@ function ReadCharacters({
   return (
     <div className="premium-sidebar-panel space-y-3">
       <div className="grid grid-cols-2 gap-1 rounded-xl p-1 bg-[var(--bg-secondary)]">
-        {([['list','Characters'],['network','Relationship web'],['timeline','Timeline'],['family','Family tree']] as const).map(([id,label]) =>
+        {([['list','Characters'],['network','Relationship web'],['timeline','Timeline'],['family','Family tree'],['series','Series memory']] as const).map(([id,label]) =>
           <button key={id} type="button" aria-pressed={viewMode === id}
             onClick={() => { setViewMode(id); setIsGraphFullscreen(id === 'network'); }}
-            className="py-2 px-1 rounded-lg text-xs font-semibold text-[var(--text-secondary)] aria-pressed:bg-[var(--bg-elevated)] aria-pressed:text-[var(--ui-focus)]">
+            className="last:col-span-2 py-2 px-1 rounded-lg text-xs font-semibold text-[var(--text-secondary)] aria-pressed:bg-[var(--bg-elevated)] aria-pressed:text-[var(--ui-focus)]">
             {label}
           </button>)}
       </div>
@@ -886,6 +887,8 @@ function ReadCharacters({
       )}
       {!isLoading && (viewMode === 'timeline' || viewMode === 'family') &&
         <StoryExplorer key={viewMode} mode={viewMode} data={current} jump={onNavigateToFirstMention} />}
+      {!isLoading && viewMode === 'series' &&
+        <SeriesMemory id={bookId} current={current} boundary={boundary} jump={onNavigateToFirstMention} />}
       {/* Mode 1: Interactive Relationship Network Launcher */}
       {viewMode === 'network' && (
         <div className="p-4 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] shadow-2xs space-y-3.5 text-center my-1">

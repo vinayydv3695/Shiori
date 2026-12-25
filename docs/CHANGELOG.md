@@ -1,3 +1,22 @@
+# Release Notes (v1.0.48)
+
+## Series memory
+
+- In the EPUB reader, open Characters → Series memory. Review passages from earlier EPUBs in the same series marked completed. Set the series name and volume number in book metadata first.
+- Follow returning characters, compare shared scenes across volumes, link alternate names and keep personal notes on this device. Names are estimates. You can undo links.
+- Current-book evidence stops before the visible page when the layout supports it. Earlier books marked completed are treated as fully read.
+- Recaps work offline. With local Ollama enabled, you can ask it to select highlights from the displayed excerpts.
+
+## Reading, library and sync
+
+- Save reader profiles, return from reference jumps, and keep your place when images load.
+- Search the local library, use smart shelf presets and reconnect paired devices over Wi-Fi.
+
+## Online books and manga
+
+- See source health, retry interrupted transfers and open imported chapters offline. Gutenberg can fall back to its own catalog.
+- Opt into in-app manga update alerts or download the next numbered chapter when opening a chapter. Some providers require browser verification or may be unavailable.
+
 # Release Notes (v1.0.47)
 
 ## Reader characters and catch-up

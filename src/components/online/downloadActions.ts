@@ -5,7 +5,7 @@ import type { DownloadProgress } from '@/store/onlineDownloadStore';
 export async function openImportedBook(path: string): Promise<boolean> {
   try {
     const [book] = await api.getBooksByPaths([path]);
-    if (book?.id) {
+    if (book?.id && !book.in_trash) {
       window.dispatchEvent(new CustomEvent('open-book', { detail: { bookId: book.id } }));
       return true;
     }

@@ -34,6 +34,20 @@ describe('managed book download lifecycle', () => {
     expect(useOnlineDownloadStore.getState().downloads['md5-id'].status).toBe('completed');
   });
 
+  it('retains partial pages on cancellation and ignores late events after an error', () => {
+    const store = useOnlineDownloadStore.getState();
+    const current = () => useOnlineDownloadStore.getState().downloads.ch;
+    store.registerDownload('ch', 'Chapter', 'pages', true);
+    const progress = handlers.get('online-manga-download-progress')!;
+    progress({ payload: { chapter_id: 'ch', pages_downloaded: 5, total_pages: 9 } });
+    store.finishChapterFailure('ch', 'cancelled', true);
+    expect(current()).toMatchObject({ status: 'cancelled', downloaded_bytes: 5, total_bytes: 9 });
+    store.registerDownload('ch', 'Chapter', 'pages', true);
+    store.finishChapterFailure('ch', 'offline', false);
+    progress({ payload: { chapter_id: 'ch', pages_downloaded: 8, total_pages: 9 } });
+    expect(current()).toMatchObject({ status: 'error', error: 'offline' });
+  });
+
   it('keeps a chapter importing until confirmed and ignores late page events', () => {
     const store = useOnlineDownloadStore.getState();
     const current = () => useOnlineDownloadStore.getState().downloads.ch;

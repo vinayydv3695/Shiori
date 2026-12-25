@@ -1,3 +1,5 @@
+import { nextChapter, seriesKey, useMangaFollowStore } from '@/store/mangaFollowStore';
+import { sourceMessage } from '@/lib/onlineReliability';
 import { canSkipBrowseFailure, needsCfVerification } from "./browseFailure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
@@ -60,7 +62,6 @@ import { MangaDownloadDock } from "./MangaDownloadDock";
 import { MangaDownloadOptionsDialog } from "./MangaDownloadOptionsDialog";
 import {
   buildChapterDownloadTitle,
-  countChapterStatuses,
   extractChapterVolume,
   type ChapterDownloadStatus,
   type ChapterDownloadStatusMap,
@@ -262,7 +263,7 @@ export function OnlineMangaView() {
   );
 
   const mangaSources = useMemo(
-    () => sources.filter((source) => source.kind === "manga"),
+    () => sources.filter((source) => source.kind === "manga" && source.id !== "nyaa"),
     [sources],
   );
   const enabledSources = useMemo(
@@ -292,7 +293,8 @@ export function OnlineMangaView() {
 
   const reportPluginError = useCallback(
     (sourceId: string | null | undefined, message: string) => {
-      setPluginError(message);
+      if (sourceId && !/cancel/i.test(message)) useSourceHealthStore.getState().recordFailure(sourceId, 'error');
+      setPluginError(sourceMessage(message));
       if (needsCfVerification(message)) {
         setCfVerifyUrl(getCfVerifyUrl(sourceId, getSourceWebsite(sourceId)));
       } else {
@@ -362,6 +364,10 @@ export function OnlineMangaView() {
 
   const [browseInitialized, setBrowseInitialized] = useState(false);
 
+  const activeChapterDownloads = useRef(new Map<string, {
+    chapterTitle: string; chapterIndex: number; totalChapters: number;
+    progress: number; total: number;
+  }>());
   const [downloadProgress, setDownloadProgress] = useState<{
     chapterTitle: string;
     progress: number;
@@ -372,6 +378,25 @@ export function OnlineMangaView() {
   const importedChapters = useRef(new Map<string, string>());
   const [chapterDownloadStatus, setChapterDownloadStatus] =
     useState<ChapterDownloadStatusMap>({});
+  const detailRequest = useRef(0);
+  const restoreOffline = useCallback(async (source: string, content: string, request: number) => {
+    const paths = useMangaFollowStore.getState().series[seriesKey(source, content)]?.paths;
+    if (!paths) return;
+    try {
+      const books = await api.getBooksByPaths(Object.values(paths));
+      if (detailRequest.current !== request) return;
+      const available = new Set(books.filter(book => !book.in_trash).map(book => book.file_path));
+      const statuses: ChapterDownloadStatusMap = {};
+      for (const [id, path] of Object.entries(paths)) {
+        if (!available.has(path)) continue;
+        importedChapters.current.set(id, path);
+        statuses[id] = 'done';
+      }
+      setChapterDownloadStatus(prev => ({ ...statuses, ...prev }));
+    } catch (error) {
+      logger.warn('Could not check offline chapters', error);
+    }
+  }, []);
   const [downloadOptionsOpen, setDownloadOptionsOpen] =
     useState(false);
 
@@ -382,15 +407,12 @@ export function OnlineMangaView() {
       pages_downloaded: number;
       total_pages: number;
     }>("online-manga-download-progress", (event) => {
-      setDownloadProgress((prev) => {
-        if (!prev) return null;
-        return {
-          ...prev,
-          chapterTitle: event.payload.chapter_title,
-          progress: event.payload.pages_downloaded,
-          total: event.payload.total_pages,
-        };
-      });
+      const { chapter_id, pages_downloaded, total_pages } = event.payload;
+      const current = activeChapterDownloads.current.get(chapter_id);
+      if (!current || total_pages <= 0) return;
+      const next = { ...current, progress: Math.min(pages_downloaded, total_pages), total: total_pages };
+      activeChapterDownloads.current.set(chapter_id, next);
+      setDownloadProgress(next);
     });
     return () => {
       unlisten.then((f) => f());
@@ -444,23 +466,6 @@ export function OnlineMangaView() {
 
   // Load browse data on mount or when active source changes
   useEffect(() => {
-    // Slice 8: background health warm-up — probe every source in parallel
-    // once per mount and record the results for badges. Never blocks paint.
-    pluginApi
-      .sourceHealthAll()
-      .then((healths) => {
-        const st = useSourceHealthStore.getState();
-        for (const [id, health] of Object.entries(healths)) {
-          st.recordHealth(id, health);
-        }
-      })
-      .catch(() => {
-        // Silent — health is cosmetic; failures surface in Settings.
-      });
-  }, []);
-
-  // Load browse data on mount or when active source changes
-  useEffect(() => {
     if (!activeSource) return;
     let cancelled = false;
     const activeTimeouts = new Set<number>();
@@ -509,7 +514,7 @@ export function OnlineMangaView() {
         });
       try {
         if (activeSource.id === "mangadex") {
-          const data = await withRowTimeout(browseManga(mode, 20), `Browse ${mode}`);
+          const data = await withRowTimeout(browseManga(mode, 1, 20), `Browse ${mode}`);
           if (cancelled) return false;
           if (data.length) hasRows = true;
           launchCacheSet(cacheKey, data);
@@ -527,7 +532,10 @@ export function OnlineMangaView() {
             description: item.summary || item.description || "",
             coverUrl: item.coverUrl || item.cover_url,
           }));
-          if (data.length) hasRows = true;
+          if (data.length) {
+            hasRows = true;
+            useSourceHealthStore.getState().recordSuccess(activeSource.id);
+          }
           launchCacheSet(cacheKey, data);
           setBrowseData((prev) => ({ ...prev, [mode]: data }));
           return true;
@@ -789,6 +797,7 @@ export function OnlineMangaView() {
             if (request !== searchGeneration.current) return;
             setPluginResults(items);
           }
+          useSourceHealthStore.getState().recordSuccess(activePluginSourceId);
           setHasSearched(true);
           setLastSearchedQuery(query);
         } catch (err) {
@@ -941,7 +950,9 @@ export function OnlineMangaView() {
     setSelectedPluginManga(manga);
     setPluginChapters([]);
     setChaptersLoading(true);
+    const request = ++detailRequest.current;
     importedChapters.current = new Map();
+    const offline = restoreOffline(effectiveSourceId, manga.id, request);
     setChapterDownloadStatus({});
     setPluginError(null);
     setCfVerifyUrl(null);
@@ -952,16 +963,20 @@ export function OnlineMangaView() {
         effectiveSourceId,
         manga.id,
       );
+      await offline;
+      if (request !== detailRequest.current) return;
+      useSourceHealthStore.getState().recordSuccess(effectiveSourceId);
       setPluginChapters(chapterList);
     } catch (err) {
+      if (request !== detailRequest.current) return;
       const message = getErrorMessage(err) || "Failed to load plugin chapters";
       logPluginFailure("Plugin chapters load failed:", err);
       reportPluginError(effectiveSourceId, message);
       setPluginChapters([]);
     } finally {
-      setChaptersLoading(false);
+      if (request === detailRequest.current) setChaptersLoading(false);
     }
-  }, [activePluginSourceId, reportPluginError, setSelectedManga, setSelectedPluginManga]);
+  }, [restoreOffline, activePluginSourceId, reportPluginError, setSelectedManga, setSelectedPluginManga]);
 
   // Handle manual verification from the Cloudflare modal or error banner
   const handleManualCfVerify = useCallback(async () => {
@@ -1032,23 +1047,28 @@ export function OnlineMangaView() {
       setChapters([]);
       setChaptersLoading(true);
       setPluginError(null);
+      const request = ++detailRequest.current;
       importedChapters.current = new Map();
+      const offline = restoreOffline('mangadex', manga.id, request);
       setChapterDownloadStatus({});
 
       try {
         const chapterList = await getChapters(manga.id);
+        await offline;
+        if (request !== detailRequest.current) return;
+        useSourceHealthStore.getState().recordSuccess('mangadex');
         setChapters(chapterList);
       } catch (err) {
+        if (request !== detailRequest.current) return;
+        useSourceHealthStore.getState().recordFailure('mangadex', 'error');
         logger.error("Failed to load MangaDex chapters:", err);
-        setPluginError(
-          getErrorMessage(err) || "Failed to load chapters",
-        );
+        setPluginError(sourceMessage(err));
         setChapters([]);
       } finally {
-        setChaptersLoading(false);
+        if (request === detailRequest.current) setChaptersLoading(false);
       }
     },
-    [getChapters],
+    [getChapters, restoreOffline, setSelectedManga],
   );
 
   // Handle carousel item click - find manga in browse data and show chapters
@@ -1178,7 +1198,7 @@ export function OnlineMangaView() {
       const torboxSource = extractTorboxCandidate(manga);
       if (!torboxSource) {
         const message = "No Torbox source link found for this manga result.";
-        setPluginError(message);
+        setPluginError(sourceMessage(message));
         showErrorToast("Torbox source missing", message);
         return;
       }
@@ -1208,7 +1228,7 @@ export function OnlineMangaView() {
             !isQueueableTorboxCandidate(normalizedKind, torboxSource.url, manga)
           ) {
             const message = getUnsupportedFormatMessage();
-            setPluginError(message);
+            setPluginError(sourceMessage(message));
             showErrorToast("Cannot send to Torbox", message);
             return;
           }
@@ -1227,7 +1247,7 @@ export function OnlineMangaView() {
           );
         } else {
           const message = `Unsupported source kind '${normalizedKind}' for Torbox queue.`;
-          setPluginError(message);
+          setPluginError(sourceMessage(message));
           showErrorToast("Cannot send to Torbox", message);
         }
       } catch (err) {
@@ -1235,7 +1255,7 @@ export function OnlineMangaView() {
           err,
           "Failed to queue manga in Torbox",
         );
-        setPluginError(message);
+        setPluginError(sourceMessage(message));
         showErrorToast("Torbox queue failed", message);
       } finally {
         setQueueingManga((prev) => {
@@ -1363,6 +1383,14 @@ export function OnlineMangaView() {
   ]);
 
   const handleReadUnifiedChapter = async (unifiedCh: UnifiedChapter) => {
+    const selected = selectedManga || selectedPluginManga;
+    const source = selectedManga ? 'mangadex' : selectedPluginManga?.extra?.librarySourceId ?? activePluginSourceId;
+    if (navigator.onLine !== false && selected && typeof source === 'string' && useMangaFollowStore.getState().series[seriesKey(source, selected.id)]?.autoNext) {
+      const next = nextChapter(unifiedChapters, unifiedCh);
+      if (next && !importedChapters.current.has(next.id)) void handleDownloadChapters([next]);
+    }
+    const downloaded = importedChapters.current.get(unifiedCh.id);
+    if (downloaded && await openImportedBook(downloaded)) return;
     if (unifiedCh.sourceType === "mangadex") {
       const pluginFormat = mapMangaDexChapterToPlugin(
         unifiedCh.originalChapter,
@@ -1451,13 +1479,19 @@ export function OnlineMangaView() {
     }
   };
 
-  const handleCancelChapterDownload = async (chapterId: string) => {
+  const handleCancelChapterDownload = useCallback(async (chapterId: string) => {
+    const queue = useOnlineDownloadStore.getState();
+    if (queue.downloads[chapterId]?.status === 'queued') {
+      queue.finishChapterFailure(chapterId, 'Download cancelled.', true);
+      setChapterDownloadStatus(prev => ({ ...prev, [chapterId]: 'cancelled' }));
+      return;
+    }
     try {
       await api.cancelMangaChapterDownload(chapterId);
     } catch {
       // Best-effort: the download may have already finished between render and click.
     }
-  };
+  }, []);
 
   // Desktop cancel parity (F9 follow-up #4): DownloadQueuePanel is mounted
   // globally in GlobalDialogs with no prop channel, so while this view is
@@ -1467,13 +1501,9 @@ export function OnlineMangaView() {
   useEffect(() => {
     // api is a module import (stable), so this effect is mount-only.
     const register = useDownloadQueueUI.getState().setCancelTarget;
-    register((chapterId: string) => {
-      void api.cancelMangaChapterDownload(chapterId).catch(() => {
-        // Best-effort: the download may have already finished between render and click.
-      });
-    });
+    register(handleCancelChapterDownload);
     return () => register(null);
-  }, []);
+  }, [handleCancelChapterDownload]);
 
   const handleDownloadChapters = async (selectedChapters: UnifiedChapter[], seriesMetadata?: any) => {
     const paths = importedChapters.current;
@@ -1483,7 +1513,7 @@ export function OnlineMangaView() {
       if (path) paths.delete(selectedChapters[0].id);
     }
     selectedChapters = selectedChapters.filter(({ id }) =>
-      !paths.has(id) && !['downloading', 'queued'].includes(chapterDownloadStatus[id] ?? '')
+      !paths.has(id) && !['downloading', 'queued', 'importing'].includes(useOnlineDownloadStore.getState().downloads[id]?.status ?? '')
     );
     if (selectedChapters.length === 0) return;
     const manga = selectedManga || selectedPluginManga;
@@ -1501,6 +1531,13 @@ export function OnlineMangaView() {
     const downloadFailures: { chapter: string; reason: string }[] = [];
     showInfoToast(`Started downloading ${selectedChapters.length} chapters...`);
 
+    const queue = useOnlineDownloadStore.getState();
+    for (const ch of selectedChapters) {
+      queue.setDownload(ch.id, {
+        target_id: ch.id, title: mangaTitle + ' - ' + buildChapterDownloadTitle(ch),
+        status: 'queued', unit: 'pages', managedImport: true, downloaded_bytes: 0, total_bytes: null,
+      });
+    }
     // Mark the whole batch as queued so the dock can show per-chapter status.
     setChapterDownloadStatus(prev => ({
       ...prev,
@@ -1523,16 +1560,20 @@ export function OnlineMangaView() {
         const uniqueChapterTitle = buildChapterDownloadTitle(ch);
         const fullDisplayTitle = `${mangaTitle} - ${uniqueChapterTitle}`;
         try {
-          useOnlineDownloadStore.getState().registerDownload(ch.id, fullDisplayTitle, 'pages', true);
+          const queued = useOnlineDownloadStore.getState().downloads[ch.id];
+          if (queued?.status !== 'queued') continue;
+          queue.setDownload(ch.id, { ...queued, title: fullDisplayTitle, status: 'downloading' });
 
-          setDownloadProgress({
+          const initial = {
             chapterTitle: uniqueChapterTitle,
             progress: 0,
             total: 1,
             chapterIndex: i,
             totalChapters: selectedChapters.length,
-          });
-          setChapterDownloadStatus((prev) => ({
+          };
+          activeChapterDownloads.current.set(ch.id, initial);
+          setDownloadProgress(initial);
+          if (paths === importedChapters.current) setChapterDownloadStatus((prev) => ({
             ...prev,
             [ch.id]: "downloading",
           }));
@@ -1549,36 +1590,19 @@ export function OnlineMangaView() {
           });
           pathsToImport.push({ path: cbzPath, chapter: ch.chapter !== '?' ? ch.chapter : null });
         } catch (err) {
-          const reason = getErrorMessage(err);
+          const reason = sourceMessage(err);
           const cancelled = reason.toLowerCase().includes('cancel');
-          setChapterDownloadStatus((prev) => ({ ...prev, [ch.id]: cancelled ? "cancelled" : "failed" }));
-          useOnlineDownloadStore.getState().setDownload(ch.id, {
-            target_id: ch.id,
-            status: 'error',
-            downloaded_bytes: 0,
-            total_bytes: 1,
-            title: fullDisplayTitle,
-            unit: 'pages',
-          });
+          if (paths === importedChapters.current) setChapterDownloadStatus((prev) => ({ ...prev, [ch.id]: cancelled ? "cancelled" : "failed" }));
+          useOnlineDownloadStore.getState().finishChapterFailure(ch.id, reason, cancelled);
           if (cancelled) {
-            // Slice F9: cancellation is not a failure — partial pages remain in
-            // the chapter's .parts dir and the next run resumes from them.
-            // Represent it distinctly in the queue (status 'cancelled'), keeping
-            // the page count reached so the row shows the resume point.
-            const existing = useOnlineDownloadStore.getState().downloads[ch.id];
-            useOnlineDownloadStore.getState().setDownload(ch.id, {
-              target_id: ch.id,
-              status: 'cancelled',
-              downloaded_bytes: existing?.downloaded_bytes ?? 0,
-              total_bytes: existing?.total_bytes ?? 1,
-              title: fullDisplayTitle,
-              unit: 'pages',
-            });
             showInfoToast(`Chapter ${ch.chapter} cancelled`, 'Partial pages kept — download again to resume.');
           } else {
             downloadFailures.push({ chapter: String(ch.chapter), reason });
             showErrorToast(`Failed to download chapter ${ch.chapter}: ${reason}`);
           }
+        } finally {
+          activeChapterDownloads.current.delete(ch.id);
+          setDownloadProgress(activeChapterDownloads.current.values().next().value ?? null);
         }
       }
     };
@@ -1588,8 +1612,6 @@ export function OnlineMangaView() {
         () => downloadWorker(),
       ),
     );
-
-    setDownloadProgress(null);
 
     if (pathsToImport.length === 0) {
       if (downloadFailures.length > 0) {
@@ -1605,7 +1627,10 @@ export function OnlineMangaView() {
       const id = byPath.get(path);
       if (!id) return;
       const queue = useOnlineDownloadStore.getState();
-      if (!error) paths.set(id, path);
+      if (!error) {
+        paths.set(id, path);
+        useMangaFollowStore.getState().remember({ sourceId: effectiveSourceId, contentId: manga.id, title: mangaTitle }, id, path);
+      }
       if (paths === importedChapters.current) setChapterDownloadStatus(prev => ({ ...prev, [id]: error ? 'failed' : 'done' }));
       if (queue.downloads[id]) queue.setDownload(id, {
         ...queue.downloads[id], status: error ? 'error' : 'completed',
@@ -1696,7 +1721,7 @@ export function OnlineMangaView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedPluginManga?.id]);
 
-  const chapterStatusCounts = countChapterStatuses(chapterDownloadStatus);
+
 
   const downloadProgressToast = (isAndroid && downloadProgress) ? (
     <div className="fixed bottom-6 right-6 z-50 bg-card/95 backdrop-blur-2xl border border-border/60 rounded-2xl shadow-2xl p-5 w-80 animate-in fade-in slide-in-from-bottom-6 flex flex-col gap-3">
@@ -1736,20 +1761,6 @@ export function OnlineMangaView() {
         </div>
       </div>
 
-      {/* Overall batch progress: X/Y chapters done */}
-      {downloadProgress.totalChapters && downloadProgress.totalChapters > 1 && (
-        <div className="flex items-center justify-between text-[10px] font-medium text-muted-foreground uppercase tracking-wider border-t border-border/40 pt-2">
-          <span>
-            {chapterStatusCounts.done + chapterStatusCounts.failed} /{" "}
-            {downloadProgress.totalChapters} chapters done
-          </span>
-          {chapterStatusCounts.failed > 0 && (
-            <span className="text-red-400 normal-case">
-              {chapterStatusCounts.failed} failed
-            </span>
-          )}
-        </div>
-      )}
     </div>
   ) : null;
 
@@ -1789,9 +1800,10 @@ export function OnlineMangaView() {
           status={status}
           year={year}
           chaptersLoading={chaptersLoading}
-          chaptersError={isPlugin ? pluginError : mangadexError}
+          chaptersError={pluginError || (mangadexError ? sourceMessage(mangadexError) : null)}
           unifiedChapters={unifiedChapters}
           onBack={() => {
+            detailRequest.current++;
             // clearSelection, not the individual setters: with the hardened
             // store actions, setSelectedManga(null) would leave a stale
             // plugin selection (and vice versa).
@@ -2080,7 +2092,7 @@ export function OnlineMangaView() {
 
         {mangadexError && (
           <div className="mt-3 p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm font-medium shadow-xs">
-            {mangadexError}
+            {sourceMessage(mangadexError)}
           </div>
         )}
 

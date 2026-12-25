@@ -366,7 +366,7 @@ export function DownloadQueuePanel() {
                   onCancel={
                     entry.jobType === 'serialEpub'
                       ? (['queued', 'downloading', 'paused', 'assembling'].includes(entry.status) ? () => void updateSourceJob(entry.target_id, 'cancel') : undefined)
-                      : entry.status === 'downloading' && entry.unit === 'pages' && cancelTarget
+                      : ['queued', 'downloading'].includes(entry.status) && entry.unit === 'pages' && cancelTarget
                         ? () => cancelTarget(entry.target_id)
                         : undefined
                   }

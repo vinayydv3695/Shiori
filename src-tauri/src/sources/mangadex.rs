@@ -54,9 +54,10 @@ impl MangaDexSource {
             .map_err(|e| ShioriError::Other(format!("MangaDex {op} request failed: {e}")))?;
 
         let status = resp.status();
-        let body = resp.text().await.map_err(|e| {
-            ShioriError::Other(format!("MangaDex {op} body read failed: {e}"))
-        })?;
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| ShioriError::Other(format!("MangaDex {op} body read failed: {e}")))?;
         Self::parse_checked_json(status, &body, op)
     }
 
@@ -149,7 +150,7 @@ impl Source for MangaDexSource {
         let offset = (safe_page - 1) * safe_limit;
         // Include all content ratings so results aren't filtered out silently
         let url = format!(
-            "{}/manga?title={}&limit={}&offset={}&includes%5B%5D=cover_art&order%5Brelevance%5D=desc&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica",
+            "{}/manga?title={}&hasAvailableChapters=true&availableTranslatedLanguage%5B%5D=en&limit={}&offset={}&includes%5B%5D=cover_art&order%5Brelevance%5D=desc&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&contentRating%5B%5D=erotica",
             self.api_base, q, safe_limit, offset
         );
 
@@ -426,31 +427,37 @@ impl Source for MangaDexSource {
             let count = response.data.len();
             let total = response.total.unwrap_or(0) as usize;
 
-            chapters.extend(response.data.into_iter().map(|ch| {
-                let number = ch
-                    .attributes
-                    .chapter
-                    .as_deref()
-                    .and_then(|n| n.parse::<f32>().ok());
-                let title = match (&ch.attributes.chapter, &ch.attributes.title) {
-                    (Some(num), Some(title)) if !title.is_empty() => {
-                        format!("Chapter {}: {}", num, title)
-                    }
-                    (Some(num), _) => format!("Chapter {}", num),
-                    (_, Some(title)) if !title.is_empty() => title.clone(),
-                    _ => "Chapter".to_string(),
-                };
+            chapters.extend(
+                response
+                    .data
+                    .into_iter()
+                    .filter(|ch| ch.attributes.is_hosted())
+                    .map(|ch| {
+                        let number = ch
+                            .attributes
+                            .chapter
+                            .as_deref()
+                            .and_then(|n| n.parse::<f32>().ok());
+                        let title = match (&ch.attributes.chapter, &ch.attributes.title) {
+                            (Some(num), Some(title)) if !title.is_empty() => {
+                                format!("Chapter {}: {}", num, title)
+                            }
+                            (Some(num), _) => format!("Chapter {}", num),
+                            (_, Some(title)) if !title.is_empty() => title.clone(),
+                            _ => "Chapter".to_string(),
+                        };
 
-                Chapter {
-                    id: ch.id,
-                    title,
-                    number: number.unwrap_or(0.0),
-                    volume: ch.attributes.volume,
-                    uploaded_at: ch.attributes.publish_at,
-                    source_id: "mangadex".to_string(),
-                    content_id: content_id.to_string(),
-                }
-            }));
+                        Chapter {
+                            id: ch.id,
+                            title,
+                            number: number.unwrap_or(0.0),
+                            volume: ch.attributes.volume,
+                            uploaded_at: ch.attributes.publish_at,
+                            source_id: "mangadex".to_string(),
+                            content_id: content_id.to_string(),
+                        }
+                    }),
+            );
 
             let fetched_so_far = offset + count;
             // Stop if last batch was smaller than limit, or we've fetched all known chapters
@@ -502,9 +509,28 @@ impl Source for MangaDexSource {
     }
 }
 
+impl MangaDexChapterAttributes {
+    fn is_hosted(&self) -> bool {
+        self.pages != Some(0) && self.external_url.as_deref().is_none_or(str::is_empty)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::MangaDexSource;
+
+    #[test]
+    fn omit_external_and_empty_chapters_before_requesting_pages() {
+        for (json, hosted) in [
+            (r#"{"pages":22,"externalUrl":null}"#, true),
+            (r#"{"pages":0}"#, false),
+            (r#"{"externalUrl":"https://example.org"}"#, false),
+            (r#"{"chapter":"0"}"#, true),
+        ] {
+            let chapter: super::MangaDexChapterAttributes = serde_json::from_str(json).unwrap();
+            assert_eq!(chapter.is_hosted(), hosted);
+        }
+    }
 
     #[test]
     fn parse_checked_json_rejects_non_2xx_and_rate_limits_before_json() {
@@ -605,7 +631,8 @@ struct MangaDexChapterAttributes {
     chapter: Option<String>,
     title: Option<String>,
     volume: Option<String>,
-    #[allow(dead_code)]
+    #[serde(rename = "externalUrl")]
+    external_url: Option<String>,
     pages: Option<u32>,
     #[serde(rename = "publishAt")]
     publish_at: Option<String>,

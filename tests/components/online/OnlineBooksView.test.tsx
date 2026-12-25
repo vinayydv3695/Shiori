@@ -14,7 +14,8 @@ const { sourceDownloadBook, importBooks, startSourceDownload, book, search, sear
   book: { id: 'libgen-record-7', source: 'libgen', title: 'Test Book', author: 'A. Writer', downloadUrl: 'libgen-record-7', mirrors: [], format: 'epub' },
 }));
 
-vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => false }));
+const platform = vi.hoisted(() => ({ mobile: false }));
+vi.mock('@/hooks/useIsMobile', () => ({ useIsMobile: () => platform.mobile }));
 vi.mock('@/hooks/useGlobalSearch', () => ({ useGlobalSearch: () => ({ results: [book], search, loading: false, error: null, hasMore: false, sourceWarnings: searchWarnings }) }));
 vi.mock('@/store/sourceStore', () => ({ useSourceStore: (selector: (state: any) => any) => selector({ sources: [{ id: 'libgen', name: 'LibGen', kind: 'books', enabled: true, implemented: true }] }) }));
 vi.mock('@/store/toastStore', () => ({
@@ -35,7 +36,7 @@ vi.mock('@/components/online/AdvancedOnlineSearchDialog', () => ({ AdvancedOnlin
 vi.mock('@/components/online/DownloadQueuePanel', () => ({ DownloadsButton: () => null }));
 vi.mock('@/components/online/OnlineBookSidePanel', () => ({ OnlineBookSidePanel: ({ book: preview, onDownload }: any) => <button onClick={onDownload}>{preview.downloadMode === 'serialEpub' ? 'All chapters → EPUB' : 'Download book'}</button> }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
-vi.mock('@/lib/tauri', () => ({ api: { sourceDownloadBook, importBooks, startSourceDownload }, isAndroid: false }));
+vi.mock('@/lib/tauri', () => ({ api: { sourceDownloadBook, importBooks, startSourceDownload }, get isAndroid() { return platform.mobile } }));
 vi.mock('@/cloudflare', () => ({ solveCfChallenge }));
 
 import { OnlineBooksView } from '@/components/online/OnlineBooksView';
@@ -53,6 +54,7 @@ async function renderSearchResults() {
 describe('OnlineBooksView LibGen download routing', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    platform.mobile = false;
     searchWarnings.splice(0);
     useOnlineDownloadStore.setState({ downloads: {} });
     useOnlineSearchStore.getState().setQuery('online-books', 'Test Book');
@@ -86,7 +88,8 @@ describe('OnlineBooksView LibGen download routing', () => {
     await waitFor(() => expect(useOnlineDownloadStore.getState().downloads['0123456789abcdef0123456789abcdef']?.status).toBe('error'));
   });
 
-  it('ignores a second LibGen click while the first target is resolving', async () => {
+  it.each([false, true])('ignores a second LibGen click while resolving (mobile %s)', async mobile => {
+    platform.mobile = mobile;
     sourceDownloadBook.mockResolvedValue('/tmp/Test Book.epub');
     await renderSearchResults();
     fireEvent.click(await screen.findByRole('button', { name: 'Open result' }));

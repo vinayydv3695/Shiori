@@ -465,7 +465,7 @@ export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: D
     let active = true;
 
     // Progressive background refresh without blocking the UI
-    fetchTrendingBooks()
+    fetchTrendingBooks(gutenbergEnabled)
       .then((works) => {
         if (!active || !works || works.length === 0) return;
         const items = toBookCarouselItems(works.slice(0, 36));
@@ -476,7 +476,7 @@ export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: D
       })
       .catch(() => {});
 
-    fetchSubjectBooks('science_fiction', 36)
+    fetchSubjectBooks('science_fiction', 36, gutenbergEnabled)
       .then((works) => {
         if (!active || !works || works.length === 0) return;
         const items = toBookCarouselItems(works);
@@ -487,7 +487,7 @@ export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: D
       })
       .catch(() => {});
 
-    fetchSubjectBooks('classic_literature', 36)
+    fetchSubjectBooks('classic_literature', 36, gutenbergEnabled)
       .then((works) => {
         if (!active || !works || works.length === 0) return;
         const items = toBookCarouselItems(works);
@@ -498,7 +498,7 @@ export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: D
       })
       .catch(() => {});
 
-    fetchSubjectBooks('fantasy', 36)
+    fetchSubjectBooks('fantasy', 36, gutenbergEnabled)
       .then((works) => {
         if (!active || !works || works.length === 0) return;
         const items = toBookCarouselItems(works);
@@ -510,7 +510,7 @@ export function OnlineBooksDashboard({ gutenbergEnabled, onFind, onDownload }: D
       .catch(() => {});
 
     return () => { active = false; };
-  }, []);
+  }, [gutenbergEnabled]);
 
   // Open Library work IDs identify titles, not downloadable editions.
   const downloadId = (item: CarouselItem) => gutenbergEnabled && /^gutenberg-\d+$/.test(item.id)

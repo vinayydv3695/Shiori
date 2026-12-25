@@ -46,11 +46,10 @@ function calculateSourceScore(stats?: SourceHealthStats): number {
   }
 
   const successRate = (stats.successCount / totalAttempts) * 100;
-  const timeoutPenalty = stats.timeoutCount * 6;
-  const failurePenalty = (stats.failureCount - stats.timeoutCount) * 2;
-  const consecutivePenalty = stats.consecutiveFailures * 8;
-  const latencyPenalty = stats.lastLatencyMs ? clamp(stats.lastLatencyMs / 250, 0, 20) : 0;
-  const score = successRate - timeoutPenalty - failurePenalty - consecutivePenalty - latencyPenalty;
+  // Lifetime counts should never permanently bury a recovered provider.
+  const recent = stats.consecutiveFailures === 0 ? 100 : stats.consecutiveFailures === 1 ? 55 : 0;
+  const latencyPenalty = stats.lastLatencyMs ? clamp(stats.lastLatencyMs / 250, 0, 15) : 0;
+  const score = recent * 0.8 + successRate * 0.2 - latencyPenalty;
 
   return Math.round(clamp(score, 0, 100));
 }

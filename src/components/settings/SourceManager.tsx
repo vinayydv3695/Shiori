@@ -1,7 +1,8 @@
+import { checkCatalog } from '@/lib/checkCatalog';
 import { useCallback, useState } from 'react';
 import { useSourceStore } from '@/store/sourceStore';
 import { useSourceHealthStore } from '@/store/sourceHealthStore';
-import { pluginApi, type SourceHealth } from '@/lib/pluginSources';
+import { type SourceHealth } from '@/lib/pluginSources';
 import { ChevronDown, ChevronUp, ExternalLink, Database, Globe, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Switch } from '@/components/ui/switch';
@@ -171,7 +172,7 @@ export function SourceManager() {
     async (sourceId: string) => {
       setChecking((prev) => ({ ...prev, [sourceId]: true }));
       try {
-        const health = await pluginApi.sourceHealth(sourceId);
+        const health = await checkCatalog(sourceId);
         setHealths((prev) => ({ ...prev, [sourceId]: health }));
         recordHealth(sourceId, health);
       } catch (err) {

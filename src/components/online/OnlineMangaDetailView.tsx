@@ -1,3 +1,4 @@
+import { chapterNumber, seriesKey, useMangaFollowStore } from '@/store/mangaFollowStore';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { BookOpen, Play, Bookmark, BookmarkCheck, ArrowLeft, Search, Star, FileText, Globe, BookDown, X, Download, Check, Loader2, ChevronDown, ArrowUpDown } from 'lucide-react';
 import DOMPurify from 'dompurify';
@@ -124,6 +125,27 @@ export function OnlineMangaDetailView({
   onVerifyCf,
   cfVerifying = false,
 }: OnlineMangaDetailViewProps) {
+  const followed = useMangaFollowStore(s => s.series[seriesKey(sourceId ?? '', contentId ?? '')]);
+  const latest = unifiedChapters.reduce((max, ch) => Math.max(max, chapterNumber(ch.chapter) ?? -Infinity), -Infinity);
+  const offline = unifiedChapters.filter(ch => chapterDownloadStatus?.[ch.id] === 'done').length;
+  const tools = sourceId && contentId && !chaptersLoading && (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-2 mb-2 text-sm">
+      <label className="flex gap-2 items-center min-h-10 cursor-pointer">
+        <input type="checkbox" className="size-4 accent-primary" checked={!!followed?.watch}
+          disabled={!followed?.watch && !Number.isFinite(latest)}
+          onChange={e => useMangaFollowStore.getState().update({ sourceId, contentId, title,
+            watch: e.target.checked, latest: Number.isFinite(latest) ? latest : followed?.latest })} />
+        Notify about updates
+      </label>
+      <label className="flex gap-2 items-center min-h-10 cursor-pointer">
+        <input type="checkbox" className="size-4 accent-primary" checked={!!followed?.autoNext}
+          disabled={!followed?.autoNext && !Number.isFinite(latest)}
+          onChange={e => useMangaFollowStore.getState().update({ sourceId, contentId, title, autoNext: e.target.checked })} />
+        Download next chapter when reading
+      </label>
+      <span className="text-muted-foreground">{offline} available offline</span>
+    </div>
+  );
   const parentRef = useRef<HTMLDivElement>(null);
 
   const [resumeChapterId, setResumeChapterId] = useState<string | null>(null);
@@ -392,13 +414,14 @@ export function OnlineMangaDetailView({
           </div>
         </div>
 
+        {tools}
         {/* Action Button Bar */}
         <div className="px-4 flex items-center gap-2.5 mb-4">
-          <Button
+          <Button disabled={!resumeChapter && !filteredAndSortedChapters.length}
             onClick={() => {
               if (resumeChapter) {
                 onReadChapter(resumeChapter);
-              } else if (unifiedChapters.length > 0) {
+              } else if (filteredAndSortedChapters.length > 0) {
                 onReadChapter(filteredAndSortedChapters[filteredAndSortedChapters.length - 1]);
               }
             }}
@@ -717,10 +740,10 @@ export function OnlineMangaDetailView({
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:gap-3 mb-4 sm:mb-6">
               <div className="w-full sm:w-auto">
-                <Button onClick={() => {
+                <Button disabled={!resumeChapter && !filteredAndSortedChapters.length} onClick={() => {
                   if (resumeChapter) {
                     onReadChapter(resumeChapter);
-                  } else if (unifiedChapters.length > 0) {
+                  } else if (filteredAndSortedChapters.length > 0) {
                     onReadChapter(filteredAndSortedChapters[filteredAndSortedChapters.length - 1]);
                   }
                 }}
@@ -855,6 +878,7 @@ export function OnlineMangaDetailView({
               </div>
             </div>
 
+            {tools}
             {/* Chapter Container */}
             <div className="bento-widget rounded-2xl overflow-hidden border border-border/50 bg-card/40 backdrop-blur-md shadow-xl">
               <div 

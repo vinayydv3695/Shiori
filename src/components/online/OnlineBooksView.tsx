@@ -1,3 +1,5 @@
+import { SourceStatus } from './SourceStatus';
+import { sourceMessage } from '@/lib/onlineReliability';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { cn } from '@/lib/utils';
@@ -42,15 +44,14 @@ const SOURCE_FILTER_LABELS: Record<string, string> = {
   scribblehub: 'Scribble Hub',
 };
 
-let searchTimeout: number | undefined;
-
 export function OnlineBooksView() {
+  const searchTimeout = useRef<number | undefined>(undefined);
   const isMobile = useIsMobile();
   const searchQuery = useOnlineSearchStore((state) => state.queries['online-books']);
   const filters = useOnlineSearchStore((state) => state.filters['online-books']);
   const { results, search, clear, loading, error, hasMore, sourceWarnings } = useGlobalSearch();
   const enabledBookSources = useSourceStore((state) => state.sources).filter(
-    (s) => s.kind === 'books' && s.enabled && s.implemented
+    (s) => s.kind === 'books' && s.enabled && s.implemented && Object.hasOwn(SOURCE_FILTER_LABELS, s.id)
   );
   
   const [page, setPage] = useState(1);
@@ -85,6 +86,7 @@ export function OnlineBooksView() {
       return;
     }
     
+    window.clearTimeout(searchTimeout.current);
     setHasSearched(true);
     setPage(p);
     search(searchQuery, p, filters, source);
@@ -94,13 +96,13 @@ export function OnlineBooksView() {
     setHasSearched(false);
     setPage(1);
     
-    if (searchTimeout) window.clearTimeout(searchTimeout);
+    window.clearTimeout(searchTimeout.current);
     
     if (source !== 'all') {
       search(searchQuery, 1, filters, source);
       setHasSearched(true);
     } else if (searchQuery || Object.keys(filters).length > 0) {
-      searchTimeout = window.setTimeout(() => {
+      searchTimeout.current = window.setTimeout(() => {
         search(searchQuery, 1, filters, source);
         setHasSearched(true);
       }, 500);
@@ -109,7 +111,7 @@ export function OnlineBooksView() {
     }
     
     return () => {
-      if (searchTimeout) window.clearTimeout(searchTimeout);
+      window.clearTimeout(searchTimeout.current);
     };
   }, [searchQuery, filters, source, clear]);
 
@@ -126,7 +128,7 @@ export function OnlineBooksView() {
       author: book.author,
       coverUrl: book.coverUrl,
       source: book.source,
-      downloadUrl: book.id,
+      downloadUrl: book.source === 'annas-archive' ? book.id : book.downloadUrl || book.id,
       contentId: book.sourceContentId || book.id,
       downloadMode: book.downloadMode || (book.source === 'royalroad' || book.source === 'scribblehub' ? 'serialEpub' : undefined),
       format: book.format || 'epub',
@@ -144,6 +146,11 @@ export function OnlineBooksView() {
     if (isSerial
       ? Object.values(downloads.downloads).some((item) => item.jobType === 'serialEpub' && item.sourceId === book.source && item.contentId === contentId && inFlight(item.status))
       : inFlight(downloads.downloads[targetId]?.status || '')) return;
+    const previous = downloads.downloads[targetId];
+    if (!isSerial && previous?.status === 'completed' && previous.libraryPath) {
+      if (await openImportedBook(previous.libraryPath)) return;
+      if (inFlight(useOnlineDownloadStore.getState().downloads[targetId]?.status ?? '')) return;
+    }
     downloads.registerDownload(targetId, book.title, isSerial ? 'chapters' : 'bytes', !isSerial);
     downloads.setDownload(targetId, {
       target_id: targetId,
@@ -212,7 +219,7 @@ export function OnlineBooksView() {
         showErrorToast('Import Failed', message);
       }
     } catch (err: any) {
-      const message = getErrorMessage(err);
+      const message = sourceMessage(err);
       useOnlineDownloadStore.getState().setDownload(targetId, {
         target_id: targetId,
         status: 'error',
@@ -280,7 +287,7 @@ export function OnlineBooksView() {
           <button key={s.id} type="button" aria-pressed={source === s.id}
             onClick={() => setSource(s.id as BookSourceFilter)}
             className="min-h-11 shrink-0 rounded-full bg-secondary px-4 text-xs font-semibold aria-pressed:bg-primary aria-pressed:text-primary-foreground">
-            {SOURCE_FILTER_LABELS[s.id] ?? s.name}
+            {SOURCE_FILTER_LABELS[s.id] ?? s.name}{s.id !== 'all' && <SourceStatus id={s.id} />}
           </button>
         ))}
       </nav>
@@ -326,7 +333,7 @@ export function OnlineBooksView() {
                 )}
               >
                 <IconComp className={cn("w-4 h-4 stroke-[2.2]", isActive ? "text-primary-foreground" : "text-primary")} />
-                <span>{label}</span>
+                <span>{label}</span><SourceStatus id={s.id} />
               </button>
             );
           })}
@@ -410,6 +417,7 @@ export function OnlineBooksView() {
             {error && (
               <div className="bg-red-500/10 text-red-500 p-4 rounded-lg mb-6 border border-red-500/20">
                 {error}
+                <button type="button" className="ml-3 font-semibold underline" disabled={loading} onClick={() => doSearch(1)}>Retry</button>
               </div>
             )}
 
@@ -448,7 +456,7 @@ export function OnlineBooksView() {
                       year={book.year}
                       sourceLabel={SOURCE_FILTER_LABELS[book.source]}
                       action={serial ? 'Download EPUB' : 'Download'}
-                      downloadId={serial ? `${book.source}:${contentId}` : book.source === 'libgen' ? contentId : book.id}
+                      downloadId={serial ? `${book.source}:${contentId}` : book.source === 'libgen' ? contentId : preview.downloadUrl}
                       serialId={serial ? contentId : undefined}
                       onAction={() => void handleDownload(preview)}
                       onFindGutenberg={book.source === 'libgen' && enabledBookSources.some(s => s.id === 'gutenberg')

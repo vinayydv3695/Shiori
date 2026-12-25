@@ -1,3 +1,4 @@
+import { useSourceHealthStore } from '@/store/sourceHealthStore';
 import { useState, useCallback } from 'react';
 import { logger } from '@/lib/logger';
 import { getErrorMessage } from '@/lib/errors';
@@ -70,6 +71,7 @@ export function useMangaDex() {
         logger.info('MangaDex search via plugin:', { query, page, limit });
 
         const searchResponse = await pluginApi.searchWithMeta('mangadex', query, page, limit);
+        useSourceHealthStore.getState().recordSuccess('mangadex');
         const mangaList = parsePluginSearchResults(searchResponse.items);
         const responseOffset = searchResponse.offset ?? (page - 1) * limit;
         const responseLimit = searchResponse.limit ?? limit;
@@ -85,6 +87,7 @@ export function useMangaDex() {
       } catch (err) {
         const errorMessage = getErrorMessage(err) || 'Failed to search MangaDex';
         logger.error('MangaDex search failed:', err);
+        useSourceHealthStore.getState().recordFailure('mangadex', 'error');
         setError(errorMessage);
         return { data: [], total: 0, offset: 0, limit };
       }
@@ -106,10 +109,12 @@ export function useMangaDex() {
       try {
         logger.info('MangaDex browse via plugin:', { mode, page, limit });
         const browseResults = await pluginApi.browse('mangadex', mode, page, limit);
+        useSourceHealthStore.getState().recordSuccess('mangadex');
         return parsePluginSearchResults(browseResults);
       } catch (err) {
         const errorMessage = getErrorMessage(err) || 'Failed to browse MangaDex';
         logger.error('MangaDex browse failed:', err);
+        useSourceHealthStore.getState().recordFailure('mangadex', 'error');
         setError(errorMessage);
         return [];
       }
@@ -120,16 +125,10 @@ export function useMangaDex() {
   const getChapters = async (mangaId: string): Promise<MangaDexChapter[]> => {
     setError(null);
 
-    try {
-      logger.info('MangaDex chapters via plugin:', { mangaId });
-      const chapterList = await pluginApi.getChapters('mangadex', mangaId);
-      return parsePluginChapters(chapterList);
-    } catch (err) {
-      const errorMessage = getErrorMessage(err) || 'Failed to get chapters';
-      logger.error('MangaDex chapters failed:', err);
-      setError(errorMessage);
-      return [];
-    }
+    // The detail view owns request generation and error state. An empty
+    // catalog must remain distinguishable from a failed request.
+    const chapterList = await pluginApi.getChapters('mangadex', mangaId);
+    return parsePluginChapters(chapterList);
   };
 
   const getMangaUrl = (mangaId: string): string => {

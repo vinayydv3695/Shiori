@@ -1,3 +1,4 @@
+import { useMangaUpdates } from '@/hooks/useMangaUpdates';
 import { OpenSearchResult } from './components/library/openSearchResult'
 import { useEffect, useState, lazy, Suspense, useCallback, startTransition } from "react"
 import { ViewRouter } from "./components/ViewRouter"
@@ -48,6 +49,7 @@ const LoadingSpinner = ({ className = "h-screen" }: { className?: string }) => (
 )
 
 function App() {
+  useMangaUpdates();
   const [splashFinished, setSplashFinished] = useState(false)
 
   // Android low-memory purge (MainActivity.onLowMemory → shiori-low-memory).

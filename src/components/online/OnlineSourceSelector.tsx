@@ -1,3 +1,4 @@
+import { SourceStatus } from './SourceStatus';
 import { useMemo, useState } from 'react';
 import { Globe, Wrench, AlertCircle, ChevronDown, Check, X } from 'lucide-react';
 import { useSourceStore, type SourceKind } from '@/store/sourceStore';
@@ -81,7 +82,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
           <Globe className="w-4 h-4 text-primary shrink-0" />
           {!iconOnly && (
             <>
-              <span className="truncate max-w-[160px] font-bold">{sourceLabel}</span>
+              <span className="truncate max-w-[160px] font-bold">{sourceLabel}{primarySource && <SourceStatus id={primarySource.id} />}</span>
               <ChevronDown className="w-3.5 h-3.5 opacity-50 shrink-0 group-hover:opacity-100 transition-opacity ml-0.5" />
             </>
           )}
@@ -181,7 +182,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                                 "text-sm font-bold truncate",
                                 isSelected ? "text-primary" : "text-foreground"
                               )}>
-                                {source.name.replace(' (Planned)', '')}
+                                {source.name.replace(' (Planned)', '')}{isAvailable && <SourceStatus id={source.id} />}
                               </span>
                               {isSelected && (
                                 <span className="px-2 py-0.2 rounded-full text-[9px] font-extrabold uppercase tracking-wider bg-primary/20 text-primary border border-primary/30">
@@ -247,7 +248,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
           <Globe className="w-4 h-4 text-primary shrink-0" />
           {!iconOnly && (
             <>
-              <span className="truncate max-w-[160px] font-bold">{sourceLabel}</span>
+              <span className="truncate max-w-[160px] font-bold">{sourceLabel}{primarySource && <SourceStatus id={primarySource.id} />}</span>
               <ChevronDown className="w-3.5 h-3.5 opacity-50 shrink-0 group-hover:opacity-100 transition-opacity ml-0.5" />
             </>
           )}
@@ -300,7 +301,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                   </div>
 
                   <span className={cn("text-xs sm:text-sm font-semibold truncate", isSelected && "text-primary font-bold")}>
-                    {source.name.replace(' (Planned)', '')}
+                    {source.name.replace(' (Planned)', '')}{isAvailable && <SourceStatus id={source.id} />}
                   </span>
                 </div>
 

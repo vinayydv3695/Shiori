@@ -690,7 +690,19 @@ impl AnnasArchiveSource {
             }
             match request.send().await {
                 Ok(resp) if resp.status().is_success() => {
+                    let status = resp.status();
                     if let Ok(text) = resp.text().await {
+                        if let Some(err) = challenge::detect_challenge(status, &text) {
+                            return Err(ShioriError::Source(err));
+                        }
+                        if !is_catalog_page(&text) {
+                            diagnostics.attempted_mirrors.push(MirrorAttemptDiagnostic {
+                                mirror: mirror.to_string(),
+                                success: false,
+                                error: Some("Unexpected catalog response".into()),
+                            });
+                            continue;
+                        }
                         html = text;
                         successful_mirror = mirror.to_string();
                         diagnostics.attempted_mirrors.push(MirrorAttemptDiagnostic {
@@ -828,7 +840,7 @@ impl Source for AnnasArchiveSource {
                         last_health = health_from_error(&ShioriError::Source(err));
                         continue;
                     }
-                    if status.is_success() {
+                    if status.is_success() && is_catalog_page(&body) {
                         return Ok(SourceHealth::Available);
                     }
                 }
@@ -837,6 +849,17 @@ impl Source for AnnasArchiveSource {
         }
         Ok(last_health)
     }
+}
+
+fn is_catalog_page(body: &str) -> bool {
+    body.contains("/md5/") || body.contains("js-vim-focus") ||
+        (body.contains("Anna") && body.contains("Archive") && body.contains("/search"))
+}
+
+#[test]
+fn catalog_does_not_accept_unrelated_success_pages() {
+    assert!(!is_catalog_page("<title>Domain for sale</title>"));
+    assert!(is_catalog_page("<a href='/md5/123'>title</a>"));
 }
 
 #[cfg(test)]

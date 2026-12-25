@@ -25,25 +25,26 @@ async function fetchWithTimeout(url: string, timeoutMs: number = 3500): Promise<
   }
 }
 
-export async function fetchTrendingBooks(): Promise<OpenLibraryWork[]> {
-  // 1. Try Gutendex (fast, no rate limits)
-  try {
-    const res = await fetchWithTimeout(`${GUTENDEX_BASE}/?topic=fiction`, 3000);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.results && data.results.length > 0) {
-        const works: OpenLibraryWork[] = data.results.map((item: any) => ({
-          key: `gutenberg-${item.id}`,
-          title: item.title,
-          author_name: (item.authors || []).map((a: any) => a.name),
-          first_publish_year: undefined,
-          cover_url: item.formats?.['image/jpeg'] || undefined,
-        }));
-        if (works.length > 0) return works;
+export async function fetchTrendingBooks(gutenbergEnabled = true): Promise<OpenLibraryWork[]> {
+  if (gutenbergEnabled) {
+    try {
+      const res = await fetchWithTimeout(`${GUTENDEX_BASE}/?topic=fiction`, 3000);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.results && data.results.length > 0) {
+          const works: OpenLibraryWork[] = data.results.map((item: any) => ({
+            key: `gutenberg-${item.id}`,
+            title: item.title,
+            author_name: (item.authors || []).map((a: any) => a.name),
+            first_publish_year: undefined,
+            cover_url: item.formats?.['image/jpeg'] || undefined,
+          }));
+          if (works.length > 0) return works;
+        }
       }
+    } catch {
+      // fallback
     }
-  } catch {
-    // fallback
   }
 
   // 2. Fallback to OpenLibrary Trending Daily
@@ -62,7 +63,7 @@ export async function fetchTrendingBooks(): Promise<OpenLibraryWork[]> {
   return [];
 }
 
-export async function fetchSubjectBooks(subject: string, limit: number = 36): Promise<any[]> {
+export async function fetchSubjectBooks(subject: string, limit: number = 36, gutenbergEnabled = true): Promise<any[]> {
   const gutendexTopicMap: Record<string, string> = {
     science_fiction: 'science fiction',
     classic_literature: 'classic',
@@ -71,24 +72,25 @@ export async function fetchSubjectBooks(subject: string, limit: number = 36): Pr
 
   const topic = gutendexTopicMap[subject] || subject;
 
-  // 1. Try Gutendex
-  try {
-    const res = await fetchWithTimeout(`${GUTENDEX_BASE}/?topic=${encodeURIComponent(topic)}`, 3000);
-    if (res.ok) {
-      const data = await res.json();
-      if (data.results && data.results.length > 0) {
-        const works = data.results.slice(0, limit).map((item: any) => ({
-          key: `gutenberg-${item.id}`,
-          title: item.title,
-          authors: (item.authors || []).map((a: any) => ({ name: a.name })),
-          first_publish_year: undefined,
-          cover_url: item.formats?.['image/jpeg'] || undefined,
-        }));
-        if (works.length > 0) return works;
+  if (gutenbergEnabled) {
+    try {
+      const res = await fetchWithTimeout(`${GUTENDEX_BASE}/?topic=${encodeURIComponent(topic)}`, 3000);
+      if (res.ok) {
+        const data = await res.json();
+        if (data.results && data.results.length > 0) {
+          const works = data.results.slice(0, limit).map((item: any) => ({
+            key: `gutenberg-${item.id}`,
+            title: item.title,
+            authors: (item.authors || []).map((a: any) => ({ name: a.name })),
+            first_publish_year: undefined,
+            cover_url: item.formats?.['image/jpeg'] || undefined,
+          }));
+          if (works.length > 0) return works;
+        }
       }
+    } catch {
+      // fallback
     }
-  } catch {
-    // fallback
   }
 
   // 2. Fallback to OpenLibrary subject API

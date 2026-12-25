@@ -21,6 +21,20 @@ use crate::sources::{
 
 // ─── Constants ─────────────────────────────────────────────────────────────────
 
+fn is_unavailable_page(body: &str) -> bool {
+    body.len() < 4096
+        && (body.contains("Error. Page cannot be displayed.")
+            || (body.contains("window.location.replace(")
+                && body.contains("<title>Loading...</title>")))
+}
+
+#[test]
+fn reject_redirect_instead_of_reporting_empty_catalog() {
+    assert!(is_unavailable_page("<title>Loading...</title><script>window.location.replace('/')</script>"));
+    assert!(is_unavailable_page("<h3>Error. Page cannot be displayed.</h3>"));
+    assert!(!is_unavailable_page("<title>Search</title>"));
+}
+
 const BASE_URL: &str = "https://manhwahub.net";
 /// The Madara post-type slug used in URLs and search queries.
 const TOON_PATH: &str = "webtoon";
@@ -147,6 +161,9 @@ impl ManhwahubEngine {
             )));
         }
 
+        if is_unavailable_page(&text) {
+            return Err(ShioriError::Source(SourceError::Network));
+        }
         Ok(text)
     }
 
@@ -170,7 +187,7 @@ impl ManhwahubEngine {
                 _ => SourceHealth::Unavailable,
             });
         }
-        Ok(if status.is_success() {
+        Ok(if status.is_success() && !is_unavailable_page(&body) {
             SourceHealth::Available
         } else {
             SourceHealth::Unavailable
@@ -397,7 +414,7 @@ impl ManhwahubEngine {
                     Err(fb_err @ ShioriError::Source(_)) => return Err(fb_err),
                     Err(fb_err) => {
                         log::warn!("[source:manhwahub] search error: {} (fallback: {})", e, fb_err);
-                        return Ok(vec![]);
+                        return Err(e);
                     }
                 }
             }

@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { GutendexResponse } from './types';
 import type { OnlineAdvancedFilters } from '@/store/onlineSearchStore';
 
@@ -14,19 +15,24 @@ const GUTENBERG_CACHE_TTL = 60 * 60 * 1000; // 1h
 // some networks (mobile carriers / filtered regions) it blackholes requests
 // entirely — without this cap an unanswered fetch made the books search
 // spinner spin forever (Promise.allSettled waits for every fetcher).
-const GUTENBERG_FETCH_TIMEOUT_MS = 10_000;
+const GUTENBERG_FETCH_TIMEOUT_MS = 5_000;
 
 /**
  * fetch() with a timeout, still abortable by the caller's signal.
  * Whichever fires first (timeout or external abort) cancels the request.
  */
-async function fetchWithTimeout(url: string, signal?: AbortSignal): Promise<Response> {
+async function fetchWithTimeout(url: string, signal?: AbortSignal): Promise<GutendexResponse> {
+  signal?.throwIfAborted();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), GUTENBERG_FETCH_TIMEOUT_MS);
   const onOuterAbort = () => controller.abort();
   signal?.addEventListener('abort', onOuterAbort);
   try {
-    return await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) throw new Error('Catalog unavailable');
+    const data = await response.json();
+    if (!Array.isArray(data?.results)) throw new Error('Invalid catalog response');
+    return data;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onOuterAbort);
@@ -99,23 +105,22 @@ export async function fetchGutenbergBooks(
     return cached;
   }
 
-  const response = await fetchWithTimeout(urlStr, signal);
-  if (!response.ok) {
-    throw new Error(`Failed to fetch Gutenberg books: ${response.statusText}`);
+  let data: GutendexResponse;
+  try {
+    data = await fetchWithTimeout(urlStr, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    // The direct catalog has no structured language or author-year filters.
+    if (filters?.language || filters?.yearStart != null || filters?.yearEnd != null) throw error;
+    data = await invoke<GutendexResponse>('search_gutenberg_catalog', {
+      query: url.searchParams.get('search') || '', page,
+    });
+    signal?.throwIfAborted();
   }
-
-  const data = (await response.json()) as GutendexResponse;
   writeGutenbergCache(urlStr, data);
   return data;
 }
 
-export async function fetchPopularGutenbergBooks(): Promise<GutendexResponse> {
-  const url = new URL(API_BASE);
-  url.searchParams.set('sort', 'popular');
-  const response = await fetchWithTimeout(url.toString());
-  if (!response.ok) {
-    throw new Error(`Failed to fetch popular Gutenberg books: ${response.statusText}`);
-  }
-
-  return response.json();
+export function fetchPopularGutenbergBooks(): Promise<GutendexResponse> {
+  return fetchGutenbergBooks('');
 }

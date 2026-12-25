@@ -1,3 +1,4 @@
+import { sourceMessage } from '@/lib/onlineReliability';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { listen } from '@tauri-apps/api/event';
@@ -71,6 +72,7 @@ interface OnlineDownloadStore {
   setDownload: (id: string, progress: DownloadProgress) => void;
   /** Remember the book title for a target id (merged, never clobbers progress). */
   registerDownload: (id: string, title: string, unit?: 'bytes' | 'pages' | 'chapters', managedImport?: boolean) => void;
+  finishChapterFailure: (id: string, reason: string, cancelled: boolean) => void;
   clearDownload: (id: string) => void;
   initializeListeners: () => void;
   setSourceDownloadJob: (job: SourceDownloadJob) => void;
@@ -98,7 +100,7 @@ const downloadJobProgress = (job: SourceDownloadJob): DownloadProgress => ({
 
 export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       downloads: {},
       setDownload: (id, progress) =>
         set((state) => ({
@@ -154,6 +156,16 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
             },
           };
         }),
+      finishChapterFailure: (id, reason, cancelled) => set((state) => {
+        const chapter = state.downloads[id];
+        if (!chapter) return state;
+        const updated: DownloadProgress = {
+          ...chapter, managedImport: true,
+          status: cancelled ? 'cancelled' : 'error',
+          error: cancelled ? undefined : reason,
+        };
+        return { downloads: { ...state.downloads, [id]: updated } };
+      }),
       clearDownload: (id) =>
         set((state) => {
           const newDownloads = { ...state.downloads };
@@ -200,18 +212,16 @@ export const useOnlineDownloadStore = create<OnlineDownloadStore>()(
           }));
         });
 
-        // Backend emits `download_failed` right before the LibGen/Gutenberg
-        // command returns Err (stalled connection, per-chunk timeout, all
-        // mirrors failed). Mark every in-flight item with this title as failed
-        // so the queue stops the spinner and shows the error state, and push a
-        // toast with the actual error. Never leave an item "Downloading…".
+        // Managed imports own their final status, including transient retries.
         listen<{ title: string; error: string }>('download_failed', (event) => {
-          const { title, error } = event.payload;
+          const { title } = event.payload;
+          const error = sourceMessage(event.payload.error);
+          if (!Object.values(get().downloads).some(item => !item.managedImport && item.title === title)) return;
           set((state) => {
             const updated = { ...state.downloads };
             let changed = false;
             for (const [id, item] of Object.entries(updated)) {
-              if (['resolving', 'downloading', 'importing'].includes(item.status) && item.title === title) {
+              if (!item.managedImport && ['resolving', 'downloading', 'importing'].includes(item.status) && item.title === title) {
                 updated[id] = { ...item, status: 'error', error };
                 changed = true;
               }

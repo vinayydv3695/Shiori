@@ -1,3 +1,5 @@
+import { useSourceHealthStore } from '@/store/sourceHealthStore';
+import { sourceMessage } from '@/lib/onlineReliability';
 import { useState, useRef, useCallback } from 'react';
 import { launchCacheGet, launchCacheSet } from '@/lib/launchCache';
 import { fetchLibgenBooks } from '@/online-books/libgen/api';
@@ -90,6 +92,11 @@ export function useGlobalSearch() {
         else if (filters.series) libgenQuery = filters.series;
       }
 
+      const isEnabled = (sourceId: string) => {
+        const s = useSourceStore.getState().sources.find((src) => src.id === sourceId);
+        return s ? Boolean(s.enabled && s.implemented) : false;
+      };
+
     if (page === 1) {
       setResults([]);
       setSourceWarnings([]);
@@ -97,7 +104,7 @@ export function useGlobalSearch() {
       // when reopening the books section with the same query.
         const cached = launchCacheGet<UnifiedSearchResult[]>(cacheKey);
         if (cached && cached.length > 0) {
-          setResults(source === 'all' ? cached : cached.filter((book) => book.source === source));
+          setResults(cached.filter(book => isEnabled(book.source) && (source === 'all' || book.source === source)));
         setHasMore(false);
       }
     }
@@ -125,11 +132,14 @@ export function useGlobalSearch() {
       };
 
       let anyHasMore = false;
+      let failed = 0;
+      const health = useSourceHealthStore.getState();
 
       const fetchGutenberg = async () => {
         try {
           const gutenbergRes = await fetchGutenbergBooks(discoveryQuery, page, filters, controller.signal);
           if (isStale()) return;
+          health.recordSuccess('gutenberg');
           if (gutenbergRes.results) {
             const unified: UnifiedSearchResult[] = [];
             gutenbergRes.results.forEach((book) => {
@@ -149,7 +159,7 @@ export function useGlobalSearch() {
               });
             });
             const filtered = applyFiltersAndSort(unified);
-            if (filtered.length > 0) anyHasMore = true;
+            if (gutenbergRes.next) anyHasMore = true;
             apply(prev => {
               const existingIds = new Set(prev.map(p => p.id));
               const newItems = filtered.filter(f => !existingIds.has(f.id));
@@ -158,10 +168,12 @@ export function useGlobalSearch() {
             });
           }
         } catch (e) {
-          if ((e as Error)?.name === 'AbortError') return;
+          if (isStale()) return;
+          failed++;
+          health.recordFailure('gutenberg', 'error');
           console.error("Gutenberg search error:", e);
           if (!isStale() && source === 'gutenberg') {
-            setError(getErrorMessage(e));
+            setError(sourceMessage(e));
           }
         }
       };
@@ -170,6 +182,7 @@ export function useGlobalSearch() {
         try {
           const libgenRes = await fetchLibgenBooks(libgenQuery, page, 50);
           if (isStale()) return;
+          health.recordSuccess('libgen');
           if (libgenRes.items) {
             const unified: UnifiedSearchResult[] = [];
             libgenRes.items.forEach((book: any) => {
@@ -205,9 +218,12 @@ export function useGlobalSearch() {
             });
           }
         } catch (e) {
+          if (isStale()) return;
+          failed++;
+          health.recordFailure('libgen', 'error');
           console.error("Libgen search error:", e);
           if (!isStale() && source === 'libgen') {
-            setError(getErrorMessage(e));
+            setError(sourceMessage(e));
           }
         }
       };
@@ -216,6 +232,7 @@ export function useGlobalSearch() {
         try {
           const annasRes = await fetchAnnasArchiveBooks(libgenQuery, page, 50);
           if (isStale()) return;
+          health.recordSuccess('annas-archive');
           if (annasRes.items) {
             const unified: UnifiedSearchResult[] = [];
             annasRes.items.forEach((book: any) => {
@@ -245,9 +262,12 @@ export function useGlobalSearch() {
             });
           }
         } catch (e) {
+          if (isStale()) return;
+          failed++;
+          health.recordFailure('annas-archive', 'error');
           console.error("Annas Archive search error:", e);
           if (!isStale() && source === 'annas-archive') {
-            setError(getErrorMessage(e));
+            setError(sourceMessage(e));
           }
         }
       };
@@ -256,23 +276,27 @@ export function useGlobalSearch() {
         try {
           const response = await pluginApi.searchWithMeta(sourceId, discoveryQuery, page, 50);
           if (isStale()) return;
+          health.recordSuccess(sourceId);
           const unified: UnifiedSearchResult[] = response.items.map((item) => ({
             id: item.id,
             source: sourceId,
             title: item.title,
-            author: item.author || 'Unknown',
+            author: item.author || String(item.extra?.author || 'Unknown'),
             coverUrl: item.coverUrl || item.cover_url,
             downloadUrl: item.id,
             sourceContentId: item.id,
             downloadMode: item.extra?.downloadMode === 'serialEpub' ? 'serialEpub' : undefined,
             extra: item.extra,
           }));
-          if (unified.length) anyHasMore = true;
+          if (response.total != null ? (response.offset ?? (page - 1) * 50) + unified.length < response.total : unified.length >= (response.limit || 50)) anyHasMore = true;
           apply((previous) => {
             const seen = new Set(previous.map((item) => `${item.source}:${item.id}`));
             return [...previous, ...unified.filter((item) => !seen.has(`${item.source}:${item.id}`))];
           });
         } catch (error) {
+          if (isStale()) return;
+          failed++;
+          health.recordFailure(sourceId, 'error');
           console.error(`${sourceId} search error:`, error);
           const parsed = parseError(error);
           const message = parsed.userMessage || getErrorMessage(error);
@@ -285,18 +309,13 @@ export function useGlobalSearch() {
             const verificationUrl = cfg?.website || (sourceId === 'royalroad' ? 'https://www.royalroad.com' : 'https://www.scribblehub.com');
             setSourceWarnings((current) => [...current.filter((warning) => warning.sourceId !== sourceId), {
               sourceId,
-              message: `Verification is required to search ${sourceId === 'royalroad' ? 'Royal Road' : 'Scribble Hub'}: ${message}`,
+              message: `Verification is required to search ${sourceId === 'royalroad' ? 'Royal Road' : 'Scribble Hub'}: ${/https?:\/\//i.test(message) ? 'Browser verification required.' : message}`,
               verificationUrl,
             }]);
           } else if (!isStale() && source === sourceId) {
-            setError(message);
+            setError(sourceMessage(message));
           }
         }
-      };
-
-      const isEnabled = (sourceId: string) => {
-        const s = useSourceStore.getState().sources.find((src) => src.id === sourceId);
-        return s ? Boolean(s.enabled && s.implemented) : false;
       };
 
       const fetchers: Promise<void>[] = [];
@@ -316,11 +335,14 @@ export function useGlobalSearch() {
       }
       await Promise.allSettled(fetchers);
       if (!isStale()) {
+        if (source === 'all' && failed && failed === fetchers.length) {
+          setError('No sources responded. Check your connection or verify access in Sources.');
+        }
         setHasMore(anyHasMore);
       }
   } catch (err: unknown) {
     if (isStale() || (err as Error)?.name === 'AbortError') return;
-      setError(getErrorMessage(err));
+      setError(sourceMessage(err));
     } finally {
       clearTimeout(overallTimer);
       if (!isStale()) {
@@ -339,5 +361,5 @@ export function useGlobalSearch() {
     setHasMore(false);
   }, []);
 
-  return { results, loading, error, hasMore, sourceWarnings, search, clear };
+  return { results, loading, error, hasMore: hasMore && results.length < RESULTS_CAP, sourceWarnings, search, clear };
 }

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { getErrorMessage } from '@/lib/errors';
+import { sourceMessage, retryTransfer } from '@/lib/onlineReliability';
 import { pluginApi, type Chapter, type Page } from '@/lib/pluginSources';
 
 // Monotonic token for chapter page loads, mirroring libraryStore.ts's requestId
@@ -103,18 +103,22 @@ export const useOnlineMangaReaderStore = create<OnlineMangaReaderState>((set, ge
     const gen = ++chapterLoadGen;
     set({ isLoading: true, error: null });
     try {
-      const pages = await pluginApi.getPages(sourceId, chapterId);
+      const pages = await retryTransfer(async () => {
+        if (gen !== chapterLoadGen) throw new Error('Cancelled');
+        return pluginApi.getPages(sourceId, chapterId);
+      });
       if (gen !== chapterLoadGen) return; // stale: a newer chapter load owns the state
       const sortedPages = pages.slice().sort((a, b) => a.index - b.index);
       set({ pages: sortedPages, currentPageIndex: 0, isLoading: false });
     } catch (err) {
       if (gen !== chapterLoadGen) return; // stale: don't clear the newer chapter's loading state
-      const message = getErrorMessage(err) || 'Failed to load chapter pages';
+      const message = sourceMessage(err);
       set({ isLoading: false, error: message, pages: [] });
     }
   },
 
-  reset: () =>
+  reset: () => {
+    chapterLoadGen++;
     set({
       sourceId: null,
       contentId: null,
@@ -127,7 +131,8 @@ export const useOnlineMangaReaderStore = create<OnlineMangaReaderState>((set, ge
       currentPageIndex: 0,
       isLoading: false,
       error: null,
-    }),
+    });
+  },
 
   addToLibrary: async () => {
     const state = get();

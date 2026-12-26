@@ -496,17 +496,18 @@ pub async fn proxy_manga_image(
     cf_state: State<'_, crate::cloudflare::commands::CloudflareState>,
     source_id: String,
     image_url: String,
-) -> Result<Vec<u8>> {
+) -> Result<tauri::ipc::Response> {
     // Same enable gate as every other source command: a disabled source must
     // not keep serving images.
     let registry = state.plugin_registry.read().await;
     ensure_enabled(&registry, &source_id)?;
+    drop(registry);
 
     // Image disk cache (Slice 4): serve cached bytes without re-downloading.
     let image_cache = state.image_disk_cache.clone();
     if let Some(cached) = image_cache.get(&source_id, &image_url) {
         log::debug!("[proxy] image cache hit ({})", source_id);
-        return Ok(cached);
+        return Ok(tauri::ipc::Response::new(cached));
     }
 
     let session_headers = crate::cloudflare::commands::session_headers_for_image(
@@ -561,7 +562,7 @@ pub async fn proxy_manga_image(
         .to_string();
     image_cache.put(&source_id, &image_url, &bytes, &content_type);
 
-    Ok(bytes)
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 // ─── ToonGod Cloudflare bypass config ─────────────────────────────────────────

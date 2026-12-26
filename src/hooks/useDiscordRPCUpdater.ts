@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 import { useUIStore } from '@/store/uiStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useMangaContentStore } from '@/store/mangaReaderStore';
@@ -119,10 +119,11 @@ export function useDiscordRPCUpdater() {
   const mangaOnlineSource = useMangaContentStore(s => s.onlineSource);
 
   const { setActivity, isConnected } = useDiscordPresence();
-  const cancelRef = useRef(false);
+
 
   useEffect(() => {
-    cancelRef.current = false;
+    if (!isConnected) return;
+    let cancelled = false;
 
     const update = async () => {
       // 1. Prioritize Manga Reader
@@ -148,7 +149,7 @@ export function useDiscordRPCUpdater() {
           imageKey = await resolveOpenLibraryUrl(imageKey);
         }
         imageKey = formatForDiscordRpc(imageKey);
-        if (cancelRef.current) return;
+        if (cancelled) return;
 
         setActivity({
           details: `Reading: ${title}`,
@@ -176,7 +177,7 @@ export function useDiscordRPCUpdater() {
           imageKey = await resolveOpenLibraryUrl(imageKey);
         }
         imageKey = formatForDiscordRpc(imageKey);
-        if (cancelRef.current) return;
+        if (cancelled) return;
 
         setActivity({
           details: `Reading: ${readerContent.title}`,
@@ -188,7 +189,7 @@ export function useDiscordRPCUpdater() {
       }
 
       // 3. Browsing
-      if (!cancelRef.current) {
+      if (!cancelled) {
         setActivity({
           details: getViewDescription(currentView),
           state: 'Shiori',
@@ -199,7 +200,7 @@ export function useDiscordRPCUpdater() {
     };
 
     update();
-    return () => { cancelRef.current = true; };
+    return () => { cancelled = true; };
   }, [
     currentView,
     
@@ -216,4 +217,10 @@ export function useDiscordRPCUpdater() {
     setActivity,
     isConnected
   ]);
+}
+
+// Keep per-page subscriptions out of the root app render.
+export function DiscordPresence() {
+  useDiscordRPCUpdater();
+  return null;
 }

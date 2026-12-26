@@ -222,3 +222,21 @@ describe('matchesAdvancedFilters and countActiveFilterCriteria', () => {
     expect(matchesAdvancedFilters(book3, { ...EMPTY_FILTERS, readingStatus: ['on_hold'] })).toBe(true);
   });
 });
+
+it('merges a page into 50,000 books without duplicating rows or losing updates', async () => {
+  const books = Array.from({ length: 50_000 }, (_, i) => makeBook(i + 1))
+  useLibraryStore.setState({ books, totalCount: 50_002, offset: books.length })
+  mockedSearchBooks.mockResolvedValueOnce({
+    books: [makeBook(34, 'Changed'), makeBook(50001), makeBook(50001, 'Latest')],
+    total: 50_002, query: '',
+  })
+  await useLibraryStore.getState().loadMoreBooks()
+  const result = useLibraryStore.getState()
+  expect(result.books).toHaveLength(50_001)
+  expect(result.books[33].title).toBe('Changed')
+  expect(books[33].title).toBe('Book 34')
+  expect(result.books.at(-1)?.title).toBe('Latest')
+  mockedSearchBooks.mockResolvedValueOnce({ books: [], total: 50_002, query: '' })
+  await result.loadMoreBooks()
+  expect(useLibraryStore.getState().hasMore).toBe(false)
+})

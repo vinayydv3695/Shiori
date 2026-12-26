@@ -60,15 +60,15 @@ export function BulkActionBar({
 
   // Determine series vs standalone breakdown for informative count
   const { seriesCount, standaloneCount } = useMemo(() => {
-    const seriesMap = new Map<string, number[]>();
+    if (!selectedBookIds.size) return { seriesCount: 0, standaloneCount: 0 };
+    const seriesNames = new Set<string>();
     let standalone = 0;
 
     for (const b of books) {
       if (b.id != null && selectedBookIds.has(b.id)) {
         const sName = b.series?.trim();
         if (sName) {
-          if (!seriesMap.has(sName)) seriesMap.set(sName, []);
-          seriesMap.get(sName)!.push(b.id);
+          seriesNames.add(sName);
         } else {
           standalone++;
         }
@@ -76,7 +76,7 @@ export function BulkActionBar({
     }
 
     return {
-      seriesCount: seriesMap.size,
+      seriesCount: seriesNames.size,
       standaloneCount: standalone,
     };
   }, [books, selectedBookIds]);

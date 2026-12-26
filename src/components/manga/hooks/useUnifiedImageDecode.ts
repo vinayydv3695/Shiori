@@ -1,8 +1,8 @@
 import { registerMemoryCache } from '@/lib/lowMemory';
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { getMangaPageUrl } from './useMangaPreloader';
+import { useState, useEffect, useCallback } from 'react';
+import { forgetMangaPath, getMangaPageUrl } from './useMangaPreloader';
 import { useMangaContentStore } from '@/store/mangaReaderStore';
-import { api } from '@/lib/tauri';
+import { api, isAndroid } from '@/lib/tauri';
 import { logger } from '@/lib/logger';
 
 const PROXIED_ONLINE_IMAGE_SOURCES = new Set([
@@ -16,94 +16,48 @@ const PROXIED_ONLINE_IMAGE_SOURCES = new Set([
     'mangadex',
 ]);
 
-/**
- * Unified hook for image loading that works with both local and online sources.
- * 
- * For local sources: Uses the existing IPC-based getMangaPageUrl
- * For online sources: Uses direct URLs or proxied images (for sources like ToonGod)
- */
+// Cache encoded blobs, never a mounted page's object URL. Eviction and
+// memory-pressure cleanup must not break images that are still decoding.
+const blobs = new Map<string, Blob>();
+const pending = new Map<string, Promise<Blob>>();
+const byteLimit = (isAndroid ? 16 : 40) * 1024 * 1024;
+let bytesHeld = 0;
+let preloadWindow = 0;
 
-/**
- * Bounded LRU for proxied online images (blob URLs). Memory guardrail
- * (performance plan Slice 6): max ~60 entries / 64 MB. Evicted blob URLs are
- * revoked so the page never holds decoded image data forever during long
- * reading sessions. LRU order = display likely, so an on-screen page is
- * essentially never evicted.
- */
-class OnlineImageLru {
-    private entries = new Map<string, { url: string; bytes: number }>();
-    private totalBytes = 0;
-    private readonly maxEntries: number;
-    private readonly maxBytes: number;
+function removeBlob(key: string) {
+    bytesHeld -= blobs.get(key)?.size ?? 0;
+    blobs.delete(key);
+}
 
-    constructor(maxEntries: number = 60, maxBytes: number = 64 * 1024 * 1024) {
-        this.maxEntries = maxEntries;
-        this.maxBytes = maxBytes;
+async function getBlob(source: string, chapter: string, url: string): Promise<Blob> {
+    const key = `${source}:${chapter}:${url}`;
+    const hit = blobs.get(key);
+    if (hit) {
+        blobs.delete(key);
+        blobs.set(key, hit);
+        return hit;
     }
-
-    get(key: string): string | undefined {
-        const e = this.entries.get(key);
-        if (!e) return undefined;
-        // LRU touch: move to most-recent end.
-        this.entries.delete(key);
-        this.entries.set(key, e);
-        return e.url;
-    }
-
-    set(key: string, url: string, bytes: number): void {
-        const prev = this.entries.get(key);
-        if (prev) {
-            this.totalBytes -= prev.bytes;
-            if (prev.url.startsWith('blob:')) URL.revokeObjectURL(prev.url);
+    const active = pending.get(key);
+    if (active) return active;
+    const request = api.proxyMangaImage(source, url).then(bytes => {
+        const blob = new Blob([bytes], { type: 'image/jpeg' });
+        if (pending.get(key) === request && blob.size <= byteLimit) {
+            while (blobs.size >= 40 || bytesHeld + blob.size > byteLimit) {
+                removeBlob(blobs.keys().next().value!);
+            }
+            blobs.set(key, blob);
+            bytesHeld += blob.size;
         }
-        // Evict oldest until within both caps, revoking evicted blobs.
-        while (
-            this.entries.size > 0 &&
-            (this.entries.size >= this.maxEntries || this.totalBytes + bytes > this.maxBytes)
-        ) {
-            const oldestKey = this.entries.keys().next().value as string;
-            const oldest = this.entries.get(oldestKey);
-            if (!oldest) break;
-            this.totalBytes -= oldest.bytes;
-            if (oldest.url.startsWith('blob:')) URL.revokeObjectURL(oldest.url);
-            this.entries.delete(oldestKey);
-        }
-        this.entries.set(key, { url, bytes });
-        this.totalBytes += bytes;
-    }
-
-    has(key: string): boolean {
-        return this.entries.has(key);
-    }
-
-    delete(key: string): void {
-        const e = this.entries.get(key);
-        if (e) {
-            this.totalBytes -= e.bytes;
-            if (e.url.startsWith('blob:')) URL.revokeObjectURL(e.url);
-        }
-        this.entries.delete(key);
-    }
-
-    clear(): void {
-        for (const e of this.entries.values()) {
-            if (e.url.startsWith('blob:')) URL.revokeObjectURL(e.url);
-        }
-        this.entries.clear();
-        this.totalBytes = 0;
-    }
-
-    get size(): number {
-        return this.entries.size;
-    }
-
-    get bytes(): number {
-        return this.totalBytes;
+        return blob;
+    });
+    pending.set(key, request);
+    try {
+        return await request;
+    } finally {
+        if (pending.get(key) === request) pending.delete(key);
     }
 }
 
-// Cache for proxied online images (blob URLs) — bounded LRU, see above.
-const onlineImageCache = new OnlineImageLru();
 registerMemoryCache('manga-images', clearOnlineImageCache);
 
 export function useUnifiedImageDecode(
@@ -115,28 +69,18 @@ export function useUnifiedImageDecode(
 ) {
     const sourceType = useMangaContentStore(s => s.sourceType);
     const bookId = useMangaContentStore(s => s.bookId);
-    const onlineSource = useMangaContentStore(s => s.onlineSource);
+    const activeSourceId = useMangaContentStore(s => overrideSourceId || s.onlineSource?.sourceId);
+    const activeChapterId = useMangaContentStore(s => overrideChapterId || s.onlineSource?.chapterId);
+    const pageUrl = useMangaContentStore(s => overrideUrl || s.onlineSource?.pageUrls[pageIndex]);
     
     const [url, setUrl] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [retryCount, setRetryCount] = useState(0);
-    const mountedRef = useRef(true);
-    const currentBlobUrlRef = useRef<string | null>(null);
-
-    useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-            // Clean up blob URL on unmount if we created one
-            if (currentBlobUrlRef.current && currentBlobUrlRef.current.startsWith('blob:')) {
-                // Don't revoke cached URLs - they may be used elsewhere
-            }
-        };
-    }, []);
-
     useEffect(() => {
         let cancelled = false;
+        let objectUrl: string | undefined;
+        setUrl(null);
         setLoading(true);
         setError(null);
 
@@ -147,49 +91,26 @@ export function useUnifiedImageDecode(
                 if (sourceType === 'local' && bookId !== null) {
                     // Local source: use existing IPC mechanism
                     const imageUrl = await getMangaPageUrl(bookId, pageIndex, maxDimension);
-                    if (cancelled || !mountedRef.current) return;
+                    if (cancelled) return;
                     setUrl(imageUrl);
                     setLoading(false);
-                } else if (sourceType === 'online' && onlineSource) {
+                } else if (sourceType === 'online' && activeSourceId && activeChapterId) {
                     // Online source
-                    const pageUrl = overrideUrl || onlineSource.pageUrls[pageIndex];
                     if (!pageUrl) {
                         throw new Error(`No URL for page ${pageIndex + 1}`);
                     }
 
-                    const activeSourceId = overrideSourceId || onlineSource.sourceId;
-                    const activeChapterId = overrideChapterId || onlineSource.chapterId;
-
                     const needsProxy = PROXIED_ONLINE_IMAGE_SOURCES.has(activeSourceId);
                     
                     if (needsProxy) {
-                        // Check cache first
-                        const cacheKey = `${activeSourceId}:${activeChapterId}:${pageUrl}`; // Use pageUrl instead of pageIndex for uniqueness across chapters
-                        const cached = onlineImageCache.get(cacheKey);
-                        
-                        if (cached) {
-                            if (cancelled || !mountedRef.current) return;
-                            setUrl(cached);
-                            setLoading(false);
-                            return;
-                        }
-
-                        // Proxy the image through backend
-                        const bytes = await api.proxyMangaImage(activeSourceId, pageUrl);
-                        if (cancelled || !mountedRef.current) return;
-                        
-                        const blob = new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' });
-                        const blobUrl = URL.createObjectURL(blob);
-
-                        // Cache the blob URL (bounded LRU; tracks byte size)
-                        onlineImageCache.set(cacheKey, blobUrl, bytes.length);
-                        currentBlobUrlRef.current = blobUrl;
-                        
-                        setUrl(blobUrl);
+                        const blob = await getBlob(activeSourceId, activeChapterId, pageUrl);
+                        if (cancelled) return;
+                        objectUrl = URL.createObjectURL(blob);
+                        setUrl(objectUrl);
                         setLoading(false);
                     } else {
-                        // Direct URL (e.g., MangaDex has CORS-friendly CDN)
-                        if (cancelled || !mountedRef.current) return;
+                        // Direct image URL
+                        if (cancelled) return;
                         setUrl(pageUrl);
                         setLoading(false);
                     }
@@ -199,7 +120,7 @@ export function useUnifiedImageDecode(
                     setLoading(false);
                 }
             } catch (err) {
-                if (cancelled || !mountedRef.current) return;
+                if (cancelled) return;
                 logger.error(`[useUnifiedImageDecode] Failed to load page ${pageIndex}:`, err);
                 setError(err instanceof Error ? err.message : String(err));
                 setLoading(false);
@@ -208,38 +129,33 @@ export function useUnifiedImageDecode(
 
         loadImage();
 
-        return () => { cancelled = true; };
-    }, [sourceType, bookId, onlineSource, pageIndex, maxDimension, retryCount, overrideUrl, overrideChapterId, overrideSourceId]);
+        return () => {
+            cancelled = true;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+        };
+    }, [sourceType, bookId, pageIndex, maxDimension, retryCount, pageUrl, activeChapterId, activeSourceId]);
 
     const retry = useCallback(() => {
-        // Clear cache entry on retry for online sources (LRU.delete revokes
-        // the blob URL; no manual revoke needed).
-        if (sourceType === 'online' && (onlineSource || (overrideSourceId && overrideUrl))) {
-            const activeSourceId = overrideSourceId || onlineSource?.sourceId;
-            const activeChapterId = overrideChapterId || onlineSource?.chapterId;
-            const activeUrl = overrideUrl || onlineSource?.pageUrls[pageIndex];
-            if (!activeSourceId || !activeUrl) return;
 
-            const cacheKey = `${activeSourceId}:${activeChapterId}:${activeUrl}`;
-            onlineImageCache.delete(cacheKey);
+        if (sourceType === 'local' && bookId != null) forgetMangaPath(bookId, pageIndex, maxDimension);
+        if (sourceType === 'online' && activeSourceId && activeChapterId && pageUrl) {
+            const cacheKey = `${activeSourceId}:${activeChapterId}:${pageUrl}`;
+            removeBlob(cacheKey);
+            pending.delete(cacheKey);
         }
         setRetryCount(c => c + 1);
-    }, [sourceType, onlineSource, pageIndex, overrideSourceId, overrideChapterId, overrideUrl]);
+    }, [sourceType, bookId, maxDimension, pageIndex, activeSourceId, activeChapterId, pageUrl]);
 
     return { url, loading, error, retry };
 }
 
-/**
- * Clear all cached online images (call when closing manga reader or changing
- * chapters). Revokes every blob URL.
- */
 export function clearOnlineImageCache(): void {
-    onlineImageCache.clear();
+    preloadWindow++;
+    pending.clear();
+    blobs.clear();
+    bytesHeld = 0;
 }
 
-/**
- * Preload online images for adjacent pages
- */
 export async function preloadOnlinePages(
     sourceId: string,
     chapterId: string,
@@ -247,30 +163,18 @@ export async function preloadOnlinePages(
     centerPage: number,
     radius: number = 3
 ): Promise<void> {
-    const needsProxy = PROXIED_ONLINE_IMAGE_SOURCES.has(sourceId);
-    
-    for (let offset = 1; offset <= radius; offset++) {
-        const indices = [centerPage + offset, centerPage - offset].filter(
-            i => i >= 0 && i < pageUrls.length
-        );
-        
-        for (const idx of indices) {
-            const pageUrl = pageUrls[idx];
-            if (!pageUrl) continue;
-            
-            const cacheKey = `${sourceId}:${chapterId}:${pageUrl}`;
-            if (onlineImageCache.has(cacheKey)) continue;
-
+    const windowId = ++preloadWindow;
+    if (!PROXIED_ONLINE_IMAGE_SOURCES.has(sourceId)) return;
+    const ahead = Math.min(radius, isAndroid ? 4 : 8);
+    for (let offset = 1; offset <= ahead; offset++) {
+        for (const index of [centerPage + offset, centerPage - offset]) {
+            if (windowId !== preloadWindow || document.hidden) return;
+            const url = pageUrls[index];
+            if (!url) continue;
             try {
-                if (needsProxy) {
-                    const bytes = await api.proxyMangaImage(sourceId, pageUrl);
-                    const blob = new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' });
-                    const blobUrl = URL.createObjectURL(blob);
-                    onlineImageCache.set(cacheKey, blobUrl, bytes.length);
-                }
-                // For non-proxy sources, the browser will cache naturally
+                await getBlob(sourceId, chapterId, url);
             } catch {
-                // Silently ignore preload failures
+                // A visible page retries through the normal error UI.
             }
         }
     }

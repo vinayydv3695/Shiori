@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect, useDeferredValue } from 'react';
+import { useMemo, useRef, useState, useEffect, useDeferredValue } from 'react';
 import { useLibraryStore, matchesAdvancedFilters } from '@/store/libraryStore';
 import { useShelfStore } from '@/store/shelfStore';
 import { useUIStore } from '@/store/uiStore';
@@ -174,19 +174,23 @@ export function useLibraryFilter(searchQuery: string) {
   // fire searchBooks IPC round-trips. Domain/section switches apply instantly (0ms).
   const debouncedServerSearchQuery = useDebounce(serverSearchQuery, query ? 250 : 0);
 
-  // Keep store in sync with server-side query mode.
+  // One owner for the first page and later queries, including Strict Mode
+  // effect replay. Read the latest store value before issuing another IPC.
+  const initialized = useRef(false);
   useEffect(() => {
-    const currentKey = JSON.stringify(serverSearchQueryState);
+    const currentKey = JSON.stringify(useLibraryStore.getState().serverSearchQuery);
     const nextKey = JSON.stringify(debouncedServerSearchQuery);
-    if (currentKey === nextKey) return;
+    if (initialized.current && currentKey === nextKey) return;
+    initialized.current = true;
 
     setServerSearchQuery(debouncedServerSearchQuery);
     void loadInitialBooks();
   }, [debouncedServerSearchQuery, serverSearchQueryState, setServerSearchQuery, loadInitialBooks]);
 
   // Precompute lowercase searchable fields once per source array.
+  const needsIndex = Boolean(query && !serverSearchQuery);
   const searchIndex = useMemo(() => {
-    if (!query || serverSearchQuery) return null;
+    if (!needsIndex) return null;
     return sourceBooks.map(book => ({
       book,
       title: book.title.toLowerCase(),
@@ -195,7 +199,7 @@ export function useLibraryFilter(searchQuery: string) {
       publisher: (book.publisher ?? '').toLowerCase(),
       series: (book.series ?? '').toLowerCase(),
     }));
-  }, [sourceBooks, query, serverSearchQuery]);
+  }, [sourceBooks, needsIndex]);
 
   const displayBooks = useMemo(() => {
     // In server-query mode, store.books already contains the filtered page.

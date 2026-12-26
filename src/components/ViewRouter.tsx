@@ -1,11 +1,11 @@
 import { lazy, Suspense } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { LibraryGrid } from "./library/LibraryGrid"
 import { SectionErrorBoundary } from "./ErrorBoundary"
 import { Book, isAndroid } from "@/lib/tauri"
 import { DomainView } from "@/store/uiStore"
 import { IS_STORE_BUILD } from "@/lib/storeConfig"
 
+const LibraryGrid = lazy(() => import("./library/LibraryGrid").then(m => ({ default: m.LibraryGrid })))
 const HomePage = lazy(() => import("./home/HomePage").then(m => ({ default: m.HomePage })))
 const RSSFeedManager = lazy(() => import("./rss/RSSFeedManager"))
 const RSSArticleList = lazy(() => import("./rss/RSSArticleList").then(m => ({ default: m.RSSArticleList })))
@@ -103,20 +103,22 @@ export function ViewRouter({
 
         {currentView === 'library' && (
           <SectionErrorBoundary label="Library">
-            <LibraryGrid
-              books={displayBooks}
-              currentDomain={currentDomain}
-              onBookClick={handleOpenBook}
-              onViewDetails={handleViewDetails}
-              onEditBook={handleEditBook}
-              onDeleteBook={handleDeleteBook}
-              onAddToShelf={dialogs.openShelfSelectDialog}
-              onManageTags={dialogs.openTagSelectDialog}
-              searchQuery={searchQuery}
-              onSearchChange={onSearchChange}
-              onOpenAdvancedFilter={onOpenAdvancedFilter}
-              onViewSeries={dialogs.openSeriesView}
-            />
+            <Suspense fallback={<SectionSkeletonLoader variant="grid" />}>
+              <LibraryGrid
+                books={displayBooks}
+                currentDomain={currentDomain}
+                onBookClick={handleOpenBook}
+                onViewDetails={handleViewDetails}
+                onEditBook={handleEditBook}
+                onDeleteBook={handleDeleteBook}
+                onAddToShelf={dialogs.openShelfSelectDialog}
+                onManageTags={dialogs.openTagSelectDialog}
+                searchQuery={searchQuery}
+                onSearchChange={onSearchChange}
+                onOpenAdvancedFilter={onOpenAdvancedFilter}
+                onViewSeries={dialogs.openSeriesView}
+              />
+            </Suspense>
           </SectionErrorBoundary>
         )}
 

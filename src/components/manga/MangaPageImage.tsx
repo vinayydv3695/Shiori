@@ -44,7 +44,9 @@ export const MangaPageImage = memo(function MangaPageImage({
 
     // Unified hook handles both local and online sources
     const { url, loading, error, retry } = useUnifiedImageDecode(pageIndex, effectiveMaxDimension, overrideUrl, overrideChapterId, overrideSourceId);
-    const [imgLoaded, setImgLoaded] = useState(false);
+    const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
+    const [failedUrl, setFailedUrl] = useState<string | null>(null);
+    const imgLoaded = !!url && url === loadedUrl;
     const imgRef = useRef<HTMLImageElement>(null);
 
     // Combine internal ref (for decode) and external ref (for virtualization)
@@ -62,11 +64,11 @@ export const MangaPageImage = memo(function MangaPageImage({
     );
 
     const handleImageLoad = useCallback(() => {
-        setImgLoaded(true);
+        setLoadedUrl(url);
         onLoad?.();
-    }, [onLoad]);
+    }, [onLoad, url]);
 
-    if (error) {
+    if (error || (url && failedUrl === url)) {
         return (
             <div className="manga-page-error" style={style}>
                 <AlertTriangle />
@@ -75,7 +77,7 @@ export const MangaPageImage = memo(function MangaPageImage({
                 <AppTooltip content="Retry loading this page">
                     <button
                         type="button"
-                        onClick={retry}
+                        onClick={() => { setFailedUrl(null); retry(); }}
                         className="manga-page-retry-btn"
                         aria-label="Retry loading this page"
                     >
@@ -108,6 +110,7 @@ export const MangaPageImage = memo(function MangaPageImage({
             )}
             {url && (
                 <img
+                    key={url}
                     ref={setRefs}
                     src={url}
                     alt={`Page ${pageIndex + 1}`}
@@ -123,6 +126,7 @@ export const MangaPageImage = memo(function MangaPageImage({
                         transition: 'transform 0.2s ease-in-out',
                     }}
                     onLoad={handleImageLoad}
+                    onError={() => setFailedUrl(url)}
                     draggable={false}
                     decoding="async"
                 />

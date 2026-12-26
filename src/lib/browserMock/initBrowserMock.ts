@@ -1,5 +1,4 @@
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
-import { mockBackend } from './mockBackend';
 
 const SIMULATE_ANDROID_KEY = 'shiori_simulate_android';
 const DEVICE_FRAME_KEY = 'shiori_sim_device_frame';
@@ -102,7 +101,9 @@ export function initBrowserMock(): void {
 
   // Initialize Tauri mocks
   mockWindows('main');
-  mockIPC((cmd, args) => mockBackend.handleInvoke(cmd, args), { shouldMockEvents: true });
+  // The native app never needs the simulator's generated books and covers.
+  const backend = import('./mockBackend');
+  mockIPC(async (cmd, args) => (await backend).mockBackend.handleInvoke(cmd, args), { shouldMockEvents: true });
 
   // Ensure convertFileSrc is available on __TAURI_INTERNALS__
   if ((window as any).__TAURI_INTERNALS__) {

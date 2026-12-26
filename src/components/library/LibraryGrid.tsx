@@ -305,7 +305,7 @@ export function LibraryGrid({
   // Books behind the current bulk selection (from the full loaded library,
   // not just the filtered/visible page) — snapshot for the dialogs.
   const selectedBooks = useMemo(
-    () => storeBooks.filter((book) => book.id != null && selectedBookIds.has(book.id)),
+    () => !selectedBookIds.size ? [] : storeBooks.filter((book) => book.id != null && selectedBookIds.has(book.id)),
     [storeBooks, selectedBookIds],
   );
   const selectedBookIdsList = useMemo(
@@ -313,8 +313,14 @@ export function LibraryGrid({
     [selectedBooks],
   );
   const visibleBookIds = useMemo(
-    () => visibleLibrary.flatMap((book) => (book.id != null ? [book.id] : [])),
-    [visibleLibrary],
+    () => {
+      const ids: number[] = [];
+      if (selectedBookIds.size) {
+        for (const book of visibleLibrary) if (book.id != null) ids.push(book.id);
+      }
+      return ids;
+    },
+    [visibleLibrary, selectedBookIds.size > 0],
   );
 
   const handleEditBook = useCallback((id: number) => onEditBook?.(id), [onEditBook]);

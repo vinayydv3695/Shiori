@@ -34,14 +34,46 @@ export async function checkMangaUpdates() {
 
 export function useMangaUpdates() {
   useEffect(() => {
-    void checkMangaUpdates()
-    const timer = window.setInterval(checkMangaUpdates, 60_000)
-    window.addEventListener('online', checkMangaUpdates)
-    document.addEventListener('visibilitychange', checkMangaUpdates)
+    let timer: number | undefined
+    let running = false
+    let stopped = false
+
+    function schedule() {
+      window.clearTimeout(timer)
+      if (running || stopped || document.hidden || navigator.onLine === false) return
+      const series = useMangaFollowStore.getState().series
+      const sources = useSourceStore.getState().sources
+      let due = Infinity
+      for (const [key, item] of Object.entries(series)) {
+        if (!item.watch || !sources.some(s => s.id === item.sourceId && s.enabled && s.implemented)) continue
+        const last = checked.get(key)
+        due = Math.min(due, last == null ? 0 : last + interval)
+      }
+      if (!Number.isFinite(due)) return
+      // Allow first paint and collapse bursts of follow/visibility changes.
+      timer = window.setTimeout(async () => {
+        running = true
+        try { await checkMangaUpdates() }
+        finally { running = false; schedule() }
+      }, Math.max(1500, due - Date.now()))
+    }
+
+    const unsubscribe = useMangaFollowStore.subscribe(schedule)
+    const unsubscribeSources = useSourceStore.subscribe((state, prev) => {
+      if (state.sources !== prev.sources) schedule()
+    })
+    schedule()
+    window.addEventListener('online', schedule)
+    window.addEventListener('offline', schedule)
+    document.addEventListener('visibilitychange', schedule)
     return () => {
-      window.clearInterval(timer)
-      window.removeEventListener('online', checkMangaUpdates)
-      document.removeEventListener('visibilitychange', checkMangaUpdates)
+      stopped = true
+      window.clearTimeout(timer)
+      unsubscribe()
+      unsubscribeSources()
+      window.removeEventListener('online', schedule)
+      window.removeEventListener('offline', schedule)
+      document.removeEventListener('visibilitychange', schedule)
     }
   }, [])
 }

@@ -117,7 +117,7 @@ impl MangaService {
             page_cache: Mutex::new(HashMap::new()),
             file_hash_cache: Mutex::new(HashMap::new()),
             max_cache_entries: 100,
-            max_cache_bytes: 200 * 1024 * 1024, // 200MB
+            max_cache_bytes: if cfg!(target_os = "android") { 24 } else { 64 } * 1024 * 1024,
         }
     }
 
@@ -224,6 +224,32 @@ impl MangaService {
             }
         }
 
+        let bytes = self.extract_page(book_id, page_index, max_dimension).await?;
+        self.cache_page(cache_key, &bytes);
+        Ok(bytes)
+    }
+
+    pub fn clear_page_cache(&self) {
+        self.page_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Disk-backed page paths already own a persistent copy. Avoid duplicating
+    /// every rendered page in the byte cache used by the direct IPC reader.
+    pub async fn extract_page(
+        &self,
+        book_id: i64,
+        page_index: usize,
+        max_dimension: u32,
+    ) -> Result<Vec<u8>> {
+        // Limit simultaneous pixel buffers across visible pages and prefetch.
+        static RESIZES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(
+            if cfg!(target_os = "android") { 1 } else { 3 },
+        );
+        let permit = if max_dimension == 0 {
+            None
+        } else {
+            Some(RESIZES.acquire().await.expect("static resize semaphore"))
+        };
         // Resolve the persistent archive handle + page name under a short
         // lock, then release it before doing any I/O (slice F4).
         let (archive, page_name) = {
@@ -250,6 +276,7 @@ impl MangaService {
         // path re-opened and re-parsed the ZIP per page and used two separate
         // spawn_blocking hops. The archive lock is held only for the read.
         let result_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+            let _permit = permit;
             let image_bytes = {
                 let mut archive = archive
                     .lock()
@@ -272,23 +299,25 @@ impl MangaService {
                 .with_guessed_format()
                 .map_err(|e| ShioriError::Other(e.to_string()))?;
 
-            let img = reader
-                .decode()
+            // Inspect the header first. A page within the requested bounds
+            // can pass through without allocating a full decoded pixel buffer.
+            let (width, height) = reader
+                .into_dimensions()
                 .map_err(|e| ShioriError::Other(e.to_string()))?;
-
-            let width = img.width();
-            let height = img.height();
-
             if width <= max_dimension && height <= max_dimension {
                 return Ok(image_bytes);
             }
 
+            let img = image::load_from_memory(&image_bytes)
+                .map_err(|e| ShioriError::Other(e.to_string()))?;
+            drop(image_bytes);
             let resized = img.resize(
                 max_dimension,
                 max_dimension,
                 image::imageops::FilterType::Triangle,
             );
 
+            drop(img);
             let mut out_bytes = Vec::new();
             resized
                 .write_to(&mut Cursor::new(&mut out_bytes), image::ImageFormat::Jpeg)
@@ -298,9 +327,6 @@ impl MangaService {
         })
         .await
         .map_err(|e| ShioriError::Other(format!("Task Join Error: {}", e)))??;
-
-        // Cache the result
-        self.cache_page(cache_key, &result_bytes);
 
         Ok(result_bytes)
     }
@@ -492,6 +518,10 @@ impl MangaService {
     fn cache_page(&self, key: (i64, usize, u32), data: &[u8]) {
         let mut cache = self.page_cache.lock().unwrap();
 
+        if data.len() > self.max_cache_bytes {
+            return;
+        }
+        cache.remove(&key);
         // Evict if over entry limit
         while cache.len() >= self.max_cache_entries {
             self.evict_oldest(&mut cache);
@@ -583,8 +613,8 @@ mod tests {
         bytes
     }
 
-    #[test]
-    fn reads_dimensions_from_real_cbz_entry() {
+    #[tokio::test]
+    async fn reads_dimensions_from_real_cbz_entry() {
         let dir = tempfile::Builder::new()
             .prefix("shiori_manga_test_")
             .tempdir()
@@ -605,5 +635,27 @@ mod tests {
         let mut archive = ZipArchive::new(file).unwrap();
         let dims = MangaService::read_image_dimensions(&mut archive, "page_001.png");
         assert_eq!(dims, Some((2, 3)), "header-only dims from a real CBZ entry");
+
+        let service = MangaService::new();
+        service.open(1, cbz_path.to_str().unwrap()).unwrap();
+        assert_eq!(service.extract_page(1, 0, 1200).await.unwrap(), png);
+        let smaller = service.extract_page(1, 0, 2).await.unwrap();
+        assert_eq!(image::load_from_memory(&smaller).unwrap().height(), 2);
+        assert!(service.page_cache.lock().unwrap().is_empty());
+        assert_eq!(service.get_page(1, 0, 0).await.unwrap(), png);
+        assert_eq!(service.page_cache.lock().unwrap().len(), 1);
+        service.clear_page_cache();
+        assert!(service.page_cache.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn oversized_page_does_not_displace_existing_entries() {
+        let mut service = MangaService::new();
+        service.max_cache_bytes = 4;
+        service.cache_page((1, 0, 0), &[1, 2]);
+        service.cache_page((1, 1, 0), &[1, 2, 3, 4, 5]);
+        let cache = service.page_cache.lock().unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&(1, 0, 0)));
     }
 }

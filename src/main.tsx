@@ -1,8 +1,6 @@
-import { initBrowserMock } from './lib/browserMock/initBrowserMock'
-// Initialize browser mock environment before any store or component loads
-initBrowserMock()
-
-import { StrictMode } from 'react'
+// Install mock IPC before store initialization, only in browser mode.
+import { isBrowserMode } from './lib/browserMock/initBrowserMock'
+import { StrictMode, lazy, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import './styles/android-perf.css'
@@ -12,7 +10,8 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { TooltipProvider } from './components/ui/tooltip'
 import { MotionConfig } from 'framer-motion'
 import { isAndroid, setNativeZoom } from './lib/tauri'
-import { BrowserSimulatorRoot } from './components/simulator/BrowserSimulatorRoot'
+const BrowserSimulatorRoot = lazy(() => import('./components/simulator/BrowserSimulatorRoot')
+  .then(m => ({ default: m.BrowserSimulatorRoot })))
 
 // Restore desktop native webview zoom on early startup
 if (typeof window !== 'undefined') {
@@ -55,9 +54,11 @@ createRoot(document.getElementById('root')!).render(
       <ThemeProvider>
         <TooltipProvider delayDuration={0}>
           <MotionConfig reducedMotion={isAndroid ? 'always' : 'never'}>
-            <BrowserSimulatorRoot>
-              <App />
-            </BrowserSimulatorRoot>
+            {isBrowserMode() ? (
+              <Suspense fallback={null}>
+                <BrowserSimulatorRoot><App /></BrowserSimulatorRoot>
+              </Suspense>
+            ) : <App />}
           </MotionConfig>
         </TooltipProvider>
       </ThemeProvider>

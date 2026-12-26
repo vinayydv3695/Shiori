@@ -2381,8 +2381,8 @@ export const api = {
     return invoke("debrid_resolve_and_import", { provider, candidateLinks, filenameHint })
   },
 
-  async proxyMangaImage(sourceId: string, imageUrl: string): Promise<Uint8Array> {
-    return invoke<number[]>('proxy_manga_image', { sourceId, imageUrl }).then(arr => new Uint8Array(arr))
+  async proxyMangaImage(sourceId: string, imageUrl: string): Promise<Uint8Array<ArrayBuffer>> {
+    return invoke<ArrayBuffer>('proxy_manga_image', { sourceId, imageUrl }).then(arr => new Uint8Array(arr))
   },
 
   // ── Online cache management (performance plan Slices 3/4/9) ──

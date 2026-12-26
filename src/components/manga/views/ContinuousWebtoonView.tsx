@@ -8,7 +8,6 @@ import { MANGA_OVERSCAN } from '../constants';
 import { EndOfChapterOverlay } from '../EndOfChapterOverlay';
 import { ChapterSeparatorCard } from '../ChapterSeparatorCard';
 import { pluginApi } from '@/lib/pluginSources';
-import { preloadImages } from '../utils/imagePreloader';
 
 type ContinuousItem = 
     | { type: 'page'; chapterId: string; sourceId: string; pageUrl: string; localPageIndex: number; globalIndex: number }
@@ -33,6 +32,7 @@ export function ContinuousWebtoonView() {
 
     // State for continuous reading
     const [loadedChapters, setLoadedChapters] = useState<LoadedChapter[]>([]);
+    const nextRequest = useRef<symbol | null>(null);
     const [fetchingNext, setFetchingNext] = useState(false);
     
     // Track the initial load to reset when the user explicitly clicks a chapter in the sidebar
@@ -43,6 +43,8 @@ export function ContinuousWebtoonView() {
         
         // If the store's chapter changed externally (e.g. from sidebar), reset our continuous state
         if (onlineSource.chapterId !== initialChapterId && !loadedChapters.find(c => c.id === onlineSource.chapterId)) {
+            nextRequest.current = null;
+            setFetchingNext(false);
             setLoadedChapters([{
                 id: onlineSource.chapterId,
                 title: onlineSource.chapterTitle,
@@ -124,11 +126,14 @@ export function ContinuousWebtoonView() {
     virtualizerRef.current = virtualizer;
 
     const fetchNextChapter = useCallback(async (nextChapterId: string) => {
-        if (!onlineSource || fetchingNext) return;
+        if (!onlineSource || nextRequest.current || loadedChapters.some(c => c.id === nextChapterId)) return;
+        const request = Symbol();
+        nextRequest.current = request;
         setFetchingNext(true);
         
         try {
             const pages = await pluginApi.getPages(onlineSource.sourceId, nextChapterId);
+            if (request !== nextRequest.current) return;
             const sortedPages = pages.slice().sort((a, b) => a.index - b.index);
             const pageUrls = sortedPages.map(p => p.url);
             
@@ -141,14 +146,16 @@ export function ContinuousWebtoonView() {
                 pages: pageUrls
             }]);
 
-            // Fire off background image preload
-            preloadImages(pageUrls);
+            // Virtual rows warm only the approaching images via the shared loader.
         } catch (err) {
             console.error('Failed to load next chapter', err);
         } finally {
-            setFetchingNext(false);
+            if (nextRequest.current === request) {
+                nextRequest.current = null;
+                setFetchingNext(false);
+            }
         }
-    }, [onlineSource, fetchingNext]);
+    }, [onlineSource, loadedChapters]);
 
     // Handle scroll progress and sync active chapter to global store
     const handleProgressChange = useCallback((progress: number) => {
@@ -218,8 +225,9 @@ export function ContinuousWebtoonView() {
 
         if (onlineSource.chapterId !== activeChapterId || useMangaContentStore.getState().currentPage !== activePageIdx) {
             useMangaContentStore.setState({
-                onlineSource: {
+                onlineSource: onlineSource.chapterId === activeChapterId ? onlineSource : {
                     ...onlineSource,
+                    pageUrls: loadedChapters.find(c => c.id === activeChapterId)?.pages ?? onlineSource.pageUrls,
                     chapterId: activeChapterId,
                     chapterTitle: activeTitle,
                 },

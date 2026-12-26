@@ -313,7 +313,7 @@ pub async fn get_manga_page_path(
 
     let bytes = state
         .service
-        .get_page(book_id, page_index, max_dimension)
+        .extract_page(book_id, page_index, max_dimension)
         .await?;
 
     // Write atomically, off the async runtime (slice F4: sync fs I/O moved

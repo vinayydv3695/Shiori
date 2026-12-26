@@ -218,7 +218,11 @@ pub fn get_renderer_cache_stats(state: State<RenderingState>) -> Result<CacheSta
 }
 
 #[tauri::command]
-pub fn clear_renderer_cache(state: State<RenderingState>) -> Result<()> {
+pub fn clear_renderer_cache(
+    state: State<RenderingState>,
+    manga: State<crate::commands::manga::MangaState>,
+) -> Result<()> {
+    manga.service.clear_page_cache();
     state.service.clear_all_caches();
     Ok(())
 }

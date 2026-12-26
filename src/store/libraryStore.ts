@@ -357,16 +357,26 @@ export const useLibraryStore = create<LibraryStore>((set, get) => ({
       const newBooks = result.books
 
       const currentBooks = get().books;
-      const appended = [...currentBooks, ...newBooks];
-
-      const uniqueBooksMap = new Map<number, Book>();
-      for (const item of appended) {
-        if (item.id != null) uniqueBooksMap.set(item.id, item);
+      // Index only the incoming page. Preserve positions when a book is
+      // repeated after a concurrent import or a metadata change.
+      const incoming = new Map<number, Book>();
+      for (const book of newBooks) {
+        if (book.id != null) incoming.set(book.id, book);
       }
-      const uniqueBooks = Array.from(uniqueBooksMap.values());
-
-      const addedUnique = uniqueBooks.length - currentBooks.length;
-      const hasMore = uniqueBooks.length < get().totalCount;
+      const uniqueBooks = currentBooks.slice();
+      for (let i = 0; i < currentBooks.length && incoming.size; i++) {
+        const id = currentBooks[i].id;
+        if (id == null) continue;
+        const replacement = incoming.get(id);
+        if (replacement) {
+          uniqueBooks[i] = replacement;
+          incoming.delete(id);
+        }
+      }
+      for (const book of incoming.values()) uniqueBooks.push(book);
+      const addedUnique = incoming.size;
+      // A stale total must not keep the virtualizer fetching an empty page.
+      const hasMore = newBooks.length > 0 && uniqueBooks.length < get().totalCount;
 
       set({
         books: uniqueBooks,

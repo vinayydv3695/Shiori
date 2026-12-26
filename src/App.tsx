@@ -25,7 +25,7 @@ import { useLibraryFilter } from "./hooks/useLibraryFilter"
 import { useOpenedFiles } from "./hooks/useOpenedFiles"
 import { api, isAndroid } from "./lib/tauri"
 import { initLowMemoryHandler } from "./lib/lowMemory"
-import { useDiscordRPCUpdater } from "./hooks/useDiscordRPCUpdater"
+
 import { useOnlineSearchStore } from "./store/onlineSearchStore"
 import { useShelfStore } from "./store/shelfStore"
 import { useSourceStore } from "./store/sourceStore"
@@ -48,6 +48,8 @@ const LoadingSpinner = ({ className = "h-screen" }: { className?: string }) => (
   </div>
 )
 
+const DiscordPresence = lazy(() => import('./hooks/useDiscordRPCUpdater').then(m => ({ default: m.DiscordPresence })))
+
 function App() {
   useMangaUpdates();
   const [splashFinished, setSplashFinished] = useState(false)
@@ -68,9 +70,6 @@ function App() {
       document.documentElement.classList.add('is-android')
     }
   }, [])
-
-  // ── Discord RPC ──
-  useDiscordRPCUpdater()
 
   // ── Auto Updates ──
   useAutoUpdate()
@@ -154,16 +153,19 @@ function App() {
   }, [])
 
   useEffect(() => {
-    loadInitialBooks()
     api.getFavoriteBookIds().then(ids => {
       useLibraryStore.getState().setFavoriteBookIds(ids)
     }).catch(logger.error)
-  }, [loadInitialBooks])
+  }, [])
 
   useEffect(() => {
+    let disposed = false
     let unlisten: (() => void) | undefined
-    useConversionStore.getState().initEventListeners().then(fn => { unlisten = fn })
-    return () => { unlisten?.() }
+    useConversionStore.getState().initEventListeners().then(fn => {
+      if (disposed) fn()
+      else unlisten = fn
+    }).catch(logger.error)
+    return () => { disposed = true; unlisten?.() }
   }, [])
 
   useEffect(() => {
@@ -172,6 +174,7 @@ function App() {
   }, [])
 
   useEffect(() => {
+    let disposed = false
     let unlisten: (() => void) | undefined
     listen('library-updated', (event) => {
       // Mutation-aware refresh: the new payload carries { kind, ids } so the
@@ -181,8 +184,11 @@ function App() {
       startTransition(() => {
         void useLibraryStore.getState().applyLibraryUpdate(event.payload)
       })
-    }).then(fn => { unlisten = fn })
-    return () => { unlisten?.() }
+    }).then(fn => {
+      if (disposed) fn()
+      else unlisten = fn
+    }).catch(logger.error)
+    return () => { disposed = true; unlisten?.() }
   }, [])
 
 
@@ -370,6 +376,7 @@ function App() {
 
   return (
     <>
+      {!isAndroid && <Suspense fallback={null}><DiscordPresence /></Suspense>}
       {!splashFinished && (
         <AndroidSplashScreen
           isReady={isAppReady}

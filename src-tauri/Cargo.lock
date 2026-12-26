@@ -6867,7 +6867,7 @@ dependencies = [
 
 [[package]]
 name = "shiori"
-version = "1.0.49"
+version = "1.0.50"
 dependencies = [
  "ab_glyph",
  "ammonia",

@@ -430,21 +430,13 @@ export const useReadingSettings = create<ReadingSettings>()(
         continuousFlow: !state.twoPageView ? false : state.continuousFlow,
       })),
 
-      setIsPaginated: (paginated) => {
-        if (paginated) {
-          set({ isPaginated: true, continuousFlow: false, pageFlipEnabled: true });
-        } else {
-          set({ isPaginated: false, pageFlipEnabled: false });
-        }
-      },
+      // Layout is independent of the user's transition preference. Continuous
+      // mode suspends page turns until a page-based layout is selected again.
+      setIsPaginated: (paginated) => set({ isPaginated: paginated, continuousFlow: false }),
 
-      setContinuousFlow: (flow) => {
-        if (flow) {
-          set({ continuousFlow: true, isPaginated: false, twoPageView: false, pageFlipEnabled: false });
-        } else {
-          set({ continuousFlow: false });
-        }
-      },
+      setContinuousFlow: (flow) => set(flow
+        ? { continuousFlow: true, isPaginated: false, twoPageView: false }
+        : { continuousFlow: false }),
 
       setKeepScreenOn: (enabled) => set({ keepScreenOn: enabled }),
 
@@ -458,7 +450,14 @@ export const useReadingSettings = create<ReadingSettings>()(
 
       setPageFlipSpeed: (speed) => set({ pageFlipSpeed: Math.max(100, Math.min(800, speed)) }),
 
-      setAnimationStyle: (style) => set({ animationStyle: style }),
+      setAnimationStyle: (style) => set(state => ({
+        animationStyle: style,
+        pageFlipEnabled: true,
+        // An explicit Paper selection should also turn pages with the mouse wheel.
+        ...(style === 'curl'
+          ? {continuousFlow: false, isPaginated: !state.twoPageView}
+          : state.continuousFlow && style !== 'none' ? {continuousFlow: false} : {}),
+      })),
 
       setPaperTextureIntensity: (intensity) => {
         const clamped = Math.max(0, Math.min(0.20, intensity));

@@ -737,7 +737,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     isPaginated,
     continuousFlow,
     toggleTwoPageView,
-    pageFlipEnabled,
     pageFlipSpeed,
     animationStyle,
     fontSize,
@@ -750,6 +749,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     focusVignette,
     rhythmBeads,
   } = readingSettings;
+  const pageFlipEnabled = readingSettings.pageFlipEnabled && !continuousFlow;
 
   useEffect(() => {
     applyAllSettingsToDOM(readingSettings);
@@ -1944,7 +1944,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
   const isHorizontalPaging = twoPageView || isPaginated;
   const paper = usesPaper(readingSettings);
-  const pageBehavior = !paper && animationStyle !== 'none' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  const pageBehavior = pageFlipEnabled && !paper && animationStyle !== 'none' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches
     ? 'smooth' : 'instant';
 
   const lastPageNavigationRef = useRef(0);
@@ -2091,7 +2091,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
     if (Math.abs(delta) > 20) {
       const now = Date.now();
-      if (now - lastWheelTimeRef.current > 250) {
+      if (now - lastWheelTimeRef.current > (paper ? pageFlipSpeed : 250)) {
         lastWheelTimeRef.current = now;
         if (delta > 0) {
           nextPage();
@@ -2100,7 +2100,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
         }
       }
     }
-  }, [isHorizontalPaging, pageFlipEnabled, nextPage, prevPage, isFocusMode, isTopBarShortcutOnly, setTopBarVisible]);
+  }, [isHorizontalPaging, pageFlipEnabled, paper, pageFlipSpeed, nextPage, prevPage, isFocusMode, isTopBarShortcutOnly, setTopBarVisible]);
 
   // Click zone handling in simple mode: left 25% prev chapter, right 25% next chapter, center 50% toggle top bar
   const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -2122,8 +2122,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     }
 
     const clickX = e.clientX || (e.nativeEvent as any)?.clientX || (e.nativeEvent as any)?.changedTouches?.[0]?.clientX || 0;
-    const width = window.innerWidth;
-    const clickRatio = width > 0 ? clickX / width : 0.5;
+    const bounds = e.currentTarget.getBoundingClientRect();
+    const clickRatio = bounds.width > 0 ? (clickX - bounds.left) / bounds.width : 0.5;
 
     // Edge taps turn PAGES in explicit horizontal-paging mode or page-flip mode
     const canPageTurn = isHorizontalPaging || pageFlipEnabled;

@@ -418,10 +418,7 @@ export function ReaderSettings({
               <div className="premium-settings-segment-group">
                 <button
                   type="button"
-                  onClick={() => {
-                    setIsPaginated(false);
-                    setContinuousFlow(false);
-                  }}
+                  onClick={() => setIsPaginated(false)}
                   className={`premium-settings-segment-button ${!isPaginated && !continuousFlow ? 'premium-settings-segment-button--active' : ''}`}
                 >
                   Scroll
@@ -650,6 +647,7 @@ export function ReaderSettings({
             <div className="premium-settings-section">
               <label className="premium-settings-label">Page Transition</label>
               <button
+                aria-pressed={pageFlipEnabled}
                 onClick={() => setPageFlipEnabled(!pageFlipEnabled)}
                 className={`premium-settings-toggle ${pageFlipEnabled ? 'premium-settings-toggle--active' : ''}`}
               >
@@ -659,41 +657,49 @@ export function ReaderSettings({
                 </svg>
                 <span>Enable Page Transition</span>
               </button>
-              {pageFlipEnabled && (
-                <>
-                  <div className="premium-settings-segment-group" style={{ marginTop: 8 }}>
-                    {([
-                      { id: 'slide' as const, label: 'Slide' },
-                      { id: 'fade' as const, label: 'Fade' },
-                      { id: 'curl' as const, label: 'Paper' },
-                      { id: 'none' as const, label: 'Instant' },
-                    ]).map((opt) => (
-                      <button
-                        key={opt.id}
-                        aria-pressed={animationStyle === opt.id}
-                        onClick={() => setAnimationStyle(opt.id)}
-                        className={`premium-settings-segment-button ${animationStyle === opt.id ? 'premium-settings-segment-button--active' : ''}`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                  {animationStyle !== 'none' && (
-                    <div className="premium-settings-slider-container" style={{ marginTop: 8 }}>
-                      <span style={{ fontSize: 12, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>Speed</span>
-                      <input
-                        type="range"
-                        min="100"
-                        max="800"
-                        step="50"
-                        value={pageFlipSpeed}
-                        onChange={(e) => setPageFlipSpeed(Number(e.target.value))}
-                        className="premium-settings-slider"
-                      />
-                      <span style={{ fontSize: 12, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>{pageFlipSpeed}ms</span>
-                    </div>
-                  )}
-                </>
+              {continuousFlow && (
+                <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                  Continuous scrolling pauses transitions. Choose Paper to switch to paginated reading.
+                </p>
+              )}
+              <div className="premium-settings-segment-group" style={{ marginTop: 8 }}>
+                {([
+                  { id: 'slide' as const, label: 'Slide' },
+                  { id: 'fade' as const, label: 'Fade' },
+                  { id: 'curl' as const, label: 'Paper' },
+                  { id: 'none' as const, label: 'Instant' },
+                ]).map((opt) => (
+                  <button
+                    key={opt.id}
+                    aria-pressed={pageFlipEnabled && !continuousFlow && animationStyle === opt.id}
+                    onClick={() => setAnimationStyle(opt.id)}
+                    className={`premium-settings-segment-button ${pageFlipEnabled && !continuousFlow && animationStyle === opt.id ? 'premium-settings-segment-button--active' : ''}`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              {pageFlipEnabled && !continuousFlow && animationStyle === 'curl' && (
+                <p className="mt-2 text-xs text-[var(--text-secondary)]">
+                  {window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+                    ? 'System reduced motion is on. Pages turn instantly.'
+                    : 'Turn pages with the left and right arrows or by tapping the edges.'}
+                </p>
+              )}
+              {pageFlipEnabled && !continuousFlow && animationStyle !== 'none' && (
+                <div className="premium-settings-slider-container" style={{ marginTop: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>Speed</span>
+                  <input
+                    type="range"
+                    min="100"
+                    max="800"
+                    step="50"
+                    value={pageFlipSpeed}
+                    onChange={(e) => setPageFlipSpeed(Number(e.target.value))}
+                    className="premium-settings-slider"
+                  />
+                  <span style={{ fontSize: 12, color: 'var(--text-tertiary)', whiteSpace: 'nowrap' }}>{pageFlipSpeed}ms</span>
+                </div>
               )}
             </div>
           )}

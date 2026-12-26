@@ -34,6 +34,23 @@ describe('EPUB Reader UI Enhancements', () => {
     expect(await migrate({...old, pageFlipSpeed: 450}, 5)).toMatchObject({pageFlipSpeed:450});
   });
 
+  it('keeps Paper enabled in Scroll and starts paging when explicitly chosen in Continuous', () => {
+    const settings = useReadingSettings.getState();
+    settings.setIsPaginated(false);
+    expect(useReadingSettings.getState().pageFlipEnabled).toBe(true);
+    settings.setAnimationStyle('curl');
+    expect(useReadingSettings.getState().isPaginated).toBe(true);
+    settings.setContinuousFlow(true);
+    settings.setPageFlipEnabled(false);
+    settings.setAnimationStyle('curl');
+    expect(useReadingSettings.getState()).toMatchObject({
+      continuousFlow: false, isPaginated: true, pageFlipEnabled: true, animationStyle: 'curl',
+    });
+    settings.setPageFlipEnabled(false);
+    settings.setIsPaginated(false);
+    expect(useReadingSettings.getState().pageFlipEnabled).toBe(false);
+  });
+
   it('applies reading profiles cleanly in useReadingSettings', () => {
     const store = useReadingSettings.getState();
 

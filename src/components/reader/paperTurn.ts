@@ -29,8 +29,10 @@ export function turnPaper(canvas: HTMLElement, forward: boolean, settings: Setti
   const width = canvas.clientWidth
   const height = canvas.clientHeight
   if (!host || !width || !height || !usesPaper(settings) ||
-    window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-    !CSS.supports('clip-path', 'path("M0 0 H1 V1 Z")')) return
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  // Some WebView builds accept polygons but reject CSS path() values.
+  const curves = window.CSS?.supports?.('clip-path', 'path("M0 0 H1 V1 Z")')
+
 
   // Keep the real reader live underneath. The temporary chapter copy is inert
   // and excluded from chapter and ID lookups.
@@ -75,8 +77,16 @@ export function turnPaper(canvas: HTMLElement, forward: boolean, settings: Setti
     const t = Math.min(1, (time - start) / duration)
     if (t >= 1 || !canvas.isConnected || !layer.isConnected) return dispose()
     const {sheet: outline, back, radius, x} = paperFrame(t, width, height)
-    sheet.style.clipPath = `path("${outline}")`
-    fold.style.clipPath = `path("${back.replace(/\s+/g, ' ')}")`
+    if (curves) {
+      sheet.style.clipPath = `path("${outline}")`
+      fold.style.clipPath = `path("${back.replace(/\s+/g, ' ')}")`
+    } else {
+      const top = Math.min(width, x + radius * .62)
+      const bottom = x - radius * .62
+      const edge = `${top}px 0, ${x + radius * .26}px 50%, ${bottom}px 100%`
+      sheet.style.clipPath = `polygon(0 0, ${edge}, 0 100%)`
+      fold.style.clipPath = `polygon(${edge}, ${bottom - 1.55 * radius}px ${height - radius * .28}px, ${x - radius}px 50%, ${top - .6 * radius}px ${radius * .08}px)`
+    }
     const spread = Math.max(1, radius)
     fold.style.setProperty('--paper-angle', (90 + Math.atan2(radius * 1.6, height) * 180 / Math.PI) + 'deg')
     fold.style.backgroundSize = 2.6 * spread + 'px 100%'

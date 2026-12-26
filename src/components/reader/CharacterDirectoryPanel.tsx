@@ -6,7 +6,7 @@ import { storyTimeline, type StoryEvent } from '@/lib/storyEvidence';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
-import { ArrowUpRight, Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, FileText, Edit3, RotateCcw } from 'lucide-react';
+import { ArrowUpRight, ChevronRight, Search, Users, Sparkles, Loader2, BookOpen, Maximize2, X, Network, FileText, Edit3, RotateCcw } from 'lucide-react';
 import { networkThrough, scanBookCharacterNetwork, type TrackedCharacter, type CharacterNetworkData, type StoryScanSession } from '@/lib/characterTracker';
 import { useCharacterPortrait, type CharacterPortrait } from '@/lib/characterImageService';
 import {
@@ -555,64 +555,26 @@ function CharacterItem({
     <motion.div
       key={char.name}
       variants={directoryCardItemVariants}
-      whileHover={{ y: -2, scale: 1.008 }}
-      whileTap={{ scale: 0.992 }}
-      className="cast-entry group p-3 rounded-2xl bg-[var(--bg-elevated)] border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] hover:border-[color-mix(in_srgb,var(--ui-focus)_60%,transparent)] hover:bg-[color-mix(in_srgb,var(--ui-focus)_3%,var(--bg-elevated))] transition-all shadow-2xs space-y-2.5"
+      className="cast-entry"
     >
-      <div className="flex items-start justify-between gap-2.5">
-        <div className="flex items-center gap-3 min-w-0">
-          {/* Stable crop keeps names aligned while images load. */}
-          <ReaderTooltip content="View character and passages" side="top">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenDetail(char, portrait);
-              }}
-              className="cast-face"
-              aria-label={'View ' + char.name}
-            >
-              {hasImage ? (
-                <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedUrl(image)} />
-              ) : <span className={isPortraitLoading ? 'animate-pulse' : ''}>{getInitials(char.name)}</span>}
-            </button>
-          </ReaderTooltip>
-
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
-                type="button"
-                onClick={() => onOpenDetail(char, portrait)}
-                className="max-w-full text-[15px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--ui-focus)] transition-colors truncate my-0 text-left cursor-pointer hover:underline"
-              >
-                {char.name}
-              </button>
-              {portrait.nativeName && (
-                <span
-                  lang="ja"
-                  style={{ fontFamily: 'var(--font-cjk, sans-serif)' }}
-                  className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] text-[var(--text-tertiary)] shrink-0 select-none tracking-normal"
-                >
-                  {portrait.nativeName}
-                </span>
-              )}
-              {char.originalExtractedName && char.originalExtractedName !== char.name && (
-                <span className="cast-kicker">
-                  Mapped
-                </span>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-1 mt-0.5 text-[11px] text-[var(--text-tertiary)] font-medium">
-              <span className="px-1.5 py-0.5 rounded-md bg-[color-mix(in_srgb,var(--text-primary)_5%,var(--bg-secondary))] text-[10px] font-semibold text-[var(--text-secondary)]">
-                {char.totalMentions} {char.totalMentions === 1 ? 'mention' : 'mentions'}
-              </span>
-              <span>·</span>
-              <span>
-                {char.chapters.length} {char.chapters.length === 1 ? 'chapter' : 'chapters'}
-              </span>
-            </div>
-          </div>
-        </div>
+      <div className="cast-entry-heading">
+        <button type="button" className="cast-profile" aria-label={'View ' + char.name}
+          onClick={() => onOpenDetail(char, portrait)}>
+          <span className="cast-face" aria-hidden="true">
+            {hasImage ? (
+              <img src={image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedUrl(image)} />
+            ) : <span className={isPortraitLoading ? 'animate-pulse' : ''}>{getInitials(char.name)}</span>}
+          </span>
+          <span className="cast-profile-text">
+            <strong>{char.name}</strong>
+            <span className="cast-counts">
+              {char.totalMentions.toLocaleString()} {char.totalMentions === 1 ? 'mention' : 'mentions'}
+              {' · '}{char.chapters.length} {char.chapters.length === 1 ? 'chapter' : 'chapters'}
+              {char.originalExtractedName && char.originalExtractedName !== char.name && ' · Mapped'}
+            </span>
+          </span>
+          <ChevronRight size={16} aria-hidden="true"/>
+        </button>
 
         {/* AI Recap button if AI is enabled */}
         {aiEnabled && (
@@ -634,14 +596,19 @@ function CharacterItem({
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet)}
-        className="cast-intro"
-      >
-        <span className="cast-kicker"><BookOpen size={13}/> First mention · Ch. {char.firstMention.chapterIndex + 1} <ArrowUpRight size={15}/></span>
-        {char.firstMention.sentenceSnippet && <span className="cast-quote line-clamp-2">{char.firstMention.sentenceSnippet}</span>}
-      </button>
+      <div className="cast-first">
+        <button type="button" className="cast-intro"
+          aria-label={`Go to ${char.name}’s first mention in chapter ${char.firstMention.chapterIndex + 1}`}
+          onClick={() => onNavigateToFirstMention(char.firstMention.chapterIndex, char.firstForm || char.originalExtractedName || char.name, char.firstMention.sentenceSnippet)}>
+          <BookOpen size={14}/> First mention · Ch. {char.firstMention.chapterIndex + 1} <ArrowUpRight size={14}/>
+        </button>
+        {char.firstMention.sentenceSnippet && (
+          <details>
+            <summary>Excerpt <ChevronRight size={13} aria-hidden="true"/></summary>
+            <span className="cast-quote">{char.firstMention.sentenceSnippet}</span>
+          </details>
+        )}
+      </div>
     </motion.div>
   );
 }

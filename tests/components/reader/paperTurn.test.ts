@@ -29,3 +29,29 @@ it('leaves continuous, disabled, reduced-motion and alternate transitions alone'
     vi.unstubAllGlobals()
   }
 })
+
+it.each([true, false])('draws and clears the sheet with CSS path support = %s', curves => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const canvas = document.createElement('div')
+  host.append(canvas)
+  Object.defineProperties(canvas,{clientWidth:{value:600},clientHeight:{value:480}})
+  vi.stubGlobal('matchMedia', () => ({matches:false}))
+  vi.stubGlobal('CSS', {supports:()=>curves})
+  let draw: FrameRequestCallback
+  vi.stubGlobal('requestAnimationFrame', (fn:FrameRequestCallback) => { draw = fn; return 1 })
+  vi.stubGlobal('cancelAnimationFrame', vi.fn())
+  try {
+    turnPaper(canvas,false,{...settings,pageFlipSpeed:750})
+    draw!(10)
+    draw!(385)
+    expect(host.querySelector<HTMLElement>('.paper-fold')?.style.clipPath)
+      .toContain(curves ? 'path(' : 'polygon(')
+    expect(host.querySelector<HTMLElement>('.paper-turn')?.style.transform).toBe('scaleX(-1)')
+    draw!(760)
+    expect(host.querySelector('.paper-turn')).toBeNull()
+  } finally {
+    host.remove()
+    vi.unstubAllGlobals()
+  }
+})

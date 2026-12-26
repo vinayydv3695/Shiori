@@ -1,3 +1,15 @@
+# Release Notes (v1.0.50)
+
+## Reader
+
+- Character cards now keep the portrait, name and counts together. Use Excerpt to preview the first mention or tap the chapter link to go there.
+- Choosing Paper under Page Transition turns it on and switches scrolling layouts to Paginated so the mouse wheel can turn pages. Switching layouts remembers your transition preference. A fallback fold supports WebViews without curved clipping.
+- Page turns use the visible reading area when a sidebar is docked. Trackpad gestures allow more time for the fold to finish.
+
+## Android
+
+- Android builds now limit simultaneous compilation work. Release jobs verify the signed APK, version, processor architecture and published file digest for each build.
+
 # Release Notes (v1.0.49)
 
 ## Reading

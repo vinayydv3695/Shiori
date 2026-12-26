@@ -955,6 +955,13 @@ jobs:
     if: needs.check-version.outputs.version_changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    # Gradle invokes Cargo a second time while its JVM is still resident.
+    # Limit simultaneous LLVM work and avoid whole-program linking on hosted runners.
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      GRADLE_OPTS: "-Dorg.gradle.workers.max=2 -Dkotlin.compiler.execution.strategy=in-process"
     permissions:
       contents: write
     strategy:
@@ -970,6 +977,13 @@ jobs:
       - name: Free space on the hosted Android runner
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          if (( $(awk '/SwapTotal/ {print $2}' /proc/meminfo) < 4194304 )) && (( $(df -Pk / | awk 'NR==2 {print $4}') > 18874368 )); then
+            sudo fallocate -l 4G /shiori.swap
+            sudo chmod 600 /shiori.swap
+            sudo mkswap /shiori.swap
+            sudo swapon /shiori.swap
+          fi
+          free -h
           df -h /
 
       - name: Install system dependencies
@@ -1018,7 +1032,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: src-tauri/target/${{ matrix.abi.rust }}/release
-          key: android-cargo-${{ matrix.abi.gradle }}-${{ hashFiles('src-tauri/src/**/*.rs') }}
+          key: android-cargo-lowmem-v1-${{ matrix.abi.gradle }}-${{ hashFiles('src-tauri/src/**/*.rs') }}
 
       - name: Android build disk headroom
         run: |
@@ -1036,6 +1050,9 @@ jobs:
         # runner's ~14GB: two concurrent target trees + NDK + Gradle).
         # x86/x86_64 are emulator-only and never built.
         run: |
+          (while sleep 90; do free -h; df -h / | tail -1; done) &
+          monitor=$!
+          trap 'kill "$monitor" 2>/dev/null || true' EXIT
           npm run tauri android build -- --apk --split-per-abi --target ${{ matrix.abi.gradle }}
           df -h / | tail -1
 
@@ -1066,31 +1083,50 @@ jobs:
             "$APKSIGNER" sign --ks release.keystore --ks-pass "pass:$KEY_PASS" --key-pass "pass:$KEY_PASS" --ks-key-alias "$ALIAS" "$SIGNED_APK"
           done
 
+      - name: Verify signed Android package
+        env:
+          EXPECTED_ABI: ${{ matrix.abi.label }}
+          EXPECTED_VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          tools=$(ls -1d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          mapfile -t packages < <(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' ! -name '*-unsigned.apk')
+          if (( ${#packages[@]} != 1 )); then
+            echo "::error::Expected one APK for $EXPECTED_ABI, found ${#packages[@]}"
+            exit 1
+          fi
+          apk="${packages[0]}"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep '^package: ' "$RUNNER_TEMP/badging.txt" | grep -F "versionName='$EXPECTED_VERSION'"
+          unzip -Z1 "$apk" | grep -Fx "lib/$EXPECTED_ABI/libshiori.so"
+          echo "SIGNED_APK=$apk" >> "$GITHUB_ENV"
+
       - name: Upload Android APK to Release
         env:
           GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           VERSION="v${{ needs.check-version.outputs.version }}"
-          APK_DIR="src-tauri/gen/android/app/build/outputs/apk"
-
           # Ensure the release exists on vinayydv3695/Shiori-releases so gh release upload succeeds even if Android finishes before desktop
           if ! gh release view "$VERSION" --repo "vinayydv3695/Shiori-releases" >/dev/null 2>&1; then
             echo "Release $VERSION not found yet on Shiori-releases. Creating release..."
             gh release create "$VERSION" --repo "vinayydv3695/Shiori-releases" --title "Shiori $VERSION" --notes "Shiori $VERSION" || true
           fi
 
-          for apk in $(find "$APK_DIR" -name '*.apk' ! -name '*-unsigned.apk' -type f 2>/dev/null); do
-            echo "Uploading: $apk"
-            # Retry up to 3 times in case of transient network issues
-            for attempt in 1 2 3; do
-              if gh release upload "$VERSION" "$apk" --repo "vinayydv3695/Shiori-releases" --clobber; then
-                break
-              fi
-              echo "Upload attempt $attempt failed, retrying in 5s..."
-              sleep 5
-            done
+          repo=vinayydv3695/Shiori-releases
+          digest="sha256:$(sha256sum "$SIGNED_APK" | cut -d' ' -f1)"
+          for attempt in 1 2 3; do
+            if gh release upload "$VERSION" "$SIGNED_APK" --repo "$repo" --clobber &&
+              gh api "repos/$repo/releases/tags/$VERSION" |
+              jq -e --arg file "$(basename "$SIGNED_APK")" --arg digest "$digest" \
+                'any(.assets[]; .name == $file and .digest == $digest)'; then
+              exit 0
+            fi
+            echo "Upload verification attempt $attempt failed"
+            sleep 5
           done
-
+          echo "::error::Could not verify the published APK for $VERSION"
+          exit 1
 
   # ── Step 5: Build for iOS ──────────────────────────────────────────
   build-ios:

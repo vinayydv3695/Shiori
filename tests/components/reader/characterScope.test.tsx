@@ -28,10 +28,18 @@ it('starts with all chapters and online portraits, then limits scans to the read
     characters:[{name:'Emilia',avatarColor:'#456',totalMentions:3,chapters:[5],
       firstMention:{chapterIndex:5,charOffset:1,sentenceSnippet:'Emilia arrived.'}}],edges:[],
   }).mockResolvedValue({characters:[],edges:[]})
+  const jump = vi.fn()
   const panel = <TooltipProvider><CharacterDirectoryPanel bookId={42} totalChapters={6}
-    currentChapterIndex={0} onNavigateToFirstMention={vi.fn()} /></TooltipProvider>
+    currentChapterIndex={0} onNavigateToFirstMention={jump} /></TooltipProvider>
   const {unmount} = render(panel)
   expect(await screen.findByText('Emilia arrived.')).toBeInTheDocument()
+  const excerpt = screen.getByText('Excerpt')
+  expect(excerpt.closest('details')?.open).toBe(false)
+  fireEvent.click(excerpt)
+  expect(excerpt.closest('details')?.open).toBe(true)
+  expect(jump).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', {name:/first mention in chapter 6/}))
+  expect(jump).toHaveBeenCalledWith(5,'Emilia','Emilia arrived.')
   expect(scan.mock.calls[0][6]).toBeUndefined()
   expect(screen.getByRole('switch',{name:'Online portraits'})).toBeChecked()
   fireEvent.click(screen.getByRole('switch',{name:'Avoid spoilers'}))

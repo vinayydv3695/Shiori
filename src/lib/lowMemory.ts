@@ -10,21 +10,20 @@ import { api } from '@/lib/tauri';
  * - proxied online image blob URLs (revoked)
  * - Rust renderer cache (open books' cached chapter strings)
  *
- * Slice F5: the purge targets are loaded with DYNAMIC imports. This module is
- * imported eagerly by App.tsx, and its former static imports of
- * PremiumEpubReader / useUnifiedImageDecode dragged the whole reader stack
- * (react-markdown, TTS, AniList literals) into the 1.5 MB entry chunk —
- * verified with perf/tools/eager-graph.mjs. On a low-memory event the dynamic
- * import resolves immediately (the reader is usually the thing that was open).
+ * Lazy modules register once on load. Never import a reader to empty its
+ * cache under memory pressure, especially when that reader was never opened.
  */
+const purges = new Map<string, () => void>();
+
+export function registerMemoryCache(name: string, clear: () => void): void {
+  purges.set(name, clear);
+}
+
 export function initLowMemoryHandler(): () => void {
   const handler = () => {
-    void import('@/components/reader/PremiumEpubReader')
-      .then((m) => m.clearProcessedChapterCache())
-      .catch(() => { /* best-effort */ });
-    void import('@/components/manga/hooks/useUnifiedImageDecode')
-      .then((m) => m.clearOnlineImageCache())
-      .catch(() => { /* best-effort */ });
+    for (const clear of purges.values()) {
+      try { clear(); } catch { /* Continue releasing other caches. */ }
+    }
     api.clearRendererCache().catch(() => {
       // Cache clearing is best-effort under memory pressure.
     });

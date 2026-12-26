@@ -1,17 +1,13 @@
+import { registerMemoryCache } from '@/lib/lowMemory';
 import { api, isAndroid } from '@/lib/tauri';
 import type { Chapter } from '@/lib/tauri';
-import { applySearchHighlight, processEpubHtml } from './PremiumEpubReader';
+import { applySearchHighlight, processEpubHtml } from './epubProcessing';
 
-// ─── Processed-chapter LRU cache ─────────────────────────────────────────────
-// Back-navigation used to re-fetch + re-process + re-write every chapter
-// resource on every visit. Cache the fully processed Chapter (HTML whose
-// resources point at the lazy shiori-epub:// custom protocol) keyed by
-// book+index+highlight-term so revisiting a chapter is a Map hit instead of N
-// IPC round-trips. Module-level: survives reader unmount/remount within the
-// session. Mirrors ContinuousEpubView's eviction approach (drop oldest beyond
-// a small bound).
+// Hold only processed base HTML. Highlighted search results belong to the
+// active reader, so successive searches cannot evict neighboring chapters.
+let generation = 0;
 const MAX_PROCESSED_CHAPTERS = isAndroid ? 3 : 5;
-const MAX_PROCESSED_CHAPTER_BYTES = (isAndroid ? 16 : 64) * 1024 * 1024;
+const MAX_PROCESSED_CHAPTER_BYTES = (isAndroid ? 8 : 32) * 1024 * 1024;
 const processedChapterCache = new Map<string, Chapter>();
 let processedChapterCacheBytes = 0;
 // Book whose chapters are currently cached; used to drop the previous book's
@@ -23,6 +19,7 @@ let cachedBookId: number | undefined = undefined;
 // loader) can request the same chapter concurrently; without this they would
 // duplicate the IPC fetch and the processing pass.
 const inFlightProcessedChapters = new Map<string, Promise<Chapter>>();
+registerMemoryCache('epub-chapters', clearProcessedChapterCache);
 
 function estimateProcessedChapterBytes(chapter: Chapter): number {
   // JS strings are UTF-16; the rewritten protocol URLs still keep browser-side
@@ -30,8 +27,8 @@ function estimateProcessedChapterBytes(chapter: Chapter): number {
   return chapter.content.length * 2;
 }
 
-export function getCachedChapter(bookId: number, index: number, term: string | null | undefined): Chapter | undefined {
-  const key = `${bookId}:${index}:${term ?? ''}`;
+function getCachedChapter(bookId: number, index: number): Chapter | undefined {
+  const key = `${bookId}:${index}`;
   const hit = processedChapterCache.get(key);
   if (hit !== undefined) {
     // Refresh recency
@@ -41,8 +38,8 @@ export function getCachedChapter(bookId: number, index: number, term: string | n
   return hit;
 }
 
-export function setCachedChapter(bookId: number, index: number, term: string | null | undefined, chapter: Chapter): void {
-  const key = `${bookId}:${index}:${term ?? ''}`;
+function setCachedChapter(bookId: number, index: number, chapter: Chapter): void {
+  const key = `${bookId}:${index}`;
   const size = estimateProcessedChapterBytes(chapter);
   const previous = processedChapterCache.get(key);
   if (previous) {
@@ -68,59 +65,23 @@ export function setCachedChapter(bookId: number, index: number, term: string | n
 }
 
 export function clearProcessedChapterCache(bookId?: number): void {
-  const prefix = bookId === undefined ? undefined : `${bookId}:`;
-  for (const [key, chapter] of processedChapterCache) {
-    if (prefix === undefined || key.startsWith(prefix)) {
-      processedChapterCacheBytes -= estimateProcessedChapterBytes(chapter);
-      processedChapterCache.delete(key);
-    }
-  }
-  if (processedChapterCache.size === 0) processedChapterCacheBytes = 0;
+  if (bookId !== undefined && bookId !== cachedBookId) return;
+  generation++;
+  cachedBookId = undefined;
+  inFlightProcessedChapters.clear();
+  processedChapterCache.clear();
+  processedChapterCacheBytes = 0;
 }
 
-/**
- * Build (and cache) the search-highlighted variant of an already-processed
- * base chapter. The highlighted layer reuses the expensive resource rewriting
- * done for the base and only re-runs the cheap text-highlight pass.
- */
-function cacheHighlightLayer(bookId: number, index: number, baseChapter: Chapter, safeTerm: string): Chapter {
-  if (!safeTerm) return baseChapter;
-  const termVariant = getCachedChapter(bookId, index, safeTerm);
-  if (termVariant !== undefined) return termVariant;
-  const highlighted: Chapter = { ...baseChapter, content: applySearchHighlight(baseChapter.content, safeTerm) };
-  // Keep the "never cache empty chapters" rule, and skip caching if the user
-  // switched books while the fetch was in flight — that switch already cleared
-  // the previous book's entries, so re-adding them would pollute the LRU.
-  if (baseChapter.content && baseChapter.content.trim().length > 0 && cachedBookId === bookId) {
-    setCachedChapter(bookId, index, safeTerm, highlighted);
-  }
-  return highlighted;
-}
-
-/** Fetch a chapter and process its HTML, reusing the module-level cache. */
-export async function loadProcessedChapter(bookId: number, index: number, term?: string | null): Promise<Chapter> {
-  // Book switch: drop the previous book's cached chapters before loading the
-  // first chapter of the new book (per-chapter LRU caps stay intact).
-  if (cachedBookId !== undefined && cachedBookId !== bookId) {
-    clearProcessedChapterCache(cachedBookId);
-  }
+async function loadBaseChapter(bookId: number, index: number): Promise<Chapter> {
+  if (cachedBookId !== undefined && cachedBookId !== bookId) clearProcessedChapterCache();
   cachedBookId = bookId;
-  // Two-layer cache: the expensive resource-rewritten base chapter is keyed
-  // without the search term, so changing the search term reuses it and only
-  // re-runs the cheap search-highlight pass. Term variants stay bounded by
-  // the same byte/count eviction.
-  const safeTerm = term?.trim() ? term : '';
-  const termVariant = safeTerm ? getCachedChapter(bookId, index, safeTerm) : undefined;
-  if (termVariant !== undefined) return termVariant;
-
-  const base = getCachedChapter(bookId, index, '');
-  if (base !== undefined) return cacheHighlightLayer(bookId, index, base, safeTerm);
-
+  const epoch = generation;
+  const base = getCachedChapter(bookId, index);
+  if (base) return base;
   const key = `${bookId}:${index}`;
   const pending = inFlightProcessedChapters.get(key);
-  if (pending) {
-    return cacheHighlightLayer(bookId, index, await pending, safeTerm);
-  }
+  if (pending) return pending;
 
   const request = (async () => {
     const chapter = await api.getBookChapter(bookId, index);
@@ -128,17 +89,22 @@ export async function loadProcessedChapter(bookId: number, index: number, term?:
     const processedChapter: Chapter = { ...chapter, content: processed };
     // Never cache empty chapters — the caller throws on them, so a cached empty
     // string would only poison the LRU slot.
-    if (chapter.content && chapter.content.trim().length > 0 && cachedBookId === bookId) {
-      setCachedChapter(bookId, index, '', processedChapter);
+    if (epoch === generation && chapter.content?.trim() && processed.trim()) {
+      setCachedChapter(bookId, index, processedChapter);
     }
     return processedChapter;
   })();
   inFlightProcessedChapters.set(key, request);
   try {
-    return cacheHighlightLayer(bookId, index, await request, safeTerm);
+    return await request;
   } finally {
     if (inFlightProcessedChapters.get(key) === request) {
       inFlightProcessedChapters.delete(key);
     }
   }
+}
+
+export async function loadProcessedChapter(bookId: number, index: number, term?: string | null): Promise<Chapter> {
+  const base = await loadBaseChapter(bookId, index);
+  return term?.trim() ? { ...base, content: applySearchHighlight(base.content, term) } : base;
 }

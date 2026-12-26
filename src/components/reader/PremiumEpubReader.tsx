@@ -1,9 +1,10 @@
+import { useScrollFrame } from '@/hooks/useScrollFrame';
 import { capturePlace, restorePlace, encodePlace, decodeOffset, type ReadingPlace } from '@/lib/readingPlace';
 import { logger } from '@/lib/logger';
 import { useEffect, useState, useRef, useMemo, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { convertFileSrc } from '@tauri-apps/api/core';
-import { api, isAndroid, getEpubResourceUrl } from '@/lib/tauri';
+import { api, isAndroid } from '@/lib/tauri';
 import type { Annotation, BookMetadata, Chapter, TocEntry } from '@/lib/tauri';
 import { findCurrentTocEntry } from '@/lib/toc';
 import { useReaderUIStore, useReadingSettings, applyReaderThemeToElement, removeReaderThemeFromElement, applyAllSettingsToDOM } from '@/store/premiumReaderStore';
@@ -25,10 +26,12 @@ import { ReaderAnnotationTooltip } from './ReaderAnnotationTooltip';
 import { ReaderContextMenu } from './ReaderContextMenu';
 import { ChevronLeft, ChevronRight, Loader2, AlertCircle, Search, BookOpen, Highlighter, Bookmark, List } from '@/components/icons';
 import { ReaderTooltip } from './ReaderTooltip';
-import { escapeHtml } from '@/lib/sanitize';
+import { clearProcessedChapterCache, loadProcessedChapter } from './epubChapterCache';
+export { clearProcessedChapterCache, loadProcessedChapter };
+export { processEpubHtml, applySearchHighlight } from './epubProcessing';
 import DOMPurify from 'dompurify';
 import { applyHighlightsToDOM, scrollToAnnotationMark } from '@/lib/highlightAnnotations';
-import { scrollElementToCenter, scrollCanvasToSearchTerm, findBestMatchingBlock } from '@/lib/sceneHighlight';
+import { scrollElementToCenter, scrollCanvasToSearchTerm } from '@/lib/sceneHighlight';
 import { notifyAnnotationsChanged, onAnnotationsChanged } from '@/lib/annotationEvents';
 import { handleExternalLinkClick } from '@/lib/externalLinks';
 import { useToastStore } from '@/store/toastStore';
@@ -135,402 +138,6 @@ export function ChapterHtml({ content, isFirstPage }: { content: string; isFirst
   );
 }
 
-// Strip leading ../ and ./ (plus any fragment) from an EPUB-relative resource
-// path — same sanitization the old base64 inliner applied before fetching.
-function cleanEpubPath(path: string): string {
-  let clean = path.split('#')[0];
-  while (clean.startsWith('../') || clean.startsWith('./')) {
-    clean = clean.replace(/^\.\.\//, '').replace(/^\.\//, '');
-  }
-  return clean;
-}
-
-// Rewrite url() references inside inlined CSS to absolute shiori-epub:// URLs.
-// Relative refs inside CSS resolve against the CSS file's location (baseUrl),
-// NOT the app document — so fonts/images load lazily through the protocol.
-function rewriteCssUrls(css: string, baseUrl: string, bookId: number): string {
-  const urlRe = /url\(\s*(['"]?)([^'")]+)\1\s*\)/gi;
-  return css.replace(urlRe, (whole, quote: string, ref: string) => {
-    const trimmed = ref.trim();
-    if (trimmed.startsWith('data:') || trimmed.startsWith('http') || trimmed.startsWith('#')) {
-      return whole;
-    }
-    try {
-      const abs = new URL(trimmed, baseUrl);
-      // Only rewrite refs that resolve back into the EPUB protocol.
-      if (!/^(shiori-epub:|tauri:|https?:)/i.test(abs.protocol)) return whole;
-      // abs.pathname is percent-encoded and still carries the /<bookId>/ prefix.
-      const rel = decodeURIComponent(abs.pathname.replace(/^\/(\d+)\//, ''));
-      const cleaned = cleanEpubPath(rel);
-      if (cleaned) {
-        return `url(${quote || "'"}${getEpubResourceUrl(bookId, cleaned)}${quote || "'"})`;
-      }
-    } catch {
-      // malformed url() — leave untouched
-    }
-    return whole;
-  });
-}
-
-// Rewrite one src/srcset/href attribute value (no fetch, no base64).
-function rewriteResourceValue(attr: string, value: string, bookId: number): string {
-  if (attr === 'srcset') {
-    return value
-      .split(',')
-      .map((candidate) => {
-        const parts = candidate.trim().split(/\s+/);
-        const url = parts[0];
-        if (url.startsWith('http') || url.startsWith('data:')) return candidate;
-        const clean = cleanEpubPath(url);
-        if (!clean) return candidate;
-        const suffix = parts.length > 1 ? ` ${parts.slice(1).join(' ')}` : '';
-        return `${getEpubResourceUrl(bookId, clean)}${suffix}`;
-      })
-      .join(', ');
-  }
-  const clean = cleanEpubPath(value);
-  return clean ? getEpubResourceUrl(bookId, clean) : value;
-}
-
-export async function processEpubHtml(bookId: number, html: string): Promise<string> {
-  // Step 1: Process CSS stylesheets. <link rel=stylesheet> tags can't be kept
-  // as-is: DOMPurify strips <link> tags entirely at injection time (and the
-  // reader injects into the app document, not an iframe). So the CSS is still
-  // inlined as <style> — but url() references inside it (fonts/images) are
-  // rewritten to absolute shiori-epub:// URLs instead of base64 data URIs, and
-  // the WebView fetches those lazily through the custom protocol.
-  //
-  // K3-006: collect all CSS link tags first, then fetch them with bounded
-  // concurrency (≤4 at a time) instead of sequential await-per-tag.
-  const cssLinkRegex = /<link[^>]+rel=["']stylesheet["'][^>]*>/gi;
-  const cssMatches = Array.from(html.matchAll(cssLinkRegex));
-
-  // Build a map: linkTag → replacement (<style>…</style> or '')
-  const cssReplacements = new Map<string, string>();
-
-  if (cssMatches.length > 0) {
-    // Bounded concurrency: process up to 4 CSS files in parallel.
-    const BATCH = 4;
-    for (let i = 0; i < cssMatches.length; i += BATCH) {
-      const batch = cssMatches.slice(i, i + BATCH);
-      await Promise.all(batch.map(async (match) => {
-        const linkTag = match[0];
-        if (cssReplacements.has(linkTag)) return; // deduplicate
-        const hrefMatch = linkTag.match(/href=["']([^"']+)["']/i);
-        if (!hrefMatch) { cssReplacements.set(linkTag, ''); return; }
-        const cssPath = hrefMatch[1];
-        if (cssPath.startsWith('http') || cssPath.startsWith('data:')) return;
-        try {
-          const cleanPath = cleanEpubPath(cssPath);
-          const cssData = await api.getEpubResource(bookId, cleanPath);
-          const cssText = new TextDecoder().decode(new Uint8Array(cssData));
-          const cssWithProtoUrls = rewriteCssUrls(cssText, getEpubResourceUrl(bookId, cleanPath), bookId);
-          cssReplacements.set(linkTag, `<style type="text/css">\n${cssWithProtoUrls}\n</style>`);
-        } catch {
-          cssReplacements.set(linkTag, '');
-        }
-      }));
-    }
-  }
-
-  // Apply CSS replacements in a single pass over the HTML string.
-  let processedHtml = html;
-  for (const [linkTag, replacement] of cssReplacements) {
-    // Use a literal string replace (no regex) — linkTag is an exact match.
-    processedHtml = processedHtml.split(linkTag).join(replacement);
-  }
-
-  try {
-    const imgPaths = new Set<string>();
-    for (const m of processedHtml.matchAll(/<img\b[^>]*?\bsrc="([^"']+)"/gi)) {
-      const src = m[1];
-      if (src.startsWith('http') || src.startsWith('data:') || src.startsWith('#')) continue;
-      imgPaths.add(cleanEpubPath(src));
-    }
-    if (imgPaths.size > 0) {
-      const sizes = await api.getEpubImageSizes(bookId, Array.from(imgPaths));
-      if (sizes.length > 0) {
-        const sizeMap = new Map<string, [number, number]>();
-        for (const [p, w, h] of sizes) sizeMap.set(p, [w, h]);
-        processedHtml = processedHtml.replace(/<img\b[^>]*>/gi, (tag) => {
-          if (/\b(width|height)\s*=/i.test(tag)) return tag; // already sized by the EPUB
-          const sm = tag.match(/\bsrc="([^"']+)"/i);
-          if (!sm) return tag;
-          const size = sizeMap.get(cleanEpubPath(sm[1]));
-          if (!size) return tag;
-          return tag.replace(/<img\b/i, `<img width="${size[0]}" height="${size[1]}"`);
-        });
-      }
-    }
-  } catch {
-    // Best-effort: if sizing fails, the reactive post-decode stamp still applies.
-  }
-
-  // Step 2: Rewrite images/media/resources — no fetch + base64, just point
-  // src/srcset/href at the custom protocol and let the WebView fetch and
-  // decode lazily (custom protocols are async, so early injection is fine).
-  //
-  // K3-006: single-pass replace with a replacer function instead of a
-  // per-resource loop that allocated the whole string on every iteration.
-  // The replacer is called for each match without rebuilding processedHtml.
-  const srcRegex = /\b(src|srcset|href|xlink:href)=(["'])([^"']+)\2/gi;
-  processedHtml = processedHtml.replace(srcRegex, (whole, attr: string, quote: string, originalPath: string, offset: number, fullStr: string) => {
-    // Skip absolute URLs, data URIs, anchors, and CSS files (already processed)
-    if (
-      originalPath.startsWith('http') ||
-      originalPath.startsWith('data:') ||
-      originalPath.startsWith('#') ||
-      originalPath.endsWith('.css')
-    ) {
-      return whole;
-    }
-
-    // Skip HTML files (internal anchor links, not embedded resources)
-    const originalPathLower = originalPath.toLowerCase();
-    if (
-      originalPathLower.includes('.xhtml') ||
-      originalPathLower.includes('.html') ||
-      originalPathLower.includes('.htm') ||
-      originalPathLower.includes('.xml')
-    ) {
-      return whole;
-    }
-
-    const rewritten = rewriteResourceValue(attr, originalPath, bookId);
-    // For SVG <image> elements, supply both href and xlink:href for maximum browser/WebView compatibility
-    const surrounding = fullStr.slice(Math.max(0, offset - 24), offset).toLowerCase();
-    if (surrounding.includes('<image') && (attr === 'href' || attr.toLowerCase() === 'xlink:href')) {
-      return `href="${rewritten}" xlink:href="${rewritten}"`;
-    }
-
-    return `${attr}="${rewritten}"`;
-  });
-
-  // Step 3: Normalize SVG covers & illustrations
-  // Calibre and EPUB generators often add preserveAspectRatio="none" which distorts covers,
-  // or width="100%" / height="100%" with no constraints.
-  // Normalize <svg:svg> to <svg> WITHOUT corrupting <svg:image>!
-  processedHtml = processedHtml.replace(/<(?:\w+:)?svg(?=[\s>])([^>]*)>/gi, (_whole, attrs) => {
-    let cleanAttrs = attrs;
-    if (/preserveAspectRatio=["']none["']/i.test(cleanAttrs)) {
-      cleanAttrs = cleanAttrs.replace(/preserveAspectRatio=["']none["']/i, 'preserveAspectRatio="xMidYMid meet"');
-    } else if (!/preserveAspectRatio=/i.test(cleanAttrs)) {
-      cleanAttrs += ' preserveAspectRatio="xMidYMid meet"';
-    }
-    if (/class=["']/i.test(cleanAttrs)) {
-      cleanAttrs = cleanAttrs.replace(/class=["']([^"']*)["']/i, 'class="$1 epub-svg-illustration"');
-    } else {
-      cleanAttrs += ' class="epub-svg-illustration"';
-    }
-    return `<svg ${cleanAttrs}>`;
-  });
-  processedHtml = processedHtml.replace(/<\/(?:\w+:)?svg>/gi, '</svg>');
-  processedHtml = processedHtml.replace(/<(?:\w+:)?image(?=[\s>])/gi, '<image');
-  processedHtml = processedHtml.replace(/<\/(?:\w+:)?image>/gi, '</image>');
-
-  // Step 4: Tag cover pages with epub-cover-wrapper
-  const withoutHead = html.replace(/<(?:head|script|style)\b[^>]*>[\s\S]*?<\/(?:head|script|style)>/gi, '');
-  const bodyText = withoutHead
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&(?:nbsp|#160|ensp|emsp);/gi, ' ')
-    .trim();
-  const hasVisual = /<(?:\w+:)?(?:img|image|svg)\b/i.test(withoutHead);
-
-  const isCoverPage =
-    /<meta\s+[^>]*name=["'](?:calibre:cover|cover)["']/i.test(html) ||
-    /<title>[^<]*\b(?:cover|title\s*page)\b[^<]*<\/title>/i.test(html) ||
-    /\b(?:class|id)=["'][^"']*\b(?:cover|titlepage|ebookmaker-coverpage|cover-nav-unit)\b[^"']*["']/i.test(html) ||
-    /\bepub:type=["'][^"']*\bcover\b[^"']*["']/i.test(html) ||
-    (hasVisual && bodyText.length < 150); // Standalone illustration or cover page with minimal/no text
-
-  if (isCoverPage && !processedHtml.includes('epub-cover-wrapper')) {
-    processedHtml = `<div class="epub-cover-wrapper">${processedHtml}</div>`;
-  }
-
-  return processedHtml;
-}
-
-/**
- * Apply search-term highlighting to already-processed chapter HTML.
- * Cheaper than re-inlining every resource per new search term: the two-layer
- * cache (base chapter, then highlighted variant) keeps resource work done
- * exactly once per chapter.
- */
-export function applySearchHighlight(html: string, searchTerm?: string | null): string {
-  if (!searchTerm?.trim()) return html;
-  return highlightSearchTerm(html, searchTerm);
-}
-
-// Helper function to highlight search terms in HTML (case-insensitive, preserves HTML tags, punctuation-tolerant)
-function highlightSearchTerm(html: string, searchTerm: string): string {
-  if (!searchTerm || !searchTerm.trim()) return html;
-
-  // Create a temporary DOM element to parse HTML safely
-  const parser = new DOMParser();
-  const doc = parser.parseFromString(html, 'text/html');
-
-  // Extract clean alphanumeric tokens for flexible punctuation-agnostic matching
-  const words = searchTerm
-    .replace(/[^\p{L}\p{N}\s'-]/gu, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter((w) => w.length >= 2);
-
-  // 1. Build flexible regex matching words across punctuation, smart quotes, dashes, entities
-  let regex: RegExp;
-  if (words.length >= 2) {
-    const sliceWords = words.length > 7 ? words.slice(0, 6) : words;
-    const flexPattern = sliceWords
-      .map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-      .join('[\\s,.:;!?"\'“”‘’—–\\-]+');
-    regex = new RegExp(`(${flexPattern})`, 'gi');
-  } else {
-    const escapedTerm = searchTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    regex = new RegExp(`(${escapedTerm})`, 'gi');
-  }
-
-  let matchFound = false;
-
-  // Recursive function to highlight text nodes only
-  const highlightTextNodes = (node: Node) => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.textContent || '';
-      if (regex.test(text)) {
-        matchFound = true;
-        const highlightedHTML = text.replace(regex, (match) => `<mark class="search-highlight">${escapeHtml(match)}</mark>`);
-        const span = document.createElement('span');
-        span.innerHTML = highlightedHTML;
-        node.parentNode?.replaceChild(span, node);
-      }
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      // Don't highlight inside <script>, <style>, or <mark> tags
-      const tagName = (node as Element).tagName?.toLowerCase();
-      if (tagName !== 'script' && tagName !== 'style' && tagName !== 'mark') {
-        Array.from(node.childNodes).forEach(highlightTextNodes);
-      }
-    }
-  };
-
-  highlightTextNodes(doc.body);
-
-  // If exact phrase wasn't found in a single text node (e.g. broken across inline formatting),
-  // locate the best-matching paragraph block and spotlight it specifically (never across global body).
-  if (!matchFound) {
-    const bestBlock = findBestMatchingBlock(doc.body, searchTerm);
-    if (bestBlock) {
-      bestBlock.setAttribute('data-target-scene', 'true');
-      bestBlock.classList.add('scene-dialogue-highlight');
-      matchFound = true;
-
-      const significantWords = words.filter((w) => w.length >= 4 || /^[A-Z]/.test(w));
-      if (significantWords.length > 0) {
-        const altPattern = significantWords
-          .slice(0, 6)
-          .map((w) => `\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
-          .join('|');
-        const altRegex = new RegExp(`(${altPattern})`, 'gi');
-
-        const highlightBlockNodes = (node: Node) => {
-          if (node.nodeType === Node.TEXT_NODE) {
-            const text = node.textContent || '';
-            if (altRegex.test(text)) {
-              const highlightedHTML = text.replace(altRegex, (match) => `<mark class="search-highlight">${escapeHtml(match)}</mark>`);
-              const span = document.createElement('span');
-              span.innerHTML = highlightedHTML;
-              node.parentNode?.replaceChild(span, node);
-            }
-          } else if (node.nodeType === Node.ELEMENT_NODE) {
-            const tagName = (node as Element).tagName?.toLowerCase();
-            if (tagName !== 'script' && tagName !== 'style' && tagName !== 'mark') {
-              Array.from(node.childNodes).forEach(highlightBlockNodes);
-            }
-          }
-        };
-        highlightBlockNodes(bestBlock);
-      }
-    }
-  }
-
-  // Add styles for highlighted text and scene pulse glow
-  const style = doc.createElement('style');
-  style.textContent = `
-    .search-highlight {
-      background-color: color-mix(in srgb, #fbbf24 38%, transparent) !important;
-      color: inherit !important;
-      border-radius: 6px !important;
-      padding: 1px 4px !important;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, #fbbf24 60%, transparent), 0 1px 4px color-mix(in srgb, #fbbf24 20%, transparent) !important;
-      font-weight: 500;
-      display: inline;
-      transition: all 0.3s ease;
-    }
-    .search-highlight--active {
-      background-color: color-mix(in srgb, #f59e0b 60%, transparent) !important;
-      box-shadow: 0 0 0 3px color-mix(in srgb, #f59e0b 50%, transparent), 0 0 16px color-mix(in srgb, #f59e0b 40%, transparent) !important;
-    }
-    @keyframes scenePulseGlow {
-      0% {
-        background-color: color-mix(in srgb, var(--ui-focus) 28%, transparent) !important;
-        box-shadow: 0 0 0 4px color-mix(in srgb, var(--ui-focus) 35%, transparent) !important;
-      }
-      60% {
-        background-color: color-mix(in srgb, var(--ui-focus) 14%, transparent) !important;
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-focus) 20%, transparent) !important;
-      }
-      100% {
-        background-color: transparent !important;
-        box-shadow: none !important;
-      }
-    }
-    .scene-dialogue-highlight {
-      animation: scenePulseGlow 3.5s ease-out forwards !important;
-      border-radius: 8px !important;
-      transition: background-color 0.5s ease, box-shadow 0.5s ease !important;
-    }
-    [data-reader-theme="dark"] .search-highlight,
-    [data-reader-theme="black"] .search-highlight,
-    [data-reader-theme="paper-dark"] .search-highlight {
-      background-color: color-mix(in srgb, #f59e0b 35%, transparent) !important;
-      color: inherit !important;
-      box-shadow: inset 0 0 0 1px color-mix(in srgb, #f59e0b 60%, transparent), 0 0 10px color-mix(in srgb, #f59e0b 30%, transparent) !important;
-    }
-  `;
-  doc.head.appendChild(style);
-
-  return doc.documentElement.outerHTML;
-}
-
-// ─── Processed-chapter LRU cache ─────────────────────────────────────────────
-// Cache the fully processed Chapter (HTML with shiori-epub protocol URIs and inlined
-// CSS styles) keyed by book+index+highlight-term so revisiting a chapter in simple or
-// continuous mode is a Map hit instead of repeated IPC + resource parsing round-trips.
-// Module-level: shared between PremiumEpubReader and ContinuousEpubView (K3-007, K3-020).
-const MAX_PROCESSED_CHAPTERS = isAndroid ? 3 : 5;
-const MAX_PROCESSED_CHAPTER_BYTES = (isAndroid ? 16 : 64) * 1024 * 1024;
-const processedChapterCache = new Map<string, Chapter>();
-let processedChapterCacheBytes = 0;
-// Book whose chapters are currently cached; used to drop the previous book's
-// entries when the user switches books mid-session (the cache is keyed by
-// bookId, so stale entries from Book A would otherwise linger behind Book B).
-let cachedBookId: number | undefined = undefined;
-
-function estimateProcessedChapterBytes(chapter: Chapter): number {
-  // JS strings are UTF-16; data-URI HTML also keeps browser-side decoded
-  // resources, so this is deliberately conservative rather than exact.
-  return chapter.content.length * 2;
-}
-
-function getCachedChapter(bookId: number, index: number, term: string | null | undefined): Chapter | undefined {
-  const key = `${bookId}:${index}:${term ?? ''}`;
-  const hit = processedChapterCache.get(key);
-  if (hit !== undefined) {
-    // Refresh recency
-    processedChapterCache.delete(key);
-    processedChapterCache.set(key, hit);
-  }
-  return hit;
-}
-
 export async function waitForStableReaderLayout(element: HTMLElement | null): Promise<void> {
   if (!element) return;
 
@@ -614,84 +221,6 @@ async function waitForVisibleFonts(timeoutMs = 500): Promise<void> {
     fonts.ready,
     new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
   ]);
-}
-
-function setCachedChapter(bookId: number, index: number, term: string | null | undefined, chapter: Chapter): void {
-  const key = `${bookId}:${index}:${term ?? ''}`;
-  const size = estimateProcessedChapterBytes(chapter);
-  const previous = processedChapterCache.get(key);
-  if (previous) {
-    processedChapterCacheBytes -= estimateProcessedChapterBytes(previous);
-    processedChapterCache.delete(key);
-  }
-  if (size > MAX_PROCESSED_CHAPTER_BYTES) return;
-
-  while (
-    processedChapterCache.size > 0 &&
-    (processedChapterCache.size >= MAX_PROCESSED_CHAPTERS ||
-      processedChapterCacheBytes + size > MAX_PROCESSED_CHAPTER_BYTES)
-  ) {
-    const oldest = processedChapterCache.keys().next().value;
-    if (oldest === undefined) break;
-    const oldChapter = processedChapterCache.get(oldest);
-    if (oldChapter) processedChapterCacheBytes -= estimateProcessedChapterBytes(oldChapter);
-    processedChapterCache.delete(oldest);
-  }
-
-  processedChapterCache.set(key, chapter);
-  processedChapterCacheBytes += size;
-}
-
-export function clearProcessedChapterCache(bookId?: number): void {
-  const prefix = bookId === undefined ? undefined : `${bookId}:`;
-  for (const [key, chapter] of processedChapterCache) {
-    if (prefix === undefined || key.startsWith(prefix)) {
-      processedChapterCacheBytes -= estimateProcessedChapterBytes(chapter);
-      processedChapterCache.delete(key);
-    }
-  }
-  if (processedChapterCache.size === 0) processedChapterCacheBytes = 0;
-}
-
-/** Fetch a chapter and process its HTML, reusing the module-level LRU cache.
- * Exported so ContinuousEpubView can share the same cache (K3-007). */
-export async function loadProcessedChapter(bookId: number, index: number, term?: string | null): Promise<Chapter> {
-  // Book switch: drop the previous book's cached chapters before loading the
-  // first chapter of the new book (per-chapter LRU caps stay intact).
-  if (cachedBookId !== undefined && cachedBookId !== bookId) {
-    clearProcessedChapterCache(cachedBookId);
-  }
-  cachedBookId = bookId;
-  // Two-layer cache: the expensive resource-inlined base chapter is keyed
-  // without the search term, so changing the search term reuses it and only
-  // re-runs the cheap search-highlight pass. Term variants stay bounded by
-  // the same byte/count eviction.
-  const safeTerm = term?.trim() ? term : '';
-  const termVariant = safeTerm ? getCachedChapter(bookId, index, safeTerm) : undefined;
-  if (termVariant !== undefined) return termVariant;
-
-  const base = getCachedChapter(bookId, index, '');
-  if (base !== undefined) {
-    if (!safeTerm) return base;
-    const highlighted: Chapter = { ...base, content: applySearchHighlight(base.content, safeTerm) };
-    setCachedChapter(bookId, index, safeTerm, highlighted);
-    return highlighted;
-  }
-
-  const chapter = await api.getBookChapter(bookId, index);
-  const processed = await processEpubHtml(bookId, chapter.content);
-  const processedChapter: Chapter = { ...chapter, content: processed };
-  // Never cache empty chapters — the caller throws on them, so a cached empty
-  // string would only poison the LRU slot.
-  if (chapter.content && chapter.content.trim().length > 0) {
-    setCachedChapter(bookId, index, '', processedChapter);
-    if (safeTerm) {
-      const highlighted: Chapter = { ...processedChapter, content: applySearchHighlight(processed, safeTerm) };
-      setCachedChapter(bookId, index, safeTerm, highlighted);
-      return highlighted;
-    }
-  }
-  return processedChapter;
 }
 
 export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: PremiumEpubReaderProps) {
@@ -882,7 +411,9 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   const liftPage = useCallback((forward: boolean) => {
     cancelTurn.current?.();
     const canvas = canvasRef.current;
-    if (canvas) cancelTurn.current = turnPaper(canvas, forward, useReadingSettings.getState());
+    if (canvas) cancelTurn.current = turnPaper(canvas, forward, useReadingSettings.getState(), () => {
+      cancelTurn.current = undefined;
+    });
   }, []);
   const pageFlipRef = useRef<PageFlipHandle>(null);
   const returnPlace = useRef<ReadingPlace | null>(null);
@@ -921,10 +452,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   /** Guards the "Resuming reading" toast so it fires at most once per mount,
    *  even if the init useEffect re-runs due to unstable dep references. */
   const hasShownResumeToastRef = useRef(false);
-
-  // Preloaded chapter content for page flip
-  const [nextChapterContent, setNextChapterContent] = useState<string | null>(null);
-  const [prevChapterContent, setPrevChapterContent] = useState<string | null>(null);
 
   // Active chapter bookmark & annotations state
   const [isCurrentChapterBookmarked, setIsCurrentChapterBookmarked] = useState(false);
@@ -1433,68 +960,51 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     if (stay) flushProgressNow();
   };
 
-  const handleScroll = useMemo(() => {
-    let ticking = false;
-    let lastUpdateTime = 0;
-    const UPDATE_INTERVAL = 150;
-    let lastScrollTop = 0;
+  const lastScrollTop = useRef(0);
+  const handleScroll = useScrollFrame(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const scrollTop = canvas.scrollTop;
 
-    return () => {
-      const now = Date.now();
-
-      if (!ticking && (now - lastUpdateTime) >= UPDATE_INTERVAL) {
-        requestAnimationFrame(() => {
-          const canvas = canvasRef.current;
-          if (canvas) {
-            const scrollTop = canvas.scrollTop;
-
-            if (!isFocusMode && !isTopBarShortcutOnly && !isPointerOverTopBar) {
-              const uiState = useReaderUIStore.getState();
-              if (!uiState.isSidebarOpen && !document.querySelector('.premium-settings-panel, [role="dialog"]')) {
-                if (scrollTop > lastScrollTop + 60) {
-                  setTopBarVisible(false);
-                } else if (scrollTop < lastScrollTop - 30) {
-                  setTopBarVisible(true);
-                }
-              }
-            }
-            lastScrollTop = scrollTop;
-
-            const isPag = canvas.classList.contains('premium-reading-canvas--paginated') ||
-                          canvas.classList.contains('premium-reading-canvas--two-page');
-            const scrollHeight = canvas.scrollHeight;
-            const clientHeight = canvas.clientHeight;
-            
-            let progress = 0;
-            if (isPag) {
-              const { scrollLeft, scrollWidth, clientWidth } = canvas;
-              progress = scrollWidth > clientWidth ? (scrollLeft / (scrollWidth - clientWidth)) * 100 : 0;
-            } else {
-              progress = scrollHeight > clientHeight ? (scrollTop / (scrollHeight - clientHeight)) * 100 : 0;
-            }
-            if (continuousFlow) {
-              const el = canvas.querySelector<HTMLElement>(`[data-chapter-index="${currentIndexRef.current}"]`);
-              if (el) progress = 100 * (canvas.getBoundingClientRect().top - el.getBoundingClientRect().top) / Math.max(1, el.scrollHeight);
-            }
-            setScrollProgress(Math.min(100, Math.max(0, progress)));
-            lastUpdateTime = Date.now();
-
-            if (saveScrollProgressRef.current) {
-              clearTimeout(saveScrollProgressRef.current);
-            }
-            // Save via flushProgressNow: Reads chapter index from a ref to prevent delayed timers from writing stale progress.
-            saveScrollProgressRef.current = window.setTimeout(() => {
-              saveScrollProgressRef.current = null;
-              flushProgressNow();
-            }, 2000);
-          }
-          ticking = false;
-        });
-        ticking = true;
+    if (!isFocusMode && !isTopBarShortcutOnly && !isPointerOverTopBar) {
+      const uiState = useReaderUIStore.getState();
+      if (!uiState.isSidebarOpen && !document.querySelector('.premium-settings-panel, [role="dialog"]')) {
+        if (scrollTop > lastScrollTop.current + 60) {
+          setTopBarVisible(false);
+        } else if (scrollTop < lastScrollTop.current - 30) {
+          setTopBarVisible(true);
+        }
       }
-    };
-  }, [continuousFlow, setScrollProgress, isFocusMode, isTopBarShortcutOnly, setTopBarVisible, flushProgressNow]);
+    }
+    lastScrollTop.current = scrollTop;
 
+    const isPag = canvas.classList.contains('premium-reading-canvas--paginated') ||
+                  canvas.classList.contains('premium-reading-canvas--two-page');
+    const scrollHeight = canvas.scrollHeight;
+    const clientHeight = canvas.clientHeight;
+
+    let progress = 0;
+    if (isPag) {
+      const { scrollLeft, scrollWidth, clientWidth } = canvas;
+      progress = scrollWidth > clientWidth ? (scrollLeft / (scrollWidth - clientWidth)) * 100 : 0;
+    } else {
+      progress = scrollHeight > clientHeight ? (scrollTop / (scrollHeight - clientHeight)) * 100 : 0;
+    }
+    if (continuousFlow) {
+      const el = canvas.querySelector<HTMLElement>(`[data-chapter-index="${currentIndexRef.current}"]`);
+      if (el) progress = 100 * (canvas.getBoundingClientRect().top - el.getBoundingClientRect().top) / Math.max(1, el.scrollHeight);
+    }
+    setScrollProgress(Math.min(100, Math.max(0, progress)));
+
+    if (saveScrollProgressRef.current) {
+      clearTimeout(saveScrollProgressRef.current);
+    }
+    // Save via flushProgressNow: Reads chapter index from a ref to prevent delayed timers from writing stale progress.
+    saveScrollProgressRef.current = window.setTimeout(() => {
+      saveScrollProgressRef.current = null;
+      flushProgressNow();
+    }, 2000);
+  });
 
   // ────────────────────────────────────────────────────────────
   // BOOK LOADING
@@ -1746,58 +1256,22 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     setActivePage(`epub-${bookId}-${currentIndex}`);
   }, [currentIndex, setActivePage, bookId]);
 
-  // Preload adjacent chapters for page flip — deferred to idle time
+  // Warm only the next desktop chapter. The shared cache owns the HTML.
   useEffect(() => {
-    // Page-flip preloading duplicates processed HTML. Disable on Android;
-    // navigation remains on-demand and memory stays bounded.
-    if (isAndroid || !pageFlipEnabled || !metadata) {
-      setNextChapterContent(null);
-      setPrevChapterContent(null);
-      return;
+    if (isAndroid || continuousFlow || isLoading || !pageFlipEnabled || !metadata ||
+        currentIndex + 1 >= metadata.total_chapters) return;
+    const preload = () => {
+      void loadProcessedChapter(bookId, currentIndex + 1).catch(() => {
+        // On-demand navigation will retry and display any persistent error.
+      });
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(preload);
+      return () => window.cancelIdleCallback(id);
     }
-
-    let cancelled = false;
-
-    const preload = async () => {
-      // Preload next chapter
-      if (currentIndex < metadata.total_chapters - 1) {
-        try {
-          const processed = await loadProcessedChapter(bookId, currentIndex + 1);
-          if (!cancelled) setNextChapterContent(processed.content);
-        } catch {
-          if (!cancelled) setNextChapterContent(null);
-        }
-      } else {
-        if (!cancelled) setNextChapterContent(null);
-      }
-
-      // Preload prev chapter
-      if (currentIndex > 0) {
-        try {
-          const processed = await loadProcessedChapter(bookId, currentIndex - 1);
-          if (!cancelled) setPrevChapterContent(processed.content);
-        } catch {
-          if (!cancelled) setPrevChapterContent(null);
-        }
-      } else {
-        if (!cancelled) setPrevChapterContent(null);
-      }
-    };
-
-    // Use requestIdleCallback to avoid blocking the main thread
-    const idleId = 'requestIdleCallback' in window
-      ? (window as Window & { requestIdleCallback: (callback: () => void) => number }).requestIdleCallback(() => preload())
-      : setTimeout(() => preload(), 500);
-
-    return () => {
-      cancelled = true;
-      if ('cancelIdleCallback' in window) {
-        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleId);
-      } else {
-        clearTimeout(idleId);
-      }
-    };
-  }, [currentIndex, pageFlipEnabled, metadata, bookId]);
+    const timer = setTimeout(preload, 500);
+    return () => clearTimeout(timer);
+  }, [currentIndex, pageFlipEnabled, continuousFlow, isLoading, metadata, bookId]);
 
   // ────────────────────────────────────────────────────────────
   // ANNOTATION HIGHLIGHTS — render saved highlights into DOM
@@ -3081,7 +2555,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
           navigationKey={continuousNavKey}
           scrollRef={canvasRef}
           contentRef={contentContainerRef}
-          onScroll={handleScroll as any}
+          onScroll={handleScroll}
           onToggleUI={() => {
             // No-arg toggle: ContinuousEpubView calls onToggleUI() with no event,
             // so it must NOT be handleContainerClick (which reads e.target and
@@ -3097,7 +2571,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       ) : (
         <div
           ref={canvasRef}
-          onScroll={handleScroll as any}
+          onScroll={handleScroll}
           onWheel={handleWheel}
           onClick={handleCanvasClick}
           className={`premium-reading-canvas ${isFocusMode ? 'premium-reading-canvas--focus-mode' : ''} ${!isAndroid && isSidebarOpen && isSidebarDocked ? 'premium-reading-canvas--sidebar-docked' : ''} ${twoPageView ? 'premium-reading-canvas--two-page' : isPaginated ? 'premium-reading-canvas--paginated' : ''} ${isLoading ? 'opacity-50 pointer-events-none transition-opacity duration-300' : 'opacity-100 transition-opacity duration-300'}`}
@@ -3151,8 +2625,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
                 ref={pageFlipRef}
                 currentContent={currentChapter.content}
                 chapterIndex={currentIndex}
-                nextContent={nextChapterContent}
-                prevContent={prevChapterContent}
                 flipSpeed={pageFlipSpeed}
                 enabled={pageFlipEnabled}
                 animationStyle={animationStyle === 'curl' || window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : animationStyle}

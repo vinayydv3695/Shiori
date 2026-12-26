@@ -24,7 +24,7 @@ export function paperFrame(t: number, width: number, height: number) {
   return {sheet, back, radius, x}
 }
 
-export function turnPaper(canvas: HTMLElement, forward: boolean, settings: Settings) {
+export function turnPaper(canvas: HTMLElement, forward: boolean, settings: Settings, onFinish?: () => void) {
   const host = canvas.parentElement
   const width = canvas.clientWidth
   const height = canvas.clientHeight
@@ -71,6 +71,7 @@ export function turnPaper(canvas: HTMLElement, forward: boolean, settings: Setti
   const dispose = () => {
     cancelAnimationFrame(frame)
     layer.remove()
+    onFinish?.()
   }
   const draw = (time: number) => {
     start ||= time

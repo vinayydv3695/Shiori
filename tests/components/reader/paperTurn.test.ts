@@ -42,13 +42,16 @@ it.each([true, false])('draws and clears the sheet with CSS path support = %s', 
   vi.stubGlobal('requestAnimationFrame', (fn:FrameRequestCallback) => { draw = fn; return 1 })
   vi.stubGlobal('cancelAnimationFrame', vi.fn())
   try {
-    turnPaper(canvas,false,{...settings,pageFlipSpeed:750})
+    const finish = vi.fn()
+    turnPaper(canvas,false,{...settings,pageFlipSpeed:750}, finish)
     draw!(10)
     draw!(385)
     expect(host.querySelector<HTMLElement>('.paper-fold')?.style.clipPath)
       .toContain(curves ? 'path(' : 'polygon(')
     expect(host.querySelector<HTMLElement>('.paper-turn')?.style.transform).toBe('scaleX(-1)')
+    expect(finish).not.toHaveBeenCalled()
     draw!(760)
+    expect(finish).toHaveBeenCalledTimes(1)
     expect(host.querySelector('.paper-turn')).toBeNull()
   } finally {
     host.remove()

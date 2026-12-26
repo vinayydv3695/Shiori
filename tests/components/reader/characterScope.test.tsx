@@ -1,3 +1,5 @@
+import { useCharacterPortrait } from '@/lib/characterImageService'
+import { setupIntersectionMocking, resetIntersectionMocking, mockIsIntersecting } from 'react-intersection-observer/test-utils'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { it, vi, expect } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -10,7 +12,7 @@ vi.mock('@/lib/characterTracker', async importOriginal => ({
   scanBookCharacterNetwork:vi.fn(),
 }))
 vi.mock('@/lib/characterImageService', () => ({
-  useCharacterPortrait: () => ({portrait:{imageUrl:null},isLoading:false}),
+  useCharacterPortrait: vi.fn(() => ({portrait:{imageUrl:null},isLoading:false})),
 }))
 vi.mock('@/lib/storyBoundary', () => {
   const boundary = {chapter:0,prefix:'Read'}
@@ -50,4 +52,25 @@ it('starts with all chapters and online portraits, then limits scans to the read
   render(panel)
   expect(screen.getByRole('switch',{name:'Avoid spoilers'})).toBeChecked()
   expect(screen.getByRole('switch',{name:'Online portraits'})).not.toBeChecked()
+})
+
+it('keeps offscreen names visible to search while deferring online portrait requests', async () => {
+  localStorage.clear()
+  setupIntersectionMocking(vi.fn)
+  try {
+    vi.mocked(useCharacterPortrait).mockClear()
+    vi.mocked(scanBookCharacterNetwork).mockResolvedValueOnce({
+      characters:[{name:'Ram',avatarColor:'#456',totalMentions:2,chapters:[2],
+        firstMention:{chapterIndex:2,charOffset:0,sentenceSnippet:'Ram arrived.'}}],edges:[],
+    })
+    render(<TooltipProvider><CharacterDirectoryPanel bookId={44} totalChapters={6}
+      currentChapterIndex={0} onNavigateToFirstMention={vi.fn()} /></TooltipProvider>)
+    const row = (await screen.findByText('Ram')).closest('.cast-entry')!
+    const enabled = () => vi.mocked(useCharacterPortrait).mock.calls.some(([name,,,online]) => name === 'Ram' && online)
+    expect(enabled()).toBe(false)
+    mockIsIntersecting(row, true)
+    await waitFor(() => expect(enabled()).toBe(true))
+  } finally {
+    resetIntersectionMocking()
+  }
 })

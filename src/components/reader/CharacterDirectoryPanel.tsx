@@ -1,3 +1,4 @@
+import { useInView } from 'react-intersection-observer';
 import './characterPanel.css';
 import { SeriesMemory } from './SeriesMemory';
 import { StoryExplorer } from './StoryExplorer';
@@ -533,10 +534,17 @@ function CharacterItem({
   onNavigateToFirstMention: (chapterIndex: number, characterName: string, snippet?: string) => void;
   onOpenDetail: (char: TrackedCharacter, portrait: CharacterPortrait) => void;
 }) {
+  // Keep the full cast searchable without starting a lookup for every row.
+  const { ref: cardRef, inView } = useInView({
+    skip: !online,
+    rootMargin: '240px 0px',
+    triggerOnce: true,
+    fallbackInView: true,
+  });
   const { portrait, isLoading: isPortraitLoading } = useCharacterPortrait(
     char.name,
     char.firstMention?.sentenceSnippet,
-    bookTitle, online
+    bookTitle, online && inView
   );
   const [failedUrl, setFailedUrl] = useState<string>();
   const image = online ? char.imageUrl || portrait.imageUrl : null;
@@ -555,6 +563,7 @@ function CharacterItem({
     <motion.div
       key={char.name}
       variants={directoryCardItemVariants}
+      ref={cardRef}
       className="cast-entry"
     >
       <div className="cast-entry-heading">

@@ -1,3 +1,5 @@
+import { registerMemoryCache } from '@/lib/lowMemory';
+import { lruGet, lruSet } from '@/lib/lruCache';
 import { useState, useEffect } from 'react';
 import { logger } from '@/lib/logger';
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
@@ -746,7 +748,7 @@ async function getBookCastMap(bookTitle?: string): Promise<Record<string, CastMe
   if (!cleanBook || cleanBook.length < 3) return {};
 
   if (BOOK_CAST_CACHE.has(cleanBook)) {
-    return BOOK_CAST_CACHE.get(cleanBook)!;
+    return lruGet(BOOK_CAST_CACHE, cleanBook)!;
   }
 
   if (IN_FLIGHT_CAST_REQUESTS.has(cleanBook)) {
@@ -811,7 +813,7 @@ async function getBookCastMap(bookTitle?: string): Promise<Record<string, CastMe
         }
       }
 
-      BOOK_CAST_CACHE.set(cleanBook, castMap);
+      lruSet(BOOK_CAST_CACHE, cleanBook, castMap, 6);
       return castMap;
     } catch (err) {
       logger.debug('[characterImageService] Failed to parse book cast map:', err);
@@ -901,6 +903,12 @@ function isCharacterArticle(pageTitle: string, characterName: string, actorName?
 }
 
 const BOOK_TEXT_CACHE = new Map<string, string>();
+registerMemoryCache('character-portraits', () => {
+  MEMORY_CACHE.clear();
+  NEGATIVE_CACHE.clear();
+  BOOK_TEXT_CACHE.clear();
+  BOOK_CAST_CACHE.clear();
+});
 const IN_FLIGHT_BOOK_TEXT = new Map<string, Promise<string | null>>();
 
 /**
@@ -912,7 +920,7 @@ async function getBookWikipediaText(bookTitle?: string): Promise<string | null> 
   if (!cleanBook || cleanBook.length < 3) return null;
 
   if (BOOK_TEXT_CACHE.has(cleanBook)) {
-    return BOOK_TEXT_CACHE.get(cleanBook) || null;
+    return lruGet(BOOK_TEXT_CACHE, cleanBook) || null;
   }
   if (IN_FLIGHT_BOOK_TEXT.has(cleanBook)) {
     return IN_FLIGHT_BOOK_TEXT.get(cleanBook)!;
@@ -943,7 +951,7 @@ async function getBookWikipediaText(bookTitle?: string): Promise<string | null> 
         .replace(/\s+/g, ' ')
         .trim();
 
-      BOOK_TEXT_CACHE.set(cleanBook, cleaned);
+      lruSet(BOOK_TEXT_CACHE, cleanBook, cleaned, 4);
       return cleaned;
     } catch (err) {
       logger.debug('[characterImageService] getBookWikipediaText failed:', err);
@@ -1358,7 +1366,7 @@ async function fetchCharacterPortraitInternal(
   // 4. Cache and return
   if (result?.imageUrl || result?.description) {
     if (cacheKey) {
-      MEMORY_CACHE.set(cacheKey, result);
+      lruSet(MEMORY_CACHE, cacheKey, result, 192);
       saveToStoredCache(cacheKey, result);
     }
     return result;
@@ -1366,7 +1374,7 @@ async function fetchCharacterPortraitInternal(
 
   // Negative cache for 5 minutes so we don't spam APIs for unknown words/terms
   if (cacheKey) {
-    NEGATIVE_CACHE.set(cacheKey, Date.now() + 5 * 60 * 1000);
+    lruSet(NEGATIVE_CACHE, cacheKey, Date.now() + 5 * 60 * 1000, 128);
   }
 
   // A failed lookup has a short TTL, never a permanent in-memory entry.
@@ -1389,21 +1397,23 @@ export async function fetchCharacterPortrait(
 
   // 1. Check in-memory cache
   if (MEMORY_CACHE.has(cacheKey)) {
-    return MEMORY_CACHE.get(cacheKey)!;
+    return lruGet(MEMORY_CACHE, cacheKey)!;
   }
 
   // 2. Check localStorage cache
   const stored = getStoredCache();
   if (stored[cacheKey]) {
-    MEMORY_CACHE.set(cacheKey, stored[cacheKey]);
+    lruSet(MEMORY_CACHE, cacheKey, stored[cacheKey], 192);
     return stored[cacheKey];
   }
 
   // 3. Check negative cache
-  const negExpires = NEGATIVE_CACHE.get(cacheKey);
+  const negExpires = lruGet(NEGATIVE_CACHE, cacheKey);
   if (negExpires && Date.now() < negExpires) {
     return { imageUrl: null };
   }
+
+  if (negExpires) NEGATIVE_CACHE.delete(cacheKey);
 
   // 4. In-flight request deduplication
   if (IN_FLIGHT_REQUESTS.has(cacheKey)) {
@@ -1430,8 +1440,9 @@ export function useCharacterPortrait(name: string, introductionLine?: string, bo
   const cacheKey = `${normalized}::${(bookTitle || '').toLowerCase()}`;
 
   const [portrait, setPortrait] = useState<CharacterPortrait>(() => {
+    if (!online) return { imageUrl: null };
     if (MEMORY_CACHE.has(cacheKey)) {
-      return MEMORY_CACHE.get(cacheKey)!;
+      return lruGet(MEMORY_CACHE, cacheKey)!;
     }
     const stored = getStoredCache();
     return stored[cacheKey] || { imageUrl: null };
@@ -1444,14 +1455,14 @@ export function useCharacterPortrait(name: string, introductionLine?: string, bo
     let isMounted = true;
 
     if (MEMORY_CACHE.has(cacheKey)) {
-      setPortrait(MEMORY_CACHE.get(cacheKey)!);
+      setPortrait(lruGet(MEMORY_CACHE, cacheKey)!);
       setIsLoading(false);
       return;
     }
 
     const stored = getStoredCache();
     if (stored[cacheKey]) {
-      MEMORY_CACHE.set(cacheKey, stored[cacheKey]);
+      lruSet(MEMORY_CACHE, cacheKey, stored[cacheKey], 192);
       setPortrait(stored[cacheKey]);
       setIsLoading(false);
       return;
@@ -1535,7 +1546,7 @@ export function setCachedPortrait(
   const normalized = name.trim().toLowerCase();
   if (!normalized) return;
   const cacheKey = `${normalized}::${(bookTitle || '').toLowerCase()}`;
-  MEMORY_CACHE.set(cacheKey, portrait);
+  lruSet(MEMORY_CACHE, cacheKey, portrait, 192);
   saveToStoredCache(cacheKey, portrait);
 }
 
@@ -1566,11 +1577,11 @@ export function getCachedCharacterPortrait(name: string, bookTitle?: string): Ch
   const normalized = name.trim().toLowerCase();
   const cacheKey = `${normalized}::${(bookTitle || '').toLowerCase()}`;
   if (MEMORY_CACHE.has(cacheKey)) {
-    return MEMORY_CACHE.get(cacheKey)!;
+    return lruGet(MEMORY_CACHE, cacheKey)!;
   }
   const stored = getStoredCache();
   if (stored[cacheKey]) {
-    MEMORY_CACHE.set(cacheKey, stored[cacheKey]);
+    lruSet(MEMORY_CACHE, cacheKey, stored[cacheKey], 192);
     return stored[cacheKey];
   }
   return null;

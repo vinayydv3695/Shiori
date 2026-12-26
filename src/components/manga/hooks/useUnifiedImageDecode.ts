@@ -1,3 +1,4 @@
+import { registerMemoryCache } from '@/lib/lowMemory';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getMangaPageUrl } from './useMangaPreloader';
 import { useMangaContentStore } from '@/store/mangaReaderStore';
@@ -103,6 +104,7 @@ class OnlineImageLru {
 
 // Cache for proxied online images (blob URLs) — bounded LRU, see above.
 const onlineImageCache = new OnlineImageLru();
+registerMemoryCache('manga-images', clearOnlineImageCache);
 
 export function useUnifiedImageDecode(
     pageIndex: number, 

@@ -6,8 +6,6 @@ import '@/styles/page-flip.css';
 interface PageFlipEngineProps {
     currentContent: string;
     chapterIndex?: number;
-    nextContent?: string | null;
-    prevContent?: string | null;
     flipSpeed: number;
     enabled: boolean;
     animationStyle: 'slide' | 'fade' | 'none';
@@ -46,7 +44,7 @@ function sanitizePageFlipContent(content: string): string {
  */
 export const PageFlipEngine = memo(
     forwardRef<PageFlipHandle, PageFlipEngineProps>(function PageFlipEngine(
-        { currentContent, chapterIndex = 0, nextContent, prevContent, flipSpeed, enabled, animationStyle, onFlipComplete, onRendered, className },
+        { currentContent, chapterIndex = 0, flipSpeed, enabled, animationStyle, onFlipComplete, onRendered, className },
         ref
     ) {
         const isFlippingRef = useRef(false);

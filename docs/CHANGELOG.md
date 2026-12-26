@@ -1,3 +1,18 @@
+# Release Notes (v1.0.51)
+
+## Reading and library
+
+- Shiori opens Home with less startup work and loads the full library grid when you open Library.
+- Large libraries use less temporary memory when loading more books. Home clears the previous cover when you switch books.
+- Paper turns release the previous page after the animation. Reading progress follows the final scroll position.
+- Character portraits load as you approach them. The full cast remains searchable.
+
+## Manga and background activity
+
+- Continuous reading loads nearby pages and skips queued pages when you scroll ahead. Failed images now offer a retry.
+- Android limits simultaneous image resizing and clears more caches when memory runs low.
+- Manga update checks pause while Shiori is hidden or offline and stay idle when no enabled series is being watched.
+
 # Release Notes (v1.0.50)
 
 ## Reader

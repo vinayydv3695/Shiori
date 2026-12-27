@@ -185,6 +185,8 @@ class MockBackendStore {
   // ── IPC Command Dispatcher ──
 
   public async handleInvoke(cmd: string, args: any = {}): Promise<any> {
+    // Browser previews have no native voice or download services.
+    if (cmd === 'get_available_voices' || cmd === 'list_source_downloads') return [];
     // Startup data
     if (cmd === 'get_startup_data') {
       return {

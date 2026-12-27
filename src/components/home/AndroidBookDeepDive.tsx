@@ -1,3 +1,5 @@
+import { createPortal } from 'react-dom';
+import { formatNotePreview } from '@/lib/highlightAnnotations';
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -5,18 +7,9 @@ import {
   Heart,
   BookOpen,
   Star,
-  Clock,
-  Globe,
   Headphones,
   ChevronDown,
-  ChevronUp,
-  Layers,
-  HardDrive,
-  Calendar,
-  BookmarkCheck,
-  CheckCircle2,
   RefreshCw,
-  FileText,
   StickyNote,
 } from 'lucide-react';
 import type { Book, ReadingProgress, Annotation } from '@/lib/tauri';
@@ -71,6 +64,16 @@ export function AndroidBookDeepDive({
   const [progress, setProgress] = useState<ReadingProgress | undefined>(initialProgress);
   const [annotations, setAnnotations] = useState<Annotation[]>([]);
   const [isEnriching, setIsEnriching] = useState<boolean>(false);
+  const [lookupMessage, setLookupMessage] = useState('');
+  useEffect(() => {
+    if (!isEnriching) return;
+    const timer = window.setTimeout(() => {
+      setIsEnriching(false);
+      setLookupMessage('Still waiting for book details. Try again later.');
+    }, 45000);
+    return () => window.clearTimeout(timer);
+  }, [isEnriching]);
+
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
 
   const isFav = book.id ? favoriteBookIds.has(book.id) : false;
@@ -111,18 +114,21 @@ export function AndroidBookDeepDive({
     // 4. Listen for metadata updates from enrichment
     let unlisten: (() => void) | undefined;
     listen<{ bookId: number; status: string }>('metadata-update', (event) => {
-      if (event.payload.bookId === bookId) {
+      if (!canceled && event.payload.bookId === bookId) {
         if (event.payload.status === 'loading') {
           setIsEnriching(true);
         } else if (event.payload.status === 'success' || event.payload.status === 'not_found' || event.payload.status === 'error') {
           setIsEnriching(false);
+          setLookupMessage(event.payload.status === 'error' ? 'Couldn’t refresh book details.'
+            : event.payload.status === 'not_found' ? 'No matching book found.' : '');
           api.getBook(bookId).then((updated) => {
             if (!canceled && updated) setBook(updated);
           }).catch(() => {});
         }
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (canceled) fn();
+      else unlisten = fn;
     });
 
     return () => {
@@ -142,8 +148,13 @@ export function AndroidBookDeepDive({
     if (!book.id || isEnriching) return;
     setIsEnriching(true);
     try {
-      await api.enrichBookMetadata(book.id);
+      setLookupMessage('');
+      if (!await api.enrichBookMetadata(book.id)) {
+        setIsEnriching(false);
+        setLookupMessage('Couldn’t start the lookup.');
+      }
     } catch {
+      setLookupMessage('Couldn’t refresh book details.');
       setIsEnriching(false);
     }
   };
@@ -152,15 +163,14 @@ export function AndroidBookDeepDive({
   const authorName = book.authors?.map((a) => a.name).join(', ') || 'Unknown Author';
   const synopsis = cleanSynopsis(book.notes || (book as any).summary);
 
-  // Subtitle from series or publisher
-  const subtitle = book.series
-    ? (book.series_index ? `${book.series} · Vol. ${book.series_index}` : book.series)
-    : book.publisher;
-
-  // Real tags / genres only (NO hardcoded fake tags)
-  const displayTags = (book.tags && book.tags.length > 0)
-    ? book.tags.map((t) => t.name).slice(0, 6)
-    : [];
+  const percent = Math.max(0, Math.min(100, Math.round(progress?.progressPercent ?? 0)));
+  const details = [
+    ['Publisher', book.publisher],
+    ['Published', book.pubdate?.match(/\b\d{4}\b/)?.[0]],
+    ['Language', book.language?.toUpperCase()],
+    ['File size', book.file_size ? formatFileSize(book.file_size) : null],
+    ['Tags', book.tags?.map(tag => tag.name).join(', ')],
+  ].filter(([, value]) => value);
 
   // Estimated reading time computed ONLY when real page_count is present
   const estReadingTime = (book.page_count && book.page_count > 0) ? (() => {
@@ -170,46 +180,32 @@ export function AndroidBookDeepDive({
     return hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
   })() : null;
 
-  return (
+  return createPortal(
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[100] w-screen h-screen bg-background text-foreground flex flex-col select-none overflow-hidden"
+      className="fixed inset-0 z-[100] bg-background text-foreground flex flex-col select-none overflow-hidden"
     >
       {/* Scrollable details body */}
-      <div className="flex-1 overflow-y-auto no-scrollbar pb-32">
-        {/* ── 1. HERO COVER ART WITH SOFT ATMOSPHERIC FADE ── */}
-        <div className="relative w-full h-[280px] sm:h-[340px] shrink-0 bg-card overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain no-scrollbar pb-5">
+        <div className="relative flex justify-center bg-gradient-to-b from-secondary/60 to-transparent pt-6 pb-5">
           {coverUrl ? (
-            <img
-              src={coverUrl}
-              alt={book.title}
-              className="w-full h-full object-cover object-top"
-            />
+            <img src={coverUrl} alt="" className="h-[clamp(160px,29dvh,260px)] max-w-[52%] rounded-lg object-contain shadow-[0_10px_22px_-6px_rgba(0,0,0,.4)]" />
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center bg-muted p-6 text-center">
-              <BookOpen className="w-16 h-16 text-primary/40 mb-3" />
-              <span className="text-base font-bold text-foreground/80 line-clamp-2">{book.title}</span>
+            <div className="grid h-36 w-24 place-items-center rounded-lg bg-secondary shadow-md">
+              <BookOpen className="size-9 text-muted-foreground" />
             </div>
           )}
-
-          {/* Top shadow for status bar & nav buttons contrast */}
-          <div className="absolute top-0 inset-x-0 h-20 bg-gradient-to-b from-black/50 via-black/15 to-transparent pointer-events-none" />
-
-          {/* Gentle atmospheric fog fading seamlessly into background */}
-          <div className="absolute bottom-0 inset-x-0 h-28 sm:h-36 bg-gradient-to-t from-background via-background/45 to-transparent pointer-events-none" />
-
           {/* Top Floating Navigation Header */}
           <div
             className="absolute top-0 left-0 right-0 z-20 flex items-center justify-between px-4 pt-3"
-            style={{ paddingTop: 'max(14px, env(safe-area-inset-top, 0px))' }}
           >
             <button
               type="button"
               onClick={onClose}
-              className="w-10 h-10 rounded-full flex items-center justify-center bg-black/50 backdrop-blur-md text-white border border-white/20 active:scale-90 transition-all shadow-md cursor-pointer"
+              className="w-11 h-11 rounded-full flex items-center justify-center bg-card text-foreground border border-border/60 active:scale-90 transition-all shadow-md cursor-pointer"
               aria-label="Back to collection"
             >
               <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
@@ -218,184 +214,71 @@ export function AndroidBookDeepDive({
             <button
               type="button"
               onClick={handleToggleFav}
-              className="w-10 h-10 rounded-full flex items-center justify-center bg-black/50 backdrop-blur-md text-white border border-white/20 active:scale-90 transition-all shadow-md cursor-pointer"
+              className="w-11 h-11 rounded-full flex items-center justify-center bg-card text-foreground border border-border/60 active:scale-90 transition-all shadow-md cursor-pointer"
               aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
             >
-              <Heart className={cn('w-5 h-5 transition-colors', isFav ? 'fill-rose-500 text-rose-500' : 'text-white')} />
+              <Heart className={cn('w-5 h-5 transition-colors', isFav ? 'fill-rose-500 text-rose-500' : 'text-foreground')} />
             </button>
           </div>
         </div>
 
-        {/* ── 2. EDITORIAL METADATA & CONTENT (Gentle overlap into atmospheric fade) ── */}
-        <div className="relative -mt-6 px-5 sm:px-6 flex flex-col z-10">
-          {/* Author Eyebrow in theme accent */}
-          <span className="text-xs sm:text-sm font-bold text-primary tracking-wide mb-1">
-            By {authorName}
-          </span>
+        <div className="mx-auto max-w-xl px-5 [overflow-wrap:anywhere]">
+          <header className="text-center">
+            {book.series && <p className="mb-1 text-xs font-medium text-muted-foreground">
+              {book.series}{book.series_index != null && ` · Vol. ${book.series_index}`}
+            </p>}
+            <h1 className="text-balance text-[25px] font-semibold leading-tight tracking-tight">{book.title}</h1>
+            <p className="mt-1.5 text-base text-muted-foreground">{authorName}</p>
+          </header>
 
-          {/* Title */}
-          <h1 className="text-2xl sm:text-3xl font-black text-foreground tracking-tight leading-tight">
-            {book.title}
-          </h1>
+          <dl className="my-5 flex divide-x divide-border/60 rounded-3xl border border-border/50 bg-card py-4 text-center">
+            {[
+              ['Format', book.file_format?.toUpperCase()],
+              ['Pages', book.page_count || null],
+              ['Est. time', estReadingTime],
+              ['Rating', book.rating && book.rating > 0 ? (book.rating > 5 ? book.rating / 2 : book.rating).toFixed(1) : null],
+            ].map(([label, value]) => value ? (
+              <div key={label} className="flex min-w-0 flex-1 flex-col-reverse justify-end gap-1 px-1">
+                <dt className="text-xs text-muted-foreground">{label}</dt>
+                <dd className="flex items-center justify-center gap-1 text-sm font-semibold tabular-nums">
+                  {label === 'Rating' && <Star aria-hidden className="size-3.5 fill-amber-400 text-amber-400" />}
+                  {value}
+                </dd>
+              </div>
+            ) : null)}
+          </dl>
 
-          {/* Subtitle / Series */}
-          {subtitle && (
-            <p className="text-xs sm:text-sm text-muted-foreground font-medium mt-1 leading-snug">
-              {subtitle}
+          <section aria-label="About this book">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold tracking-tight">About this book</h2>
+              {book.id != null && <button type="button" onClick={handleEnrich} disabled={isEnriching}
+                aria-label={synopsis ? 'Refresh book details' : 'Fetch book details'}
+                className="flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-secondary px-4 text-sm font-medium text-secondary-foreground active:opacity-75">
+                <RefreshCw className={cn('size-4', isEnriching && 'motion-safe:animate-spin')} />
+                {isEnriching ? 'Looking up…' : synopsis ? 'Refresh' : 'Fetch info'}
+              </button>}
+            </div>
+            {synopsis && <p className={cn('mt-2 whitespace-pre-line text-[15px] leading-relaxed text-foreground/85',
+              synopsis.length > 160 && !isExpanded && 'line-clamp-4')}>{synopsis}</p>}
+            {synopsis.length > 160 && <button type="button" onClick={() => setIsExpanded(!isExpanded)}
+              aria-expanded={isExpanded} className="flex min-h-11 items-center gap-1 text-sm font-medium">
+              {isExpanded ? 'Show less' : 'Read more'}<ChevronDown className={cn('size-4', isExpanded && 'rotate-180')} />
+            </button>}
+            <p role="status" className="mt-2 text-sm leading-relaxed text-muted-foreground empty:hidden">
+              {isEnriching ? 'Searching online for book details…' : lookupMessage || (!synopsis && 'No synopsis available yet.')}
             </p>
-          )}
+          </section>
 
-          {/* Genre / Category Capsule Pills - Real Tags Only */}
-          {displayTags.length > 0 && (
-            <div className="flex items-center gap-1.5 flex-wrap mt-3">
-              {displayTags.map((tag) => (
-                <span
-                  key={tag}
-                  className="px-3 py-1 rounded-full text-xs font-bold bg-secondary/80 text-foreground/90 border border-border/60 shadow-2xs"
-                >
-                  {tag}
-                </span>
-              ))}
-            </div>
-          )}
-
-          {/* ── 3. REAL DATA STATS ROW WITH ICONS (NO HARDCODED FAKE VALUES) ── */}
-          <div className="flex items-center gap-2 flex-wrap mt-4">
-            {/* Format badge */}
-            {book.file_format && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-extrabold uppercase text-foreground/90 shadow-2xs">
-                <Layers className="w-3.5 h-3.5 text-primary" />
-                {book.file_format}
-              </span>
-            )}
-
-            {/* Real Page Count (Only shown if book has real page_count > 0) */}
-            {book.page_count && book.page_count > 0 ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-bold text-foreground shadow-2xs">
-                <BookOpen className="w-3.5 h-3.5 text-primary" />
-                <span>{book.page_count} pages</span>
-              </span>
-            ) : null}
-
-            {/* Real Rating (Only shown if book has real rating) */}
-            {book.rating && book.rating > 0 ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs font-bold text-amber-600 dark:text-amber-400 shadow-2xs">
-                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                <span>{book.rating > 5 ? (book.rating / 2).toFixed(1) : book.rating.toFixed(1)}</span>
-              </span>
-            ) : null}
-
-            {/* Reading Progress Percentage */}
-            {progress && progress.progressPercent > 0 ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-primary/10 border border-primary/25 text-xs font-bold text-primary shadow-2xs">
-                <CheckCircle2 className="w-3.5 h-3.5 text-primary" />
-                <span>{Math.round(progress.progressPercent)}% completed</span>
-              </span>
-            ) : null}
-
-            {/* Estimated Reading Time (Only if real page_count exists) */}
-            {estReadingTime ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-semibold text-muted-foreground shadow-2xs">
-                <Clock className="w-3.5 h-3.5 text-muted-foreground/75" />
-                <span>{estReadingTime}</span>
-              </span>
-            ) : null}
-
-            {/* Real Language (Only if present in metadata) */}
-            {book.language ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-semibold text-muted-foreground uppercase shadow-2xs">
-                <Globe className="w-3.5 h-3.5 text-muted-foreground/75" />
-                <span>{book.language}</span>
-              </span>
-            ) : null}
-
-            {/* File Size */}
-            {book.file_size ? (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-semibold text-muted-foreground shadow-2xs">
-                <HardDrive className="w-3.5 h-3.5 text-muted-foreground/75" />
-                <span>{formatFileSize(book.file_size)}</span>
-              </span>
-            ) : null}
-
-            {/* Published Date */}
-            {book.pubdate ? (() => {
-              const match = book.pubdate.match(/\b(18|19|20)\d{2}\b/);
-              return match ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-card border border-border/60 text-xs font-semibold text-muted-foreground shadow-2xs">
-                  <Calendar className="w-3.5 h-3.5 text-muted-foreground/75" />
-                  <span>{match[0]}</span>
-                </span>
-              ) : null;
-            })() : null}
-
-            {/* User Notes Count */}
-            {annotations.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-primary/10 border border-primary/20 text-xs font-bold text-primary shadow-2xs">
-                <FileText className="w-3.5 h-3.5" />
-                <span>{annotations.length} note{annotations.length > 1 ? 's' : ''}</span>
-              </span>
-            )}
-          </div>
-
-          {/* ── 4. REAL SYNOPSIS & NOTES ── */}
-          <div className="mt-4 pt-4 border-t border-border/50">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-                <FileText className="w-3.5 h-3.5 text-primary" />
-                About this Book
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleEnrich}
-                  disabled={isEnriching}
-                  className="inline-flex items-center gap-1 text-[11px] font-bold text-primary active:scale-95 transition-transform cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw className={cn('w-3 h-3', isEnriching && 'animate-spin')} />
-                  <span>{isEnriching ? 'Enriching...' : 'Enrich Info'}</span>
-                </button>
-                {synopsis && synopsis.length > 160 && (
-                  <button
-                    type="button"
-                    onClick={() => setIsExpanded(!isExpanded)}
-                    className="text-[11px] font-bold text-primary flex items-center gap-0.5 active:scale-95 cursor-pointer ml-1"
-                  >
-                    <span>{isExpanded ? 'Show Less' : 'Read More'}</span>
-                    {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {synopsis ? (
-              <div
-                onClick={() => synopsis.length > 160 && setIsExpanded(!isExpanded)}
-                className="cursor-pointer"
-              >
-                <p className={cn(
-                  'text-xs sm:text-sm text-foreground/80 leading-relaxed font-normal whitespace-pre-line transition-all',
-                  !isExpanded && 'line-clamp-3'
-                )}>
-                  {synopsis}
-                </p>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-2xl bg-card/60 border border-border/60 flex items-center justify-between gap-3 mt-1">
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>No synopsis available for this book.</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleEnrich}
-                  disabled={isEnriching}
-                  className="px-2.5 py-1 rounded-xl bg-primary/10 hover:bg-primary/20 text-primary text-xs font-bold flex items-center gap-1.5 active:scale-95 transition-all cursor-pointer shrink-0"
-                >
-                  <RefreshCw className={cn('w-3 h-3', isEnriching && 'animate-spin')} />
-                  <span>{isEnriching ? 'Fetching...' : 'Fetch Info'}</span>
-                </button>
-              </div>
-            )}
-          </div>
+          {details.length > 0 && <details open={!synopsis} className="group mt-5 border-y border-border/60">
+            <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between text-base font-medium">
+              Book details <ChevronDown className="size-4 text-muted-foreground group-open:rotate-180" />
+            </summary>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-3 pb-4 text-sm">
+              {details.map(([label, value]) => <React.Fragment key={label}>
+                <dt className="text-muted-foreground">{label}</dt><dd className="text-right">{value}</dd>
+              </React.Fragment>)}
+            </dl>
+          </details>}
 
           {/* ── 6. USER ANNOTATIONS / NOTES PREVIEW (IF ANY) ── */}
           {annotations.length > 0 && (
@@ -416,7 +299,7 @@ export function AndroidBookDeepDive({
                     )}
                     {a.noteContent && (
                       <p className="mt-1 font-semibold text-primary/90 line-clamp-2">
-                        {a.noteContent}
+                        {formatNotePreview(a.noteContent)}
                       </p>
                     )}
                   </div>
@@ -427,11 +310,18 @@ export function AndroidBookDeepDive({
         </div>
       </div>
 
-      {/* ── 7. FLOATING FIXED BOTTOM ACTION BAR ── */}
+      {/* ── 7. READING ACTIONS ── */}
       <div
-        className="fixed bottom-0 left-0 right-0 z-30 px-5 sm:px-6 pb-6 pt-3 bg-background dark:bg-background border-t border-border/40 flex items-center gap-3.5 shadow-lg"
+        className="shrink-0 rounded-t-3xl px-5 sm:px-6 pb-6 pt-3 bg-card border-t border-border/60 shadow-[0_-4px_20px_rgba(0,0,0,.06)]"
         style={{ paddingBottom: 'max(18px, env(safe-area-inset-bottom, 18px))' }}
       >
+        {percent > 0 && <div className="mx-auto mb-3 flex max-w-xl items-center gap-3">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/10">
+            <div className="h-full rounded-full bg-primary" style={{ width: `${percent}%` }} />
+          </div>
+          <span className="text-xs font-medium tabular-nums">{percent}% read</span>
+        </div>}
+        <div className="mx-auto flex max-w-xl items-center gap-3">
         {/* Headphone Audio / TTS Button */}
         <button
           type="button"
@@ -449,16 +339,16 @@ export function AndroidBookDeepDive({
         <button
           type="button"
           onClick={() => onRead(book)}
-          className="flex-1 h-14 rounded-full bg-primary text-primary-foreground font-black text-sm sm:text-base flex items-center justify-center gap-2.5 shadow-lg shadow-primary/25 active:scale-98 transition-all cursor-pointer"
+          className="flex-1 h-14 rounded-full bg-primary text-primary-foreground font-semibold text-base flex items-center justify-center gap-2.5 shadow-sm active:scale-98 transition-all cursor-pointer"
         >
-          <BookOpen className="w-5 h-5 fill-current stroke-[1.8]" />
+          <BookOpen className="w-5 h-5 stroke-[1.8]" />
           <span>
-            {progress && progress.progressPercent > 0
-              ? `Continue (${Math.round(progress.progressPercent)}%)`
-              : 'Read Book'}
+            {percent > 0 ? 'Continue reading' : 'Read book'}
           </span>
         </button>
+        </div>
       </div>
-    </motion.div>
+    </motion.div>,
+    document.body
   );
 }

@@ -1,3 +1,18 @@
+# Release Notes (v1.0.52)
+
+## Home and Library
+
+- Home, Library, and online results use more consistent spacing, cover treatments, and controls.
+- Android book details show the full cover, reading progress, and book information. Saved definitions and translations appear as readable notes.
+- Desktop tools such as RSS and statistics are grouped under More.
+
+## Reading
+
+- Select text on Android to open Note, Highlight, Translate, or Define. Copy is under More.
+- Note and lookup panels stay centered and adjust to the space available above the keyboard.
+- Translation retries temporary connection failures and handles longer multilingual selections. Switching to Define ignores late translation results.
+- Book and manga readers have larger touch targets and updated settings panels.
+
 # Release Notes (v1.0.51)
 
 ## Reading and library

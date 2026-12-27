@@ -159,7 +159,7 @@ export function TranslationPopup({
     <motion.div
       className={cn(
         "translation-popup select-none flex flex-col",
-        isAndroid ? "h-auto max-h-[calc(62dvh-36px)]" : "h-full max-h-[min(calc(100vh-48px),640px)]"
+        isAndroid ? "h-auto max-h-[72dvh]" : "h-full max-h-[min(calc(100vh-48px),640px)]"
       )}
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
@@ -169,75 +169,21 @@ export function TranslationPopup({
     >
       {/* ── CARD HEADER (Always pinned at top) ── */}
       {isAndroid ? (
-        <div className="shrink-0 space-y-2.5 pb-2.5 border-b border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)]">
-          {/* Top row: Title/Icon on left, Close button on right */}
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-[color-mix(in_srgb,var(--ui-focus)_12%,var(--bg-secondary))] text-[var(--ui-focus)] border border-[color-mix(in_srgb,var(--ui-focus)_25%,transparent)] flex items-center justify-center shrink-0 shadow-2xs">
-                {mode === 'translate' ? (
-                  <Languages size={16} strokeWidth={2.4} />
-                ) : (
-                  <BookOpen size={16} strokeWidth={2.4} />
-                )}
-              </div>
-              <div>
-                <h3 className="font-bold text-sm tracking-tight text-[var(--text-primary)] leading-tight">
-                  {mode === 'translate' ? 'Translation' : 'Dictionary'}
-                </h3>
-                <span className="text-[10px] font-medium text-[var(--text-tertiary)] block leading-none mt-0.5">
-                  {mode === 'translate' ? 'Instant language translation' : 'Definition & vocabulary'}
-                </span>
-              </div>
-            </div>
-
-            {/* Close Button - ALWAYS visible on Android */}
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-8 h-8 rounded-full flex items-center justify-center bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer"
-              aria-label="Close"
-            >
-              <X size={15} />
-            </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="grid flex-1 grid-cols-2 rounded-full bg-[var(--bg-secondary)] p-1">
+            {(['translate', 'define'] as const).map(tab => (
+              <button key={tab} type="button" aria-pressed={mode === tab}
+                onClick={() => { if (mode !== tab) onSwitchMode(tab); }}
+                className={cn('min-h-11 rounded-full text-sm font-semibold transition-colors',
+                  mode === tab ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-sm' : 'text-[var(--text-secondary)]')}>
+                {tab === 'translate' ? 'Translate' : 'Define'}
+              </button>
+            ))}
           </div>
-
-          {/* Second row: Full-width Segmented Switcher */}
-          <div className="relative grid grid-cols-2 p-1 bg-[color-mix(in_srgb,var(--text-primary)_8%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_75%,transparent)] rounded-2xl h-10 w-full shadow-[inset_0_2px_4px_rgba(0,0,0,0.12)]">
-            <motion.div
-              className="absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-xl bg-gradient-to-b from-[var(--ui-focus)] via-[var(--ui-focus)] to-[color-mix(in_srgb,var(--ui-focus)_90%,black)] shadow-[0_2px_8px_rgba(0,0,0,0.25),0_1px_3px_rgba(0,0,0,0.14),inset_0_1px_0_rgba(255,255,255,0.3)] border-t border-white/25 z-0 pointer-events-none"
-              initial={false}
-              animate={{ x: mode === 'translate' ? '0%' : '100%' }}
-              transition={{ type: 'spring', stiffness: 500, damping: 35 }}
-            />
-
-            <button
-              type="button"
-              onClick={() => onSwitchMode('translate')}
-              className={cn(
-                "relative z-10 flex items-center justify-center gap-2 h-full text-xs font-bold rounded-xl transition-colors duration-200 cursor-pointer select-none px-3",
-                mode === 'translate'
-                  ? "!text-white font-extrabold drop-shadow-[0_1px_1px_rgba(0,0,0,0.25)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <Languages size={14} strokeWidth={2.4} />
-              <span>Translate</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onSwitchMode('define')}
-              className={cn(
-                "relative z-10 flex items-center justify-center gap-2 h-full text-xs font-bold rounded-xl transition-colors duration-200 cursor-pointer select-none px-3",
-                mode === 'define'
-                  ? "!text-white font-extrabold drop-shadow-[0_1px_1px_rgba(0,0,0,0.25)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              <BookOpen size={14} strokeWidth={2.4} />
-              <span>Dictionary</span>
-            </button>
-          </div>
+          <button type="button" onClick={onClose} aria-label="Close"
+            className="grid size-11 shrink-0 place-items-center rounded-full bg-[var(--bg-secondary)] text-[var(--text-primary)]">
+            <X size={18} />
+          </button>
         </div>
       ) : (
         <div className="shrink-0 flex items-center justify-between pb-3 border-b border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)]">
@@ -348,9 +294,7 @@ export function TranslationPopup({
               <p className="text-xs font-semibold text-[var(--text-primary)]">
                 {mode === 'translate' ? 'Translating text...' : 'Looking up definition...'}
               </p>
-              <p className="text-[11px] text-[var(--text-tertiary)] mt-0.5">
-                Fetching lexical definitions and pronunciations
-              </p>
+
             </div>
           </div>
         )}
@@ -360,13 +304,13 @@ export function TranslationPopup({
           <div className="rounded-2xl border border-red-500/25 bg-red-500/10 p-4 flex items-start gap-3 text-red-600 dark:text-red-400 shadow-2xs">
             <AlertCircle size={18} className="shrink-0 mt-0.5" />
             <div className="flex-1 text-xs">
-              <p className="font-bold text-[13px] mb-1">Lookup unavailable</p>
+              <p className="font-bold text-[13px] mb-1">{mode === 'translate' ? 'Translation failed' : 'Definition unavailable'}</p>
               <p className="opacity-90 leading-relaxed">{error}</p>
               {onRetry && (
                 <button
                   type="button"
                   onClick={onRetry}
-                  className="mt-2.5 px-3 py-1 rounded-lg bg-red-500/15 border border-red-500/30 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 hover:bg-red-500/25 active:scale-95 transition-all shadow-2xs"
+                  className="mt-2.5 min-h-11 px-4 rounded-full bg-red-500/15 border border-red-500/30 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 hover:bg-red-500/25 active:scale-95 transition-all shadow-2xs"
                 >
                   <RefreshCw size={11} /> Try again
                 </button>
@@ -580,7 +524,7 @@ export function TranslationPopup({
             type="button"
             className={cn(
               "rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed",
-              isAndroid ? "flex-1 h-10 px-3" : "px-3.5 py-1.5",
+              isAndroid ? "flex-1 min-h-11 px-2" : "px-3.5 py-1.5",
               copied
                 ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                 : "border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--ui-focus)] hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]"
@@ -598,21 +542,22 @@ export function TranslationPopup({
               type="button"
               className={cn(
                 "text-selection-toolbar-btn--save-note rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 shadow-[0_3px_10px_-1px_rgba(0,0,0,0.22)] active:scale-95 hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:brightness-100 disabled:shadow-none",
-                isAndroid ? "flex-1 h-10 px-3" : "px-4 py-1.5",
+                isAndroid ? "flex-1 min-h-11 px-2" : "px-4 py-1.5",
                 isSavedToVocab ? "bg-emerald-600 !text-white border-transparent" : ""
               )}
+              aria-label="Save to vocabulary"
               onClick={handleSaveVocab}
               disabled={loading || !!error || (!translationResult && !dictionaryResult)}
             >
               {isSavedToVocab ? (
                 <>
                   <Check size={14} strokeWidth={2.5} className="text-white" />
-                  <span>Saved to Vocab</span>
+                  <span>{isAndroid ? 'Saved' : 'Saved to Vocab'}</span>
                 </>
               ) : (
                 <>
                   <BookmarkPlus size={14} strokeWidth={2.5} className="text-white" />
-                  <span>Save to Vocabulary</span>
+                  <span>{isAndroid ? 'Save' : 'Save to Vocabulary'}</span>
                 </>
               )}
             </button>

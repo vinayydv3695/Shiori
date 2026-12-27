@@ -24,7 +24,7 @@ export function FeaturedContinueCard({
   
   const percent = progress.progressPercent || 0;
   const clampedProgress = Math.min(Math.max(percent, 0), 100);
-  const coverPath = series?.firstCover || book?.cover_path;
+  const coverPath = book?.cover_path || series?.firstCover;
   const { coverUrl } = useCoverImage(book?.id, coverPath);
 
   if (!book && !series) return null;
@@ -58,7 +58,7 @@ export function FeaturedContinueCard({
       </div>
       <div className="home-resume-actions">
         <div className="flex items-center gap-3">
-          <div className="flex-1 h-1.5 rounded-full bg-foreground/10 overflow-hidden">
+          <div role="progressbar" aria-label="Reading progress" aria-valuenow={Math.round(clampedProgress)} className="flex-1 h-1.5 rounded-full bg-foreground/10 overflow-hidden">
             <div className="h-full bg-primary rounded-full motion-safe:transition-[width] duration-500"
               style={{ width: clampedProgress + '%' }} />
           </div>

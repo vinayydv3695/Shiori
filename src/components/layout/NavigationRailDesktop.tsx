@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { CurrentView } from "@/store/uiStore"
-import { ChevronLeft, ChevronRight, ChevronDown, Settings, Compass, Globe, LayoutGrid, SlidersHorizontal, ListFilter } from "lucide-react"
+import { BookOpen, ChevronLeft, ChevronRight, ChevronDown, Settings, Compass, Globe, LayoutGrid, SlidersHorizontal, ListFilter } from "lucide-react"
 import { SolidHomeIcon } from "@/components/icons/ShioriIcons"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { useNavigationRail, type NavSection } from "./hooks/useNavigationRail"
@@ -18,7 +18,7 @@ interface NavigationRailDesktopProps {
 }
 
 const SECTION_TITLES: Record<NavSection, string> = {
-  NAVIGATE: "Home",
+  NAVIGATE: "Collection",
   DISCOVER: "Discover",
   WORKSPACE: "Workspace",
   SYSTEM: "System",
@@ -90,9 +90,7 @@ export function NavigationRailDesktop({
         <div className="flex h-14 items-center justify-between px-3.5 shrink-0 border-b border-border/30">
           {!sidebarCollapsed ? (
             <div className="flex items-center gap-2 select-none min-w-0 px-1">
-              <span className="text-base font-bold text-primary select-none leading-none">
-                栞
-              </span>
+              <BookOpen size={19} className="text-primary" aria-hidden />
               <span className="text-xs font-black tracking-[0.18em] text-foreground/90 uppercase select-none">
                 SHIORI
               </span>
@@ -191,36 +189,10 @@ export function NavigationRailDesktop({
                   <button
                     type="button"
                     onClick={() => toggleSection(sectionKey)}
-                    className={cn(
-                      "flex items-center justify-between w-full px-3 py-2.5 rounded-2xl text-sm font-bold transition-all duration-200 group border select-none",
-                      hasActiveChild
-                        ? "bg-primary/10 border-primary/25 text-foreground shadow-sm"
-                        : "bg-secondary/30 border-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground"
-                    )}
+                    aria-expanded={isOpen}
+                    className="flex items-center justify-between w-full px-3 py-2 rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {/* Icon Badge Container */}
-                      <div className={cn(
-                        "flex items-center justify-center w-7.5 h-7.5 rounded-xl transition-all duration-200 shrink-0",
-                        hasActiveChild
-                          ? "bg-primary text-primary-foreground shadow-md shadow-primary/25 scale-105"
-                          : "bg-secondary/80 text-muted-foreground group-hover:bg-primary/15 group-hover:text-primary group-hover:scale-105"
-                      )}>
-                        <SectionIcon className="w-4 h-4" />
-                      </div>
-
-                      <span className="tracking-wide text-xs sm:text-[13px] font-bold truncate">{SECTION_TITLES[sectionKey]}</span>
-
-                      <span className={cn(
-                        "text-xs font-extrabold px-2 py-0.5 rounded-full border transition-colors shrink-0",
-                        hasActiveChild
-                          ? "bg-primary/20 text-primary border-primary/30"
-                          : "bg-secondary/90 text-muted-foreground/80 border-border/40 group-hover:border-primary/20"
-                      )}>
-                        {totalCount}
-                      </span>
-                    </div>
-
+                    <span className="text-[11px] font-semibold tracking-[.11em] uppercase">{SECTION_TITLES[sectionKey]}</span>
                     <ChevronDown
                       className={cn(
                         "w-4 h-4 text-muted-foreground/60 transition-transform duration-200 group-hover:text-foreground shrink-0 ml-1",

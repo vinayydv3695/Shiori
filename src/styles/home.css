@@ -1427,22 +1427,14 @@
 .bento-list-item {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px;
-    border-radius: 12px;
-    background: hsl(var(--muted) / 0.2);
-    transition: all 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
+    gap: 14px;
+    padding: 10px 8px;
+    border-radius: 16px;
+    transition: background-color .16s ease;
     cursor: pointer;
 }
-
-.bento-list-item:hover {
-    background: hsl(var(--muted) / 0.6);
-    transform: translateX(4px);
-}
-
-.bento-list-item:hover .bento-list-cover {
-    transform: scale(1.08);
-    box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+.bento-list-item:hover, .bento-list-item:focus-visible {
+    background: hsl(var(--muted) / .55);
 }
 
 .bento-list-cover-wrapper {
@@ -1492,9 +1484,8 @@
 
 .bento-progress-bar {
     height: 100%;
-    background: linear-gradient(90deg, hsl(var(--primary)), hsl(var(--primary) / 0.6));
-    border-radius: 2px;
-    box-shadow: 0 0 8px hsl(var(--primary) / 0.4);
+    background: hsl(var(--primary));
+    border-radius: inherit;
 }
 
 @media (max-width: 1200px) {

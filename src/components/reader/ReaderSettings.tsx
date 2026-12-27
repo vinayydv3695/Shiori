@@ -46,11 +46,7 @@ export function ReaderSettings({
   const buttonRef = useRef<HTMLButtonElement>(null);
   const isMobile = useIsMobile();
   const dragControls = useDragControls();
-  const [showAdvanced, setShowAdvanced] = useState(!isMobile);
-
-  useEffect(() => {
-    setShowAdvanced(!isMobile);
-  }, [isMobile]);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
   const settings = useReadingSettings();
   const {
@@ -464,7 +460,7 @@ export function ReaderSettings({
               className="premium-settings-toggle w-full justify-between"
               aria-expanded={showAdvanced}
             >
-              <span>More Typography &amp; Effects</span>
+              <span>Advanced typography &amp; effects</span>
               {showAdvanced ? (
                 <ChevronUp className="premium-settings-icon" />
               ) : (

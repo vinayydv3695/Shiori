@@ -34,27 +34,6 @@ import { AudiobookConvertDialog } from '@/components/audiobook/AudiobookConvertD
 import { FallbackBookCover } from './FallbackBookCover'
 
 // ─── Format Badge ─────────────────────────────
-const fmtColors: Record<string, string> = {
-  EPUB: 'bg-primary text-primary-foreground border-primary shadow-sm',
-  PDF: 'bg-destructive text-destructive-foreground border-destructive shadow-sm',
-  MOBI: 'bg-secondary text-secondary-foreground border-border shadow-sm',
-  AZW3: 'bg-secondary text-secondary-foreground border-border shadow-sm',
-  FB2: 'bg-amber-600 text-white border-amber-700 shadow-sm',
-  TXT: 'bg-muted text-foreground border-border shadow-sm',
-  DOCX: 'bg-blue-600 text-white border-blue-700 shadow-sm',
-  HTML: 'bg-purple-600 text-white border-purple-700 shadow-sm',
-  MD: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
-  MARKDOWN: 'bg-emerald-600 text-white border-emerald-700 shadow-sm',
-  CBZ: 'bg-[var(--manga-accent,#ec4899)] text-white border-pink-700 shadow-sm',
-  CBR: 'bg-[var(--manga-accent,#ec4899)] text-white border-pink-700 shadow-sm',
-  MP3: 'bg-amber-500 text-white border-amber-600 shadow-sm',
-  M4B: 'bg-amber-500 text-white border-amber-600 shadow-sm',
-  M4A: 'bg-amber-500 text-white border-amber-600 shadow-sm',
-  AUDIO: 'bg-amber-500 text-white border-amber-600 shadow-sm',
-  AUDIOBOOK: 'bg-amber-500 text-white border-amber-600 shadow-sm',
-}
-
-
 const FormatPill = ({
   format,
   filePath,
@@ -103,7 +82,7 @@ const FormatPill = ({
             e.stopPropagation();
             onOpen?.();
           }}
-          className="flex items-center gap-1 px-2.5 py-[3px] text-[9.5px] font-bold rounded-full tracking-wide shadow-md bg-[var(--manga-accent,#ec4899)] hover:brightness-110 text-white border border-white/25 opacity-100 transition-all hover:scale-105 active:scale-95 cursor-pointer select-none"
+          className="flex items-center gap-1 px-2.5 py-[3px] text-[9.5px] font-bold rounded-full tracking-wide shadow-md bg-card/95 hover:bg-card text-foreground border border-border/50 opacity-100 transition-all hover:scale-105 active:scale-95 cursor-pointer select-none"
         >
           <Globe size={10} className="opacity-90 shrink-0" />
           <span>{displaySource}</span>
@@ -119,28 +98,14 @@ const FormatPill = ({
   }
 
   const fmt = format.toUpperCase()
-  const isManga = fmt === 'CBZ' || fmt === 'CBR'
   const isAudio = ['MP3', 'M4B', 'M4A', 'AUDIO', 'AUDIOBOOK'].includes(fmt)
-
-  if (isAudio) {
-    return (
-      <span className="flex items-center gap-1 px-2 py-[3px] text-[10px] font-extrabold rounded-full tracking-wide shadow-md opacity-100 border border-amber-600 bg-amber-500 text-white select-none">
-        <Headphones size={10} className="shrink-0" />
-        <span>AUDIO</span>
-      </span>
-    )
-  }
-
-  const cls = fmtColors[fmt] ?? 'bg-secondary text-secondary-foreground border border-border shadow-sm'
   return (
-    <span className={cn(
-      'px-2 py-[3px] text-[10px] font-extrabold rounded-full tracking-wide shadow-md opacity-100 border select-none',
-      isManga && 'ring-2 ring-primary/40',
-      cls
-    )}>
-      {fmt}
+    <span className="inline-flex items-center gap-1 px-2 py-1 leading-none text-[10px] font-semibold rounded-full tracking-wide bg-card/95 text-foreground shadow-sm select-none">
+      {isAudio && <Headphones size={11} />}
+      {isAudio ? 'AUDIO' : fmt}
     </span>
   )
+
 }
 
 // ─── Hover Overlay Actions ─────────────────────
@@ -366,7 +331,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
         animationDelay: `${animationDelay}ms`
       }}
       className={cn(
-        'group relative flex flex-col rounded-lg overflow-hidden',
+        'group relative flex flex-col rounded-2xl overflow-hidden',
         'bg-card border border-border/40',
         'cursor-pointer select-none',
         'transition-transform duration-300 ease-out',
@@ -374,8 +339,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
         visible && 'animate-card-in',
         isSelected
           ? 'ring-2 ring-primary border-primary shadow-[0_8px_30px_rgba(var(--primary),0.4)]'
-          : 'shadow-sm ring-1 ring-border hover:ring-primary/50',
-        isManga && !isSelected && 'ring-[color-mix(in_srgb,var(--manga-accent,#ec4899)_40%,transparent)] hover:ring-[color-mix(in_srgb,var(--manga-accent,#ec4899)_80%,transparent)]',
+          : 'shadow-sm hover:ring-1 hover:ring-primary/50',
       )}
     >
       <div className="relative aspect-[2/3] bg-muted overflow-hidden rounded-[inherit]">
@@ -491,7 +455,7 @@ export const PremiumBookCard = memo(function PremiumBookCard({
           <div className={cn(
             'absolute bottom-0 left-0 right-0 z-10',
             'flex flex-col justify-end',
-            'bg-gradient-to-t from-black/85 via-black/40 to-transparent',
+            'bg-gradient-to-t from-black/90 via-black/55 to-transparent',
             'rounded-b-[inherit]',
             coverSize === 'small' && 'px-2 pt-4 pb-1.5',
             coverSize === 'medium' && 'px-2.5 pt-5 pb-2',

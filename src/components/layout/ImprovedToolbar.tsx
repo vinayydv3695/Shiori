@@ -21,7 +21,7 @@ import {
   IconMoon,
   IconX,
 } from '@/components/icons/ShioriIcons'
-import { Layers, Filter, HelpCircle, BarChart2, Rss, FolderPlus, FolderOpen, ChevronDown, Settings, Library, History } from 'lucide-react'
+import { Ellipsis, Layers, Filter, HelpCircle, BarChart2, Rss, FolderPlus, FolderOpen, ChevronDown, Settings, Library, History } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { usePreferencesStore } from '@/store/preferencesStore'
 import { useLibraryStore } from '@/store/libraryStore'
@@ -220,7 +220,7 @@ export function PremiumTopbar({
                 {currentDomain === 'books' && (
                   <motion.div
                     layoutId="active-domain-indicator"
-                    className="absolute inset-0 rounded-xl bg-gradient-to-b from-primary via-primary to-primary/90 shadow-[0_2px_8px_rgba(0,0,0,0.22),0_1px_3px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.25)] border-t border-white/20 ring-1 ring-primary/30 z-0"
+                    className="absolute inset-0 rounded-xl bg-primary shadow-sm z-0"
                     transition={{ type: 'spring', stiffness: 480, damping: 36 }}
                   />
                 )}
@@ -243,7 +243,7 @@ export function PremiumTopbar({
                 {currentDomain === 'manga_comics' && (
                   <motion.div
                     layoutId="active-domain-indicator"
-                    className="absolute inset-0 rounded-xl bg-gradient-to-b from-primary via-primary to-primary/90 shadow-[0_2px_8px_rgba(0,0,0,0.22),0_1px_3px_rgba(0,0,0,0.12),inset_0_1px_0_rgba(255,255,255,0.25)] border-t border-white/20 ring-1 ring-primary/30 z-0"
+                    className="absolute inset-0 rounded-xl bg-primary shadow-sm z-0"
                     transition={{ type: 'spring', stiffness: 480, damping: 36 }}
                   />
                 )}
@@ -363,7 +363,7 @@ export function PremiumTopbar({
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                className="flex items-center gap-2.5 h-11 px-5 rounded-2xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-extrabold shadow-lg shadow-primary/25 transition-all hover:scale-[1.02] active:scale-[0.98]"
+                className="flex items-center gap-2.5 h-11 px-5 rounded-full bg-primary hover:bg-primary/90 text-primary-foreground text-xs sm:text-sm font-semibold shadow-sm transition-colors active:scale-[0.98]"
               >
                 <IconImportBook size={18} />
                 <span>Import</span>
@@ -421,51 +421,13 @@ export function PremiumTopbar({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Quick Tool Icons Cluster */}
-          <div className="flex items-center gap-1 bg-secondary/50 border border-border/40 rounded-xl p-1">
-            {/* RSS Reader */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => onNavigateToView?.('rss-articles')}
-                  className={cn(
-                    'flex items-center justify-center w-8 h-8 rounded-lg transition-colors',
-                    currentView === 'rss-articles' || currentView === 'rss-feeds'
-                      ? 'text-primary bg-primary/10 font-bold'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
-                  )}
-                >
-                  <Rss size={17} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs font-medium">RSS Feeds</TooltipContent>
-            </Tooltip>
-
-            {/* Reading Statistics */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={() => onNavigateToView?.('statistics')}
-                  className={cn(
-                    'flex items-center justify-center w-8 h-8 rounded-lg transition-colors',
-                    currentView === 'statistics'
-                      ? 'text-primary bg-primary/10 font-bold'
-                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
-                  )}
-                >
-                  <BarChart2 size={17} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs font-medium">Reading Statistics</TooltipContent>
-            </Tooltip>
-
+          <div className="flex items-center gap-1">
             {/* Advanced Filters */}
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  aria-label="Advanced Filters"
                   onClick={onOpenAdvancedFilter}
                   className={cn(
                     'relative flex items-center justify-center w-8 h-8 rounded-lg transition-colors',
@@ -486,17 +448,15 @@ export function PremiumTopbar({
             </Tooltip>
           </div>
 
-          <div className="w-px h-5 bg-border/40 mx-0.5" />
-
-          {/* System Utility Cluster */}
-          <div className="flex items-center gap-1 bg-secondary/50 border border-border/40 rounded-xl p-1">
+          <div className="flex items-center gap-1">
             {/* Theme Switcher */}
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
                   onClick={toggleTheme}
-                  className="flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+                  className="flex items-center justify-center size-10 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
                 >
                   {isDark ? <IconSun size={17} /> : <IconMoon size={17} />}
                 </button>
@@ -506,33 +466,29 @@ export function PremiumTopbar({
               </TooltipContent>
             </Tooltip>
 
-            {/* Keyboard Shortcuts */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={onOpenShortcuts}
-                  className="flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                >
-                  <HelpCircle size={17} />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button type="button" aria-label="More tools"
+                  className="grid place-items-center size-10 rounded-full text-muted-foreground hover:bg-muted hover:text-foreground data-[state=open]:bg-muted">
+                  <Ellipsis size={20} />
                 </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs font-medium">Keyboard Shortcuts</TooltipContent>
-            </Tooltip>
-
-            {/* Settings */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="flex items-center justify-center w-8 h-8 rounded-lg text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
-                >
-                  <Settings size={17} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom" className="text-xs font-medium">Settings</TooltipContent>
-            </Tooltip>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" sideOffset={8} className="w-56">
+                <DropdownMenuItem onSelect={() => onNavigateToView?.('rss-articles')}>
+                  <Rss size={16} /> RSS Feeds
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onNavigateToView?.('statistics')}>
+                  <BarChart2 size={16} /> Reading Statistics
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => onOpenShortcuts?.()}>
+                  <HelpCircle size={16} /> Keyboard Shortcuts
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => onOpenSettings?.()}>
+                  <Settings size={16} /> Settings
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
 
           {/* Window Controls */}

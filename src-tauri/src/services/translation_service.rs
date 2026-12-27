@@ -626,11 +626,16 @@ pub async fn translate_text(
         return Ok(cached.clone());
     }
 
-    let result = if clean_text.chars().count() > 1200 {
-        translate_long_text(clean_text, source_lang, target_lang).await?
-    } else {
-        translate_text_single(clean_text, source_lang, target_lang).await?
-    };
+    // Bound the full fallback chain, including multi-paragraph selections.
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        if clean_text.chars().count() > 1200 {
+            translate_long_text(clean_text, source_lang, target_lang).await
+        } else {
+            translate_text_single(clean_text, source_lang, target_lang).await
+        }
+    })
+    .await
+    .map_err(|_| ShioriError::Other("Translation timed out. Check your connection or try a shorter selection.".into()))??;
 
     // Only cache valid translations that are non-empty and don't match known error strings
     let upper = result.translated_text.to_uppercase();
@@ -694,39 +699,20 @@ async fn translate_text_single(
     source_lang: &str,
     target_lang: &str,
 ) -> Result<TranslationResult> {
-    // 0. Primary: Google GTX endpoint (JSON, fast, rock-solid, auto-detect)
-    match translate_google_gtx(text, source_lang, target_lang).await {
-        Ok(result) => return Ok(result),
-        Err(e) => {
-            log::warn!("Google GTX translation failed: {}, trying Google web fallback", e);
-        }
+    // Do not expose provider URLs (they contain the selected passage) in logs or errors.
+    if let Ok(result) = translate_google_gtx(text, source_lang, target_lang).await {
+        return Ok(result);
     }
-
-    // 1. Secondary: Google Web Translate mobile endpoint
-    match translate_google_web(text, source_lang, target_lang).await {
-        Ok(result) => return Ok(result),
-        Err(e) => {
-            log::warn!("Google web translation failed: {}, trying MyMemory fallback", e);
-        }
+    let source = if source_lang == "auto" { "autodetect" } else { source_lang };
+    if let Ok(result) = translate_mymemory(text, source, target_lang).await {
+        return Ok(result);
     }
-
-    // 2. Fallback: MyMemory (accepts ISO codes or 'autodetect')
-    let mymemory_source = if source_lang == "auto" { "autodetect" } else { source_lang };
-    match translate_mymemory(text, mymemory_source, target_lang).await {
-        Ok(result) => return Ok(result),
-        Err(e) => {
-            log::warn!("MyMemory translation failed: {}, trying Lingva fallback", e);
-        }
+    if let Ok(result) = translate_google_web(text, source_lang, target_lang).await {
+        return Ok(result);
     }
-
-    // 3. Fallback: Lingva
-    match translate_lingva(text, source_lang, target_lang).await {
-        Ok(result) => Ok(result),
-        Err(e) => Err(ShioriError::Other(format!(
-            "Translation failed: {}",
-            e
-        ))),
-    }
+    translate_lingva(text, source_lang, target_lang).await.map_err(|_| {
+        ShioriError::Other("Translation unavailable. Check your connection and try again.".into())
+    })
 }
 
 /// Primary translation provider: Google Translate GTX endpoint (JSON).
@@ -739,18 +725,23 @@ async fn translate_google_gtx(
     let client = get_client();
     let url = "https://translate.googleapis.com/translate_a/single";
 
-    let response = client
-        .get(url)
-        .query(&[
-            ("client", "gtx"),
-            ("sl", source_lang),
-            ("tl", target_lang),
-            ("dt", "t"),
-            ("q", text),
-        ])
-        .send()
-        .await
-        .map_err(|e| ShioriError::Other(format!("Google GTX request failed: {}", e)))?;
+    let request = || client.get(url)
+        .timeout(Duration::from_secs(3))
+        .query(&[("client", "gtx"), ("sl", source_lang), ("tl", target_lang), ("dt", "t"), ("q", text)])
+        .send();
+
+    // Retry once after a mobile network handoff or transient upstream failure.
+    let first = request().await;
+    let retry = match &first {
+        Ok(response) => response.status().is_server_error(),
+        Err(error) => error.is_timeout() || error.is_connect(),
+    };
+    let response = if retry {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        request().await
+    } else {
+        first
+    }.map_err(|_| ShioriError::Other("Translation request failed".into()))?;
 
     if !response.status().is_success() {
         return Err(ShioriError::Other(format!(
@@ -809,6 +800,7 @@ async fn translate_google_web(
             ("tl", target_lang),
             ("q", text),
         ])
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|e| ShioriError::Other(format!("Google Translate request failed: {}", e)))?;
@@ -862,6 +854,7 @@ async fn translate_mymemory_single(
     let response = client
         .get("https://api.mymemory.translated.net/get")
         .query(&[("q", chunk), ("langpair", &langpair)])
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|e| ShioriError::Other(format!("MyMemory request failed: {}", e)))?;
@@ -908,14 +901,19 @@ async fn translate_mymemory_single(
     Ok(trimmed.to_string())
 }
 
+fn mymemory_chunks(text: &str) -> Vec<String> {
+    let bytes_per_char = text.chars().map(char::len_utf8).max().unwrap_or(1);
+    split_text_into_chunks(text, 480 / bytes_per_char)
+}
+
 /// Fallback translation provider: MyMemory API.
-/// Chunks queries to <= 450 characters to strictly respect MyMemory's 500-char limit.
+/// Keep each request below 500 UTF-8 bytes, including multibyte scripts.
 async fn translate_mymemory(
     text: &str,
     source_lang: &str,
     target_lang: &str,
 ) -> Result<TranslationResult> {
-    let chunks = split_text_into_chunks(text, 450);
+    let chunks = mymemory_chunks(text);
     if chunks.is_empty() {
         return Ok(TranslationResult {
             translated_text: String::new(),
@@ -964,6 +962,7 @@ async fn translate_lingva_single(
 
     let response = client
         .get(&url)
+        .timeout(Duration::from_secs(3))
         .send()
         .await
         .map_err(|e| ShioriError::Other(format!("Lingva request failed: {}", e)))?;
@@ -1051,3 +1050,26 @@ async fn translate_lingva(
     )))
 }
 
+
+#[cfg(test)]
+mod translation_tests {
+    use super::*;
+
+    #[test]
+    fn limits_multibyte_requests_without_losing_text() {
+        for text in ["語".repeat(450), "📖".repeat(300), "book".repeat(180)] {
+            let chunks = mymemory_chunks(&text);
+            assert!(chunks.iter().all(|chunk| chunk.len() <= 500));
+            assert_eq!(chunks.concat(), text);
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live translation providers"]
+    async fn live_reader_translation() {
+        let result = translate_text("book", "auto", "fr").await.unwrap();
+        assert!(!result.translated_text.trim().is_empty());
+        assert_ne!(result.translated_text, "book");
+        println!("{} via {}", result.translated_text, result.provider);
+    }
+}

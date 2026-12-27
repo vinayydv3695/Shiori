@@ -102,6 +102,10 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
   const [showTranslation, setShowTranslation] = useState(false);
   const [showAICopilot, setShowAICopilot] = useState(false);
   const isModal = showNoteInput || showTranslation;
+  // Both tabs share the popup. Only the latest request may change its state.
+  const lookupId = useRef(0);
+  const translationClientCache = useRef<{key: string; result: TranslationResponse} | null>(null);
+  const dictionaryClientCache = useRef<{key: string; result: DictionaryResponse} | null>(null);
   const [translationMode, setTranslationMode] = useState<'translate' | 'define'>('translate');
   const [translationLoading, setTranslationLoading] = useState(false);
   const [dictionaryResult, setDictionaryResult] = useState<DictionaryResponse | null>(null);
@@ -116,6 +120,22 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
     }
   });
   const toolbarRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const toolbar = toolbarRef.current;
+    if (!isAndroid || !isModal || !viewport || !toolbar) return;
+    const syncViewport = () => {
+      toolbar.style.setProperty('--sheet-height', viewport.height + 'px');
+      toolbar.style.setProperty('--sheet-offset', Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop) + 'px');
+    };
+    syncViewport();
+    viewport.addEventListener('resize', syncViewport);
+    viewport.addEventListener('scroll', syncViewport);
+    return () => {
+      viewport.removeEventListener('resize', syncViewport);
+      viewport.removeEventListener('scroll', syncViewport);
+    };
+  }, [isModal]);
   const noteInputRef = useRef<HTMLTextAreaElement>(null);
   const hideTimerRef = useRef<number | null>(null);
   const selectionAnchorRef = useRef<string | undefined>(undefined);
@@ -177,6 +197,7 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
   showAndroidMoreRef.current = showAndroidMore;
 
   const hideToolbar = useCallback(() => {
+    lookupId.current++;
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
@@ -685,10 +706,9 @@ export function TextSelectionToolbar({ bookId, currentLocation }: TextSelectionT
   }, [selectedText, hideToolbar]);
 
 // Client-side in-memory caches for instant 0ms response on repeated lookups
-const translationClientCache = new Map<string, TranslationResponse>();
-const dictionaryClientCache = new Map<string, DictionaryResponse>();
 
   const handleTranslate = useCallback(async () => {
+    const request = ++lookupId.current;
     if (isAndroid) {
       window.getSelection()?.removeAllRanges();
     }
@@ -697,11 +717,11 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
     setTranslationError(null);
     setDictionaryResult(null);
 
-    const targetLang = usePreferencesStore.getState().preferences?.translationTargetLanguage ?? 'en';
+    const targetLang = usePreferencesStore.getState().preferences?.translationTargetLanguage?.trim() || 'en';
     const cacheKey = `${targetLang}:${selectedText.trim()}`;
 
-    if (translationClientCache.has(cacheKey)) {
-      setTranslationResult(translationClientCache.get(cacheKey)!);
+    if (translationClientCache.current?.key === cacheKey) {
+      setTranslationResult(translationClientCache.current.result);
       setTranslationLoading(false);
       return;
     }
@@ -710,20 +730,23 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
     setTranslationResult(null);
     try {
       const result = await api.translateText(selectedText, targetLang);
+      if (request !== lookupId.current) return;
+      if (!result?.translated_text?.trim()) throw new Error('Translation unavailable. Try again later.');
       const upper = (result?.translated_text || '').toUpperCase();
       if (upper.includes('QUERY LENGTH LIMIT EXCEEDED') || upper.includes('MYMEMORY WARNING')) {
         throw new Error('Translation service query limit reached. Please try translating again.');
       }
-      translationClientCache.set(cacheKey, result);
+      translationClientCache.current = { key: cacheKey, result };
       setTranslationResult(result);
     } catch (err: unknown) {
-      setTranslationError(getErrorMessage(err));
+      if (request === lookupId.current) setTranslationError(getErrorMessage(err));
     } finally {
-      setTranslationLoading(false);
+      if (request === lookupId.current) setTranslationLoading(false);
     }
   }, [selectedText]);
 
   const handleDefine = useCallback(async () => {
+    const request = ++lookupId.current;
     if (isAndroid) {
       window.getSelection()?.removeAllRanges();
     }
@@ -757,20 +780,22 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
       }
 
       const wordKey = `${isJapanese ? 'ja' : 'en'}:${word.toLowerCase()}`;
-      if (dictionaryClientCache.has(wordKey)) {
-        setDictionaryResult(dictionaryClientCache.get(wordKey)!);
+      if (dictionaryClientCache.current?.key === wordKey) {
+        setDictionaryResult(dictionaryClientCache.current.result);
         setTranslationLoading(false);
         return;
       }
 
       setTranslationLoading(true);
       const result = await api.dictionaryLookup(word, isJapanese ? 'ja' : 'en');
-      dictionaryClientCache.set(wordKey, result);
+      if (request !== lookupId.current) return;
+      if (!result?.meanings?.length) throw new Error('No definition available for this word.');
+      dictionaryClientCache.current = { key: wordKey, result };
       setDictionaryResult(result);
     } catch (err: unknown) {
-      setTranslationError(getErrorMessage(err));
+      if (request === lookupId.current) setTranslationError(getErrorMessage(err));
     } finally {
-      setTranslationLoading(false);
+      if (request === lookupId.current) setTranslationLoading(false);
     }
   }, [selectedText]);
 
@@ -919,7 +944,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
         <motion.div
           key={isModal ? "text-selection-centered-modal" : "text-selection-floating-toolbar"}
           ref={toolbarRef}
-          className={`text-selection-toolbar ${isAndroid ? 'text-selection-toolbar--android' : ''} ${showAndroidMore ? 'text-selection-toolbar--more-active' : ''} ${(!showNoteInput && !showTranslation && !showAICopilot) ? 'text-selection-toolbar--pill' : 'text-selection-toolbar--card'} ${showColorPicker ? 'text-selection-toolbar--highlight-active' : ''} ${isModal ? 'text-selection-toolbar--note-active' : ''}`}
+          className={`text-selection-toolbar ${isAndroid ? 'text-selection-toolbar--android' : ''} ${!isModal && showAndroidMore ? 'text-selection-toolbar--more-active' : ''} ${(!showNoteInput && !showTranslation && !showAICopilot) ? 'text-selection-toolbar--pill' : 'text-selection-toolbar--card'} ${showColorPicker ? 'text-selection-toolbar--highlight-active' : ''} ${isModal ? 'text-selection-toolbar--note-active' : ''}`}
           style={isAndroid ? undefined : (isModal ? { left: '50%', top: '50%' } : { left: position.x, top: position.y })}
           initial={
             isAndroid
@@ -961,32 +986,28 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
             }
           }}
         >
-          {/* Android Bottom Sheet Handle Pill */}
-          {isAndroid && isModal && (
-            <div className="w-10 h-1 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_20%,transparent)] mx-auto mb-2.5 shrink-0" />
-          )}
-
           {/* Main action buttons: Fig 3 Icon-Top + Fig 2 Sub-view on Android, Single-row on Desktop */}
           {!showNoteInput && !showTranslation && !showAICopilot && (
             isAndroid ? (
               !showAndroidMore ? (
-                /* Primary Fig 3 Bar: Copy | Highlight | Translate | Dictionary | More ⋮ */
-                <div className="flex items-center justify-around gap-1 p-1 min-w-[280px] sm:min-w-[320px]">
+                <div className="grid w-full grid-cols-[1fr_1.2fr_1.25fr_1fr_0.9fr] items-center">
                   <button
                     type="button"
-                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center min-h-[50px] min-w-0 py-1.5 px-0 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
                     onClick={() => {
                       hapticTick();
-                      handleCopy();
+                      setShowColorPicker(false);
+                      window.getSelection()?.removeAllRanges();
+                      setShowNoteInput(true);
                     }}
                   >
-                    <Copy size={18} className="mb-1" style={{ color: 'var(--text-primary)' }} />
-                    <span className="text-[10px] sm:text-[11px] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Copy</span>
+                    <StickyNote size={20} className="mb-1" style={{ color: 'var(--text-primary)' }} />
+                    <span className="text-[clamp(10px,2.9vw,12px)] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Note</span>
                   </button>
 
                   <button
                     type="button"
-                    className={`text-selection-toolbar-android-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 ${showColorPicker ? 'text-selection-toolbar-btn--active' : ''}`}
+                    className={`text-selection-toolbar-android-btn flex flex-col items-center justify-center min-h-[50px] min-w-0 py-1.5 px-0 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 ${showColorPicker ? 'text-selection-toolbar-btn--active' : ''}`}
                     onClick={() => {
                       hapticTick();
                       setShowColorPicker(!showColorPicker);
@@ -994,13 +1015,13 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                     aria-expanded={showColorPicker}
                     aria-label="Highlight"
                   >
-                    <Highlighter size={18} className="mb-1" style={{ color: showColorPicker ? 'var(--ui-focus)' : 'var(--text-primary)' }} />
-                    <span className="text-[10px] sm:text-[11px] font-medium tracking-tight" style={{ color: showColorPicker ? 'var(--ui-focus)' : 'var(--text-primary)' }}>Highlight</span>
+                    <Highlighter size={20} className="mb-1" style={{ color: showColorPicker ? 'var(--ui-focus)' : 'var(--text-primary)' }} />
+                    <span className="text-[clamp(10px,2.9vw,12px)] font-medium tracking-tight" style={{ color: showColorPicker ? 'var(--ui-focus)' : 'var(--text-primary)' }}>Highlight</span>
                   </button>
 
                   <button
                     type="button"
-                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center min-h-[50px] min-w-0 py-1.5 px-0 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
                     onClick={() => {
                       hapticTick();
                       setShowColorPicker(false);
@@ -1010,37 +1031,36 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mb-1" style={{ color: 'var(--text-primary)' }}>
                       <path d="m5 8 6 6" /><path d="m4 14 6-6 2-3" /><path d="M2 5h12" /><path d="M7 2h1" /><path d="m22 22-5-10-5 10" /><path d="M14 18h6" />
                     </svg>
-                    <span className="text-[10px] sm:text-[11px] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Translate</span>
+                    <span className="text-[clamp(10px,2.9vw,12px)] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Translate</span>
                   </button>
 
                   <button
                     type="button"
-                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center min-h-[50px] min-w-0 py-1.5 px-0 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
                     onClick={() => {
                       hapticTick();
                       setShowColorPicker(false);
                       handleDefine();
                     }}
                   >
-                    <BookOpen size={18} className="mb-1" style={{ color: 'var(--text-primary)' }} />
-                    <span className="text-[10px] sm:text-[11px] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Dictionary</span>
+                    <BookOpen size={20} className="mb-1" style={{ color: 'var(--text-primary)' }} />
+                    <span className="text-[clamp(10px,2.9vw,12px)] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Define</span>
                   </button>
 
                   <button
                     type="button"
-                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center py-1.5 px-3 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
+                    className="text-selection-toolbar-android-btn flex flex-col items-center justify-center min-h-[50px] min-w-0 py-1.5 px-0 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0"
                     onClick={() => {
                       hapticTick();
                       setShowColorPicker(false);
                       setShowAndroidMore(true);
                     }}
                   >
-                    <MoreVertical size={18} className="mb-1" style={{ color: 'var(--text-primary)' }} />
-                    <span className="text-[10px] sm:text-[11px] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>More</span>
+                    <MoreVertical size={20} className="mb-1" style={{ color: 'var(--text-primary)' }} />
+                    <span className="text-[clamp(10px,2.9vw,12px)] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>More</span>
                   </button>
                 </div>
               ) : (
-                /* Compact Vertical Sub-view for Android More Menu: Back | Note | Aloud */
                 <div className="flex flex-col gap-1 p-1 w-full min-w-[170px]">
                   <button
                     type="button"
@@ -1059,14 +1079,11 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                     className="text-selection-toolbar-android-btn flex items-center gap-3.5 w-full px-3.5 py-2.5 rounded-xl hover:bg-white/10 active:scale-98 transition-all cursor-pointer text-left"
                     onClick={() => {
                       hapticTick();
-                      if (isAndroid) {
-                        window.getSelection()?.removeAllRanges();
-                      }
-                      setShowNoteInput(true);
+                      handleCopy();
                     }}
                   >
-                    <StickyNote size={18} className="shrink-0" style={{ color: 'var(--text-primary)' }} />
-                    <span className="text-[13.5px] font-medium tracking-tight" style={{ color: 'var(--text-primary)' }}>Note</span>
+                    <Copy size={18} className="shrink-0" />
+                    <span className="text-sm font-medium">Copy</span>
                   </button>
 
                   {aiEnabled && (
@@ -1301,7 +1318,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                   onClick={() => { setShowNoteInput(false); setNoteText(''); }}
                   className={cn(
                     "flex items-center justify-center text-[var(--text-tertiary)] hover:text-[var(--text-primary)] active:scale-90 transition-all cursor-pointer",
-                    isAndroid ? "w-8 h-8 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)]" : "w-7 h-7 rounded-xl hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]"
+                    isAndroid ? "size-11 rounded-full bg-[color-mix(in_srgb,var(--text-primary)_6%,transparent)]" : "w-7 h-7 rounded-xl hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)]"
                   )}
                   aria-label="Close note"
                 >
@@ -1331,7 +1348,8 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
               <textarea
                 ref={noteInputRef}
                 className="text-selection-note-input"
-                placeholder="Write your note, reflection, or summary..."
+                aria-label="Note"
+                placeholder="Write a note…"
                 value={noteText}
                 onTouchStart={(e) => e.stopPropagation()}
                 onTouchMove={(e) => e.stopPropagation()}
@@ -1392,7 +1410,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                           onClick={() => setSelectedCategoryId(isSelected && cat.id !== undefined ? undefined : cat.id)}
                           className={cn(
                             "flex items-center gap-2 rounded-xl border text-left transition-all cursor-pointer select-none outline-none focus:outline-none",
-                            isAndroid ? "py-2 px-2.5" : "py-1.5 px-2.5",
+                            isAndroid ? "min-h-11 py-2 px-2" : "py-1.5 px-2.5",
                             isSelected
                               ? "bg-[var(--ui-focus)] !text-white border-transparent shadow-[0_3px_8px_-1px_rgba(0,0,0,0.2)] font-bold active:scale-98"
                               : isAndroid
@@ -1435,7 +1453,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
               {/* Footer Actions */}
               <div className={cn(
                 "flex items-center border-t border-[color-mix(in_srgb,var(--ui-border)_40%,transparent)]",
-                isAndroid ? "pt-2 gap-2.5 w-full justify-between" : "pt-1 justify-between"
+                isAndroid ? "sticky bottom-0 z-10 bg-[var(--bg-elevated)] pt-2 gap-2.5 w-full justify-between" : "pt-1 justify-between"
               )}>
                 {!isAndroid && (
                   <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-tertiary)] hidden sm:flex select-none">
@@ -1450,7 +1468,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                     type="button"
                     className={cn(
                       "rounded-xl text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[color-mix(in_srgb,var(--text-primary)_8%,transparent)] active:scale-95 transition-all cursor-pointer",
-                      isAndroid ? "flex-1 h-10 border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] flex items-center justify-center" : "px-3.5 py-1.5"
+                      isAndroid ? "flex-1 min-h-11 border border-[color-mix(in_srgb,var(--ui-border)_70%,transparent)] bg-[color-mix(in_srgb,var(--text-primary)_4%,var(--bg-secondary))] flex items-center justify-center" : "px-3.5 py-1.5"
                     )}
                     onClick={() => { setShowNoteInput(false); setNoteText(''); }}
                   >
@@ -1460,7 +1478,7 @@ const dictionaryClientCache = new Map<string, DictionaryResponse>();
                     type="button"
                     className={cn(
                       "text-selection-toolbar-btn--save-note rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:brightness-100 disabled:shadow-none shadow-xs active:scale-95",
-                      isAndroid ? "flex-1 h-10" : "px-4 py-1.5"
+                      isAndroid ? "flex-1 min-h-11" : "px-4 py-1.5"
                     )}
                     onClick={handleAddNote}
                     disabled={!noteText.trim()}

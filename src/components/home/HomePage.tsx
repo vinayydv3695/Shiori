@@ -595,21 +595,21 @@ export function HomePage({
         "w-full",
         isAndroid
           ? "grid grid-cols-3 gap-1.5 p-0.5"
-          : "flex items-center flex-wrap sm:flex-nowrap sm:overflow-x-auto gap-2 sm:gap-3 p-0.5"
+          : "flex items-center flex-wrap  gap-2 sm:gap-3 p-0.5"
       )}>
         {/* Favorites */}
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('favorites')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-4 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-rose-500/10 text-rose-500 group-hover:bg-rose-500/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="text-muted-foreground group-hover:text-primary shrink-0">
             <Heart size={13} className="fill-rose-500/20 group-hover:fill-rose-500 transition-colors" />
           </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-500/25 tabular-nums shrink-0">
+          <span className="order-last text-xs font-medium text-muted-foreground tabular-nums">
             {groupedFavorites.length}
           </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+          <span className="text-xs sm:text-sm font-medium text-foreground/90 group-hover:text-foreground truncate">
             Favorites
           </span>
         </motion.button>
@@ -618,15 +618,15 @@ export function HomePage({
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('reading')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-4 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-primary/10 text-primary group-hover:bg-primary/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="text-muted-foreground group-hover:text-primary shrink-0">
             <BookOpen size={13} />
           </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25 tabular-nums shrink-0">
+          <span className="order-last text-xs font-medium text-muted-foreground tabular-nums">
             {groupedContinueReading.length}
           </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+          <span className="text-xs sm:text-sm font-medium text-foreground/90 group-hover:text-foreground truncate">
             Reading
           </span>
         </motion.button>
@@ -635,15 +635,15 @@ export function HomePage({
         <motion.button
           type="button"
           onClick={() => handleFilterCollection('completed')}
-          className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
+          className="group flex items-center justify-center gap-2 px-4 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
         >
-          <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 group-hover:bg-emerald-500/20 group-hover:scale-105 transition-all shrink-0">
+          <div className="text-muted-foreground group-hover:text-primary shrink-0">
             <CheckCircle2 size={13} />
           </div>
-          <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25 tabular-nums shrink-0">
+          <span className="order-last text-xs font-medium text-muted-foreground tabular-nums">
             {groupedCompleted.length}
           </span>
-          <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+          <span className="text-xs sm:text-sm font-medium text-foreground/90 group-hover:text-foreground truncate">
             Completed
           </span>
         </motion.button>
@@ -653,15 +653,15 @@ export function HomePage({
           <motion.button
             type="button"
             onClick={() => handleFilterCollection('on_hold')}
-            className="group flex items-center justify-center gap-2 px-3 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
+            className="group flex items-center justify-center gap-2 px-4 min-h-11 rounded-full border border-border/60 bg-card hover:bg-muted text-foreground min-w-0"
           >
-            <div className="flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-amber-500/10 text-amber-600 dark:text-amber-400 group-hover:bg-amber-500/20 group-hover:scale-105 transition-all shrink-0">
+            <div className="text-muted-foreground group-hover:text-primary shrink-0">
               <PauseCircle size={13} />
             </div>
-            <span className="font-black text-[11px] sm:text-xs px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/25 tabular-nums shrink-0">
+            <span className="order-last text-xs font-medium text-muted-foreground tabular-nums">
               {groupedOnHold.length}
             </span>
-            <span className="text-[11px] sm:text-xs font-bold tracking-tight text-foreground/90 group-hover:text-foreground truncate">
+            <span className="text-xs sm:text-sm font-medium text-foreground/90 group-hover:text-foreground truncate">
               On Hold
             </span>
           </motion.button>

@@ -201,8 +201,8 @@ select {
   top: calc(var(--spacing-sm) + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
-  height: 50px;
-  width: 92vw;
+  height: 52px;
+  width: min(94vw, calc(100% - 32px));
   max-width: 920px;
   background: var(--bg-elevated);
   border: 1px solid var(--ui-border);
@@ -254,8 +254,8 @@ select {
   background: var(--bg-elevated);
   border: none;
   border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
-  border-radius: 0;
-  box-shadow: none;
+  border-radius: 0 0 18px 18px;
+  box-shadow: 0 3px 14px rgb(0 0 0 / .08);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   transition: transform .2s ease-out, opacity .18s ease-out;
@@ -305,7 +305,7 @@ select {
 }
 
 .premium-dropdown-menu.premium-dropdown-menu--android .premium-menu-item {
-  min-height: 40px;
+  min-height: 44px !important;
   padding: 8px 12px;
   border-radius: 12px;
 }
@@ -322,13 +322,13 @@ select {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 6px;
+  padding: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--ui-border);
   border-radius: 18px;
-  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.2), 0 4px 16px rgba(0, 0, 0, 0.08);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  box-shadow: 0 8px 28px rgb(0 0 0 / .14);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   z-index: 150;
   max-height: calc(100dvh - 96px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
@@ -2316,7 +2316,7 @@ select {
 }
 
 .premium-settings-section {
-  margin-bottom: var(--spacing-lg);
+  margin-bottom: max(20px, var(--spacing-lg));
 }
 
 .premium-settings-section:last-child {
@@ -3298,7 +3298,7 @@ select {
    Floating popup on text selection with highlight/note/copy/bookmark
    ═══════════════════════════════════════════════════════════ */
 
-.text-selection-toolbar--android:not(.text-selection-toolbar--note-active):not(:has(textarea:focus)):not(:has(.text-selection-note-input)):not(:has(.translation-popup)) {
+.text-selection-toolbar--android:not(.text-selection-toolbar--note-active):not(.text-selection-toolbar--more-active) {
   position: fixed !important;
   left: 50% !important;
   right: auto !important;
@@ -3341,20 +3341,19 @@ select {
   box-shadow: 0 18px 44px -8px rgba(0, 0, 0, 0.4), 0 6px 18px -2px rgba(0, 0, 0, 0.22) !important;
 }
 
-/* When modal is open (Note, Translation/Define, AI Copilot) on Android — Compact Centered Floating Sheet */
-.text-selection-toolbar.text-selection-toolbar--android.text-selection-toolbar--note-active,
-.text-selection-toolbar.text-selection-toolbar--android:has(textarea:focus),
-.text-selection-toolbar.text-selection-toolbar--android:has(.text-selection-note-input),
-.text-selection-toolbar.text-selection-toolbar--android:has(.translation-popup) {
+/* Inset centering must not inherit the More menu's horizontal translation. */
+.text-selection-toolbar.text-selection-toolbar--android.text-selection-toolbar--note-active {
   position: fixed !important;
   left: 12px !important;
   right: 12px !important;
-  margin: 0 auto !important;
-  top: auto !important;
-  bottom: calc(env(safe-area-inset-bottom, 0px) + 12px) !important;
+  margin: auto !important;
+  transform: none !important;
+  top: 0 !important;
+  bottom: calc(var(--sheet-offset, 0px) + env(safe-area-inset-bottom, 0px)) !important;
+  height: fit-content !important;
   width: auto !important;
   max-width: 420px !important;
-  max-height: 62dvh !important;
+  max-height: min(640px, calc(var(--sheet-height, 100dvh) - 24px - env(safe-area-inset-bottom, 0px))) !important;
   padding: 10px 14px 14px !important;
   border-radius: 22px !important;
   background: var(--bg-elevated) !important;
@@ -3385,7 +3384,8 @@ select {
   width: 100% !important;
   min-width: 0 !important;
   max-width: 100% !important;
-  max-height: calc(62dvh - 36px) !important;
+  min-height: 0;
+  overscroll-behavior: contain;
   overflow-y: auto !important;
   box-sizing: border-box !important;
   padding: 0 !important;
@@ -3394,8 +3394,15 @@ select {
   gap: 10px !important;
 }
 
+.text-selection-toolbar--android .text-selection-toolbar-note > * {
+  flex-shrink: 0;
+}
+.text-selection-toolbar--android .translation-popup {
+  min-height: 0;
+  overflow-wrap: anywhere;
+}
 .text-selection-toolbar--android .text-selection-note-input {
-  font-size: 13.5px !important;
+  font-size: 16px !important;
   border-radius: 14px !important;
   padding: 10px 12px !important;
   min-height: 68px !important;
@@ -4832,10 +4839,12 @@ select {
   background: var(--bg-elevated);
   color: var(--text-primary);
   border-top: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  border-radius: 24px 24px 0 0;
+  box-shadow: 0 -6px 24px var(--shadow);
   transition: transform .2s ease-out, opacity .18s ease-out;
 }
 .premium-android-bottom-bar--hidden {
-  transform: translateY(100%);
+  transform: translateY(calc(100% + 24px));
   opacity: 0;
   pointer-events: none;
 }
@@ -4853,6 +4862,12 @@ select {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.android-chapter-seek > span {
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: var(--ui-focus);
+  background: color-mix(in srgb, var(--ui-focus) 10%, transparent);
+}
 .android-chapter-seek span span { color: var(--text-secondary); font-weight: 400; }
 .android-reader-actions {
   display: grid;
@@ -4865,12 +4880,31 @@ select {
   justify-content: center;
   border-radius: 14px;
   color: var(--text-secondary);
-  gap: 4px;
+  gap: 2px;
   height: 49px;
   font: 500 11px/1.2 system-ui, sans-serif;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 .android-reader-actions button svg { width: 20px; height: 20px; stroke-width: 1.8; }
 .android-reader-actions button span { font: 600 19px/20px Georgia, serif; color: var(--ui-focus); }
+.android-reader-actions button :is(svg, span) {
+  display: grid;
+  place-items: center;
+  height: 28px;
+}
+.android-reader-actions button:is(:first-child, :last-child) svg {
+  width: 34px;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ui-focus) 10%, transparent);
+  color: var(--ui-focus);
+  stroke-width: 2;
+}
+.android-reader-actions button:focus-visible, .premium-android-scrubber:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
 .android-reader-actions button:disabled { opacity: .35; }
 .android-reader-actions button:enabled:active { background: var(--ui-hover); }
 .premium-android-scrubber {
@@ -4881,14 +4915,14 @@ select {
   margin: 0;
   padding: 0;
   border: 0;
-  background: linear-gradient(to right, var(--ui-focus) var(--scrub-progress), var(--ui-border) var(--scrub-progress)) center / 100% 3px no-repeat;
+  background: linear-gradient(to right, var(--ui-focus) var(--scrub-progress), var(--ui-border) var(--scrub-progress)) center / 100% 4px no-repeat;
   touch-action: none;
   cursor: pointer;
 }
 .premium-android-scrubber::-webkit-slider-thumb {
   -webkit-appearance: none;
-  width: 15px;
-  height: 15px;
+  width: 17px;
+  height: 17px;
   border-radius: 50%;
   background: var(--ui-focus);
   border: 2px solid var(--bg-elevated);
@@ -5075,3 +5109,20 @@ select {
   border-color: var(--ui-focus);
 }
 .reader-presets button[aria-pressed=true] svg { color: var(--ui-focus); }
+
+.premium-top-bar .premium-menu-item:focus-visible,
+.premium-settings-toggle:focus-visible {
+  outline: 2px solid var(--ui-focus) !important;
+  outline-offset: -3px;
+}
+.premium-settings-toggle[aria-expanded] {
+  min-height: 44px;
+  border-radius: 16px;
+  font-weight: 600;
+}
+.premium-top-bar .premium-menu-item:hover {
+  background: color-mix(in srgb, var(--ui-focus) 9%, transparent) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .premium-top-bar, .premium-control-button { transition: none; }
+}

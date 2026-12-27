@@ -128,9 +128,9 @@ export const OnlineResultCard = memo(function OnlineResultCard({
   return (
     <div 
       className={cn(
-        "group relative flex flex-row gap-3 sm:gap-4 p-3 sm:p-4 rounded-2xl transition-all duration-300",
+        "group relative flex flex-row gap-3 sm:gap-4 p-3 sm:p-4 rounded-3xl transition-colors duration-150",
         "bg-card hover:bg-card border border-border/40 hover:border-primary/40",
-        "shadow-sm hover:shadow-xl hover:shadow-primary/5 hover:-translate-y-0.5",
+        "shadow-sm",
         "overflow-hidden"
       )}
     >
@@ -215,28 +215,28 @@ export const OnlineResultCard = memo(function OnlineResultCard({
           {/* Badges */}
           <div className="flex flex-wrap items-center gap-1.5 mt-2">
             {format && (
-              <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] sm:text-[11px] font-bold uppercase bg-primary/10 text-primary border border-primary/20">
+              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] sm:text-[11px] font-bold uppercase bg-primary/10 text-primary border border-primary/20">
                 {format}
               </span>
             )}
             {fileSize && (
-              <span className="text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded">
+              <span className="text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded-full">
                 {fileSize}
               </span>
             )}
             {year && (
-              <span className="flex items-center gap-1 text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded">
+              <span className="flex items-center gap-1 text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded-full">
                 <Calendar className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
                 {year}
               </span>
             )}
             {language && (
-              <span className="text-[10px] sm:text-[11px] uppercase text-muted-foreground bg-muted/60 px-2 py-0.5 rounded">
+              <span className="text-[10px] sm:text-[11px] uppercase text-muted-foreground bg-muted/60 px-2 py-0.5 rounded-full">
                 {language}
               </span>
             )}
             {editionCount !== undefined && editionCount > 0 && (
-              <span className="text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded hidden sm:inline-block">
+              <span className="text-[10px] sm:text-[11px] text-muted-foreground bg-muted/60 px-2 py-0.5 rounded-full hidden sm:inline-block">
                 {editionCount} {editionCount === 1 ? 'edition' : 'editions'}
               </span>
             )}

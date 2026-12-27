@@ -212,10 +212,10 @@ export function AdvancedSettingsPanel() {
                 aria-label="Reader Settings"
                 tabIndex={-1}
                 onKeyDown={handleKeyDown}
-                className={`w-full max-w-xl max-h-[85vh] flex flex-col rounded-t-[32px] sm:rounded-3xl overflow-hidden shadow-2xl transition-all animate-in zoom-in-95 duration-200 backdrop-blur-3xl ${
+                className={`w-full max-w-xl max-h-[85dvh] flex flex-col rounded-t-3xl sm:rounded-3xl overflow-hidden shadow-lg animate-in fade-in duration-150 ${
                     isLight
-                        ? 'text-[#2C1E0F] border border-[#D9C9A3] shadow-2xl shadow-[#5C4430]/25 ring-1 ring-[#8A6A50]/15'
-                        : 'text-white border border-white/10 shadow-2xl shadow-black/90 ring-1 ring-white/10'
+                        ? 'text-[#2C1E0F] border border-[#D9C9A3] shadow-lg shadow-[#5C4430]/10'
+                        : 'text-white border border-white/10 shadow-lg shadow-black/30'
                 }`}
                 style={{
                     backgroundColor: isLight ? '#FAF6EC' : '#101015',
@@ -226,7 +226,7 @@ export function AdvancedSettingsPanel() {
             >
                 {/* Drag handle pill on mobile */}
                 {isMobileOrAndroid && (
-                    <div className="w-12 h-1 rounded-full bg-white/20 mx-auto mt-3 mb-1 shrink-0" />
+                    <div className="w-12 h-1 rounded-full bg-current opacity-25 mx-auto mt-3 mb-1 shrink-0" />
                 )}
 
                 {/* Header */}

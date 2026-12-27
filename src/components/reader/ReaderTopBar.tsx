@@ -174,14 +174,10 @@ export function ReaderTopBar({
   const searchChild = extraChildren.find(c => getChildLabel(c).includes('search'));
   const bookmarkChild = extraChildren.find(c => getChildLabel(c).includes('bookmark'));
 
-  // Android / narrow viewport: Strictly Search & Bookmark as visible action buttons; hide Book Map & Vocab; all else into overflow grid
-  const isHiddenOnCompact = (child: React.ReactNode): boolean => {
-    const label = getChildLabel(child);
-    return label.includes('cartograph') || label.includes('book map') || label.includes('vocab');
-  };
+  // The parent supplies only tools supported on this platform.
   const androidPrimaryItems = [searchChild, bookmarkChild].filter(Boolean);
   const androidOverflowItems = extraChildren.filter(
-    c => c !== searchChild && c !== bookmarkChild && !isHiddenOnCompact(c)
+    c => c !== searchChild && c !== bookmarkChild
   );
 
   // Desktop: First 3 items (Search, TOC, Bookmark), remainder in overflow
@@ -429,7 +425,7 @@ export function ReaderTopBar({
                                   setIsMoreMenuOpen(false);
                                   actualChild.props?.onClick?.(e);
                                 }}
-                                className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
+                                className="flex items-center gap-2 min-h-11 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
                               >
                                 <span className="w-4 h-4 flex items-center justify-center shrink-0 text-[var(--text-secondary)] [&>svg]:w-[15px] [&>svg]:h-[15px]">
                                   {actualChild.props?.children}
@@ -445,7 +441,7 @@ export function ReaderTopBar({
                               setIsMoreMenuOpen(false);
                               setIsCatchUpOpen(true);
                             }}
-                            className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
+                            className="flex items-center gap-2 min-h-11 px-3 py-2.5 rounded-xl bg-[color-mix(in_srgb,var(--text-primary)_3.5%,var(--bg-secondary))] border border-[color-mix(in_srgb,var(--ui-border)_50%,transparent)] text-[var(--text-primary)] text-[12px] font-medium active:scale-95 transition-transform min-w-0"
                             aria-label="Recap"
                           >
                             <History className="w-[15px] h-[15px] shrink-0 text-[var(--ui-focus)]" />
@@ -488,8 +484,8 @@ export function ReaderTopBar({
                       </>
                     ) : (
                       <motion.div
-                        className="flex flex-col gap-0.5"
-                        variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.04 } } }}
+                        className="flex flex-col gap-1"
+                        variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.018 } } }}
                         initial="hidden"
                         animate="show"
                       >

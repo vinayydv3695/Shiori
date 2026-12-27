@@ -49,7 +49,7 @@ export function OnlineSearchHeader({
     <div 
       className={cn(
         "flex-shrink-0 relative overflow-hidden z-20 transition-colors duration-500",
-        isMobile ? "sticky top-0 pb-2 px-3 bg-background/95 backdrop-blur-xl border-b border-border/40 shadow-2xs" : "bg-background/40 backdrop-blur-3xl pt-4 pb-3 px-6 md:px-8 border-b border-border/30"
+        isMobile ? "sticky top-0 pb-2 px-3 bg-background border-b border-border/40 shadow-2xs" : "bg-background pt-4 pb-3 px-6 md:px-8 border-b border-border/30"
       )}
       style={isMobile ? {
         paddingTop: isAndroid ? '8px' : 'max(env(safe-area-inset-top, 0px), 6px)',
@@ -58,13 +58,12 @@ export function OnlineSearchHeader({
       } : undefined}
     >
       {/* Subtle ambient glass glow */}
-      {!isMobile && <div className="absolute top-0 right-1/4 w-[500px] h-[500px] bg-primary/5 rounded-full blur-[120px] -z-10 pointer-events-none" />}
       
       <div className="max-w-7xl mx-auto relative z-10">
         <div className="flex flex-col md:gap-4">
           <div className="hidden md:flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-foreground drop-shadow-sm">
+              <h1 className="text-2xl md:text-3xl font-semibold tracking-tight text-foreground">
                 {title}
               </h1>
               <span className="px-3 py-0.5 text-[11px] font-bold bg-primary/10 text-primary border border-primary/20 rounded-full shadow-xs">

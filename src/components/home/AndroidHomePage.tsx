@@ -1,4 +1,3 @@
-import { DailyGoal } from './DailyGoal'
 import { LibraryMatches } from '@/components/library/LibraryMatches'
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -184,15 +183,15 @@ export function AndroidHomePage({
 
       {/* ── 1. HEADER ROW: Tactile Domain Switcher & Action Bar ── */}
       <header
-        className="px-5 pt-2 pb-1 flex items-center justify-between gap-3"
+        className="px-5 pt-3 flex items-center justify-between gap-2"
       >
         {preferredContentType === 'both' ? (
-          <div className="relative grid grid-cols-2 p-1 bg-secondary/80 dark:bg-muted/50 border border-border/60 rounded-full h-11 w-full max-w-[240px] shadow-[inset_0_2px_4px_rgba(0,0,0,0.1),inset_0_1px_2px_rgba(0,0,0,0.06)] dark:shadow-[inset_0_2px_5px_rgba(0,0,0,0.4)] backdrop-blur-md">
+          <div className="relative grid min-w-0 grid-cols-2 p-1 bg-card border border-border/60 rounded-full h-11 flex-1 max-w-[280px] shadow-2xs">
             <button
               type="button"
               onClick={() => setCurrentDomain('books')}
               className={cn(
-                'relative z-10 flex items-center justify-center gap-1.5 h-full text-xs font-bold rounded-full transition-colors duration-200 cursor-pointer select-none',
+                'relative z-10 flex items-center justify-center gap-1 h-full text-xs font-bold rounded-full transition-colors duration-200 cursor-pointer select-none',
                 currentDomain === 'books'
                   ? 'text-primary-foreground font-extrabold drop-shadow-[0_1px_1px_rgba(0,0,0,0.2)]'
                   : 'text-muted-foreground hover:text-foreground'
@@ -215,7 +214,7 @@ export function AndroidHomePage({
               type="button"
               onClick={() => setCurrentDomain('manga_comics')}
               className={cn(
-                'relative z-10 flex items-center justify-center gap-1.5 h-full text-xs font-bold rounded-full transition-colors duration-200 cursor-pointer select-none',
+                'relative z-10 flex items-center justify-center gap-1 h-full text-xs font-bold rounded-full transition-colors duration-200 cursor-pointer select-none',
                 currentDomain === 'manga_comics'
                   ? 'text-primary-foreground font-extrabold drop-shadow-[0_1px_1px_rgba(0,0,0,0.2)]'
                   : 'text-muted-foreground hover:text-foreground'
@@ -228,7 +227,7 @@ export function AndroidHomePage({
                   transition={{ type: 'spring', stiffness: 480, damping: 36 }}
                 />
               )}
-              <span className="relative z-10 flex items-center gap-1.5 whitespace-nowrap">
+              <span className="relative z-10 flex items-center gap-1 whitespace-nowrap">
                 <IconManga size={14} />
                 <span>Manga</span>
               </span>
@@ -261,23 +260,23 @@ export function AndroidHomePage({
               'w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer border shadow-2xs active:scale-95',
               isSearchOpen
                 ? 'bg-primary text-primary-foreground border-primary/30 shadow-xs'
-                : 'bg-secondary/80 hover:bg-secondary text-foreground border-border/60 backdrop-blur-md'
+                : 'bg-card hover:bg-secondary text-foreground border-border/60 backdrop-blur-md'
             )}
             aria-label="Search Collection"
           >
-            <Search className="w-4 h-4 stroke-[2.2]" />
+            <Search className="w-[18px] h-[18px] stroke-[2]" />
           </button>
 
           {/* Favorites Shortcut */}
           <button
             type="button"
             onClick={() => onFilterCollection('favorites')}
-            className="relative w-11 h-11 rounded-full bg-secondary/80 hover:bg-secondary text-foreground flex items-center justify-center border border-border/60 shadow-2xs active:scale-95 transition-all cursor-pointer backdrop-blur-md"
+            className="relative w-11 h-11 rounded-full bg-card hover:bg-secondary text-foreground flex items-center justify-center border border-border/60 shadow-2xs active:scale-95 transition-all cursor-pointer backdrop-blur-md"
             aria-label="Favorites" title={favoriteBookIds.size + " favorites"}
           >
             <Heart
               className={cn(
-                'w-4 h-4 stroke-[2.2] transition-colors',
+                'w-[18px] h-[18px] stroke-[2] transition-colors',
                 favoriteBookIds.size > 0 && 'text-rose-500 fill-rose-500/20'
               )}
             />
@@ -322,8 +321,7 @@ export function AndroidHomePage({
         )}
       </AnimatePresence>
 
-      <div className="mx-5 mt-3 px-4 py-1 rounded-3xl bg-card border border-border/50"><DailyGoal /></div>
-      <section className="mt-5">
+      <section className="mt-4">
         <div className="px-5 mb-1 flex items-center justify-between">
           <h2 className="text-lg font-semibold tracking-tight text-foreground">
             Continue Reading

@@ -424,6 +424,7 @@ export const RSSArticleList: React.FC<RSSArticleListProps> = ({ activeFeedId = n
 
         return (
           <RSSArticleReader
+            key={selectedArticle.id}
             article={selectedArticle}
             onClose={() => {
               setSelectedArticle(null);

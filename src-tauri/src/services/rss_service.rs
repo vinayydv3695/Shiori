@@ -400,6 +400,39 @@ impl RssService {
         Ok(results)
     }
 
+    /// Fetch just the article the reader opened. Never hold a DB connection over I/O.
+    pub async fn article_page(&self, article_id: i64) -> Result<(String, String)> {
+        let link: String = self.get_connection()?.query_row(
+            "SELECT url FROM rss_articles WHERE id = ?1",
+            params![article_id],
+            |row| row.get(0),
+        )?;
+        let mut url = url::Url::parse(&link)?;
+        if url.scheme() == "http" {
+            let _ = url.set_scheme("https");
+        }
+        let mut page = crate::guarded_get_with(&self.client, url.as_str(), |req| {
+            req.header(reqwest::header::ACCEPT, "text/html, application/xhtml+xml")
+                .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (compatible; Shiori RSS Reader)")
+        })
+        .await?
+        .error_for_status()?;
+        if let Some(kind) = page.headers().get(reqwest::header::CONTENT_TYPE) {
+            let mime = kind.to_str()?.split(';').next().unwrap_or_default().trim();
+            anyhow::ensure!(
+                mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml"),
+                "Not an HTML article"
+            );
+        }
+        const MAX_BYTES: usize = 3 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = page.chunk().await? {
+            anyhow::ensure!(bytes.len() + chunk.len() <= MAX_BYTES, "Article too large");
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((page.url().to_string(), String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
     /// Helper to fetch raw content bytes from a remote URL.
     ///
     /// Only `http`/`https` URLs with a non-empty host are accepted — the old
@@ -632,7 +665,14 @@ impl RssService {
                 .map(|t| t.content)
                 .unwrap_or_else(|| "Untitled".to_string());
             let author = entry.authors.first().map(|a| a.name.clone());
-            let url = entry.links.first().map(|l| l.href.clone());
+            let url = entry.links.iter()
+                .filter(|l| matches!(l.rel.as_deref(), None | Some("alternate")))
+                .filter_map(|l| {
+                    let url = url::Url::parse(&feed.url).ok()?.join(&l.href).ok()?;
+                    matches!(url.scheme(), "https" | "http").then_some((l, url))
+                })
+                .max_by_key(|(l, _)| matches!(l.media_type.as_deref(), Some("text/html" | "application/xhtml+xml")))
+                .map(|(_, url)| url.to_string());
 
             // Get content (prefer content over summary)
             let mut content = if let Some(content) = entry.content {

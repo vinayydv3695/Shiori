@@ -205,6 +205,7 @@ macro_rules! generate_shiori_handlers {
             commands::rss::toggle_rss_feed,
             commands::rss::update_rss_feed_articles,
             commands::rss::update_all_rss_feeds,
+            commands::rss::get_rss_article_page,
             commands::rss::get_unread_articles,
             commands::rss::mark_article_read,
             commands::rss::mark_all_rss_articles_read,

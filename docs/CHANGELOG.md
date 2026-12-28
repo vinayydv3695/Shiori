@@ -1,3 +1,17 @@
+# Release Notes (v1.0.53)
+
+## RSS reader
+
+- Open an article to read the main text from its publisher when available. Shiori displays the feed copy while loading and keeps it if the full page is unavailable.
+- Relative links and images now point to the publisher. The reader shows the article once and updates the reading time for the displayed text.
+
+## Android
+
+- Holding a page no longer starts automatic scrolling or turns the page on release.
+- Home opens directly to your books and manga. Settings has a more compact category list.
+- Book controls sit in a rounded floating bar, and the manga header spans the full screen.
+- The Shiori logo animates during startup and respects reduced motion.
+
 # Release Notes (v1.0.52)
 
 ## Home and Library

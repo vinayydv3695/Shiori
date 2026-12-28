@@ -1891,12 +1891,11 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
   const handleTouchStart = useCallback((e: React.TouchEvent) => {
     const target = e.target as Element;
-    if (isSelectionOrNoteActive() || isTouchOnSelectionOrModal(target)) {
+    if (e.touches.length !== 1 || isSelectionOrNoteActive() || isTouchOnSelectionOrModal(target)) {
       touchStartRef.current = null;
       brightnessDragRef.current = null;
       return;
     }
-    if (e.touches.length !== 1) return;
     if (isAndroid && e.touches[0].clientX <= 28) {
       touchStartRef.current = null;
       brightnessDragRef.current = {
@@ -1928,6 +1927,8 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   }, []);
 
   const handleTouchEnd = useCallback((e: React.TouchEvent) => {
+    // WebView can synthesize a click even after a stationary long press.
+    if (isAndroid) lastTouchNavigationRef.current = Date.now();
     if (brightnessDragRef.current) {
       const wasActive = brightnessDragRef.current.active;
       brightnessDragRef.current = null;
@@ -1980,6 +1981,11 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
 
     // Double Tap detection (< 300ms apart) -> Toggle top bar
     const now = Date.now();
+    // Long presses belong to native selection. Never arm a double tap after a hold or drag.
+    if (dt >= 350 || Math.abs(dx) >= 20 || Math.abs(dy) >= 20) {
+      lastTapTimeRef.current = 0;
+      return;
+    }
     const timeSinceLastTap = now - lastTapTimeRef.current;
     lastTapTimeRef.current = now;
 
@@ -1998,7 +2004,7 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
     // Single Tap (< 350ms, |dx| < 20, |dy| < 20): edge taps turn PAGES in
     // explicit horizontal-paging mode or page-flip mode — in vertical scroll mode
     // they don't jump, so any tap toggles the top bar.
-    if (dt < 350 && Math.abs(dx) < 20 && Math.abs(dy) < 20) {
+    {
       const windowWidth = window.innerWidth;
       const tapX = touchEnd.clientX;
       const tapRatio = windowWidth > 0 ? tapX / windowWidth : 0.5;
@@ -2026,157 +2032,6 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
   }, [isDoodleMode, nextPage, prevPage, isHorizontalPaging, pageFlipEnabled, isFocusMode, isTopBarShortcutOnly, setTopBarVisible]);
 
   // ────────────────────────────────────────────────────────────
-  // RENDER
-  // ────────────────────────────────────────────────────────────
-
-  // ────────────────────────────────────────────────────────────
-  // HOLD-TO-AUTO-SCROLL (Android) — press and hold the reading
-  // surface to auto-scroll; release to stop. Native long-press text
-  // selection cancels it (checked per frame), and the existing
-  // tap / double-tap / swipe logic is untouched.
-  // ────────────────────────────────────────────────────────────
-  const HOLD_AUTO_SCROLL_MS = 550;
-  const HOLD_MOVE_TOLERANCE_PX = 14;
-  // Hold-to-auto-scroll speed curve: starts fast and accelerates while held.
-  const HOLD_AUTO_SCROLL_START_PX_PER_S = 150;
-  const HOLD_AUTO_SCROLL_RAMP_PX_PER_S2 = 15; // +15 px/s per second held
-  const HOLD_AUTO_SCROLL_MAX_PX_PER_S = 300;
-  // Paginated advance interval: 1600ms initially, accelerating to 900ms over 10s held.
-  const PAGINATED_AUTO_ADVANCE_START_MS = 1600;
-  const PAGINATED_AUTO_ADVANCE_MIN_MS = 900;
-
-  const nextPageRef = useRef<() => void>(() => { });
-  useEffect(() => { nextPageRef.current = nextPage; }, [nextPage]);
-
-  const holdStateRef = useRef<{
-    timer: number | null;
-    raf: number | null;
-    lastTs: number;
-    startTs: number;
-    pageAccMs: number;
-    pointer: { x: number; y: number } | null;
-  }>({ timer: null, raf: null, lastTs: 0, startTs: 0, pageAccMs: 0, pointer: null });
-  const autoScrollActiveRef = useRef(false);
-
-  const stopAutoScroll = useCallback(() => {
-    const h = holdStateRef.current;
-    if (h.timer != null) { clearTimeout(h.timer); h.timer = null; }
-    if (h.raf != null) { cancelAnimationFrame(h.raf); h.raf = null; }
-    h.pointer = null;
-    if (autoScrollActiveRef.current) {
-      autoScrollActiveRef.current = false;
-      triggerHaptic(10);
-    }
-  }, []);
-
-  const beginAutoScroll = useCallback(() => {
-    if (autoScrollActiveRef.current) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    autoScrollActiveRef.current = true;
-    triggerHaptic(14);
-
-    const isPaginatedCanvas =
-      canvas.classList.contains('premium-reading-canvas--paginated') ||
-      canvas.classList.contains('premium-reading-canvas--two-page');
-
-    const h = holdStateRef.current;
-    h.lastTs = performance.now();
-    h.startTs = h.lastTs;
-    h.pageAccMs = 0;
-
-    // Match the previous on-hold feel: the first paginated advance is immediate;
-    // afterwards the single rAF loop below re-advances via an accumulator.
-    if (isPaginatedCanvas) {
-      nextPageRef.current();
-    }
-
-    const step = (ts: number) => {
-      const hs = holdStateRef.current;
-      if (!autoScrollActiveRef.current || hs.raf == null) return;
-      const dt = Math.min(ts - hs.lastTs, 100);
-      hs.lastTs = ts;
-      // The OS long-press text selection cancels the scroll.
-      const selection = window.getSelection();
-      if (selection && selection.toString().length > 0) {
-        stopAutoScroll();
-        return;
-      }
-      const canvasEl = canvasRef.current;
-      if (!canvasEl) {
-        stopAutoScroll();
-        return;
-      }
-
-      const heldSeconds = (ts - hs.startTs) / 1000;
-
-      if (isPaginatedCanvas) {
-        // Accelerating page-advance interval: 1600ms → 900ms over 10s held.
-        hs.pageAccMs += dt;
-        const interval = Math.max(
-          PAGINATED_AUTO_ADVANCE_MIN_MS,
-          PAGINATED_AUTO_ADVANCE_START_MS -
-            (PAGINATED_AUTO_ADVANCE_START_MS - PAGINATED_AUTO_ADVANCE_MIN_MS) *
-              Math.min(heldSeconds / 10, 1),
-        );
-        if (hs.pageAccMs >= interval) {
-          hs.pageAccMs = 0;
-          nextPageRef.current();
-        }
-      } else {
-        // Accelerating continuous scroll: 150 px/s, +15 px/s per second held, cap 300 px/s.
-        const speed = Math.min(
-          HOLD_AUTO_SCROLL_START_PX_PER_S + HOLD_AUTO_SCROLL_RAMP_PX_PER_S2 * heldSeconds,
-          HOLD_AUTO_SCROLL_MAX_PX_PER_S,
-        );
-        canvasEl.scrollTop += (speed * dt) / 1000;
-        const maxScroll = canvasEl.scrollHeight - canvasEl.clientHeight;
-        if (maxScroll <= 0 || canvasEl.scrollTop >= maxScroll - 2) {
-          stopAutoScroll();
-          return;
-        }
-      }
-      hs.raf = requestAnimationFrame(step);
-    };
-    h.raf = requestAnimationFrame(step);
-  }, [stopAutoScroll]);
-
-  const handleHoldTouchStart = useCallback((e: React.TouchEvent) => {
-    if (!isAndroid || isDoodleMode) return;
-    if (isSelectionOrNoteActive() || isTouchOnSelectionOrModal(e.target as Element)) return;
-    if (e.touches.length !== 1) return;
-    stopAutoScroll();
-    const t = e.touches[0];
-    const h = holdStateRef.current;
-    h.pointer = { x: t.clientX, y: t.clientY };
-    h.timer = window.setTimeout(() => {
-      h.timer = null;
-      beginAutoScroll();
-    }, HOLD_AUTO_SCROLL_MS);
-  }, [beginAutoScroll, stopAutoScroll, isDoodleMode]);
-
-  const handleHoldTouchMove = useCallback((e: React.TouchEvent) => {
-    const h = holdStateRef.current;
-    if (h.timer == null || !h.pointer) return;
-    if (autoScrollActiveRef.current) return; // already scrolling — ignore drift
-    if (e.touches.length !== 1) {
-      stopAutoScroll();
-      return;
-    }
-    const t = e.touches[0];
-    const dx = t.clientX - h.pointer.x;
-    const dy = t.clientY - h.pointer.y;
-    if (Math.sqrt(dx * dx + dy * dy) > HOLD_MOVE_TOLERANCE_PX) {
-      if (h.timer != null) { clearTimeout(h.timer); h.timer = null; }
-      h.pointer = null;
-    }
-  }, [stopAutoScroll]);
-
-  const handleHoldTouchEnd = useCallback((_e: React.TouchEvent) => { stopAutoScroll(); }, [stopAutoScroll]);
-  const handleHoldTouchCancel = useCallback((_e: React.TouchEvent) => { stopAutoScroll(); }, [stopAutoScroll]);
-
-  useEffect(() => () => stopAutoScroll(), [stopAutoScroll]);
-
   const handleContainerDoubleClick = useCallback((e: React.MouseEvent) => {
     if (isDoodleMode || isSelectionOrNoteActive()) return;
     
@@ -2358,18 +2213,13 @@ export function PremiumEpubReader({ bookPath, bookId, readerContent, onClose }: 
       onClick={handleContainerClick} 
       onDoubleClick={handleContainerDoubleClick}
       onContextMenu={handleContextMenu}
-      onTouchStart={(e) => {
-        handleTouchStart(e);
-        if (!(isAndroid && e.touches.length === 1 && e.touches[0].clientX <= 28)) {
-          handleHoldTouchStart(e);
-        }
-      }}
-      onTouchEnd={(e) => { handleTouchEnd(e); handleHoldTouchEnd(e); }}
-      onTouchMove={(e) => { handleBrightnessTouchMove(e); handleHoldTouchMove(e); }}
-      onTouchCancel={(e) => {
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      onTouchMove={handleBrightnessTouchMove}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
         brightnessDragRef.current = null;
         setBrightnessHudValue(null);
-        handleHoldTouchCancel(e);
       }}
     >
       {/* Desktop Canvas & Border Innovations */}

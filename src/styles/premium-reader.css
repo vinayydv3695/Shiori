@@ -4758,7 +4758,7 @@ select {
 /* Android's MainActivity already places the WebView below the status bar. */
 .android-epub {
   --reader-header: 54px;
-  --reader-footer: calc(94px + env(safe-area-inset-bottom, 0px));
+  --reader-footer: calc(116px + env(safe-area-inset-bottom, 0px));
   --reader-rest: calc(40px + env(safe-area-inset-bottom, 0px));
 }
 .android-epub .premium-reading-canvas {
@@ -4833,14 +4833,17 @@ select {
 
 .premium-android-bottom-bar {
   position: fixed;
-  inset: auto 0 0;
+  inset: auto max(10px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left));
+  max-width: 760px;
+  margin-inline: auto;
+  box-sizing: border-box;
   z-index: 100;
-  padding: 3px max(10px, env(safe-area-inset-right)) calc(5px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left));
+  padding: 4px 8px 8px;
   background: var(--bg-elevated);
   color: var(--text-primary);
-  border-top: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
-  border-radius: 24px 24px 0 0;
-  box-shadow: 0 -6px 24px var(--shadow);
+  border: 1px solid color-mix(in srgb, var(--ui-border) 75%, transparent);
+  border-radius: 24px;
+  box-shadow: 0 2px 6px var(--shadow), 0 8px 24px var(--shadow);
   transition: transform .2s ease-out, opacity .18s ease-out;
 }
 .premium-android-bottom-bar--hidden {
@@ -4855,8 +4858,10 @@ select {
 .android-chapter-seek {
   display: flex;
   align-items: center;
-  padding: 0 10px;
-  gap: 14px;
+  padding: 0 8px;
+  gap: 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ui-border) 60%, transparent);
+  margin-bottom: 3px;
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -4894,8 +4899,8 @@ select {
   height: 28px;
 }
 .android-reader-actions button:is(:first-child, :last-child) svg {
-  width: 34px;
-  padding: 4px 7px;
+  width: 28px;
+  padding: 4px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--ui-focus) 10%, transparent);
   color: var(--ui-focus);
@@ -4935,14 +4940,14 @@ select {
 }
 .premium-android-scrubber:active::-webkit-slider-thumb { transform: scale(1.2); }
 @media (max-height: 500px) and (min-width: 560px) {
-  .android-epub { --reader-footer: calc(58px + env(safe-area-inset-bottom, 0px)); }
+  .android-epub { --reader-footer: calc(75px + env(safe-area-inset-bottom, 0px)); }
   .premium-android-bottom-bar {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 8px;
   }
-  .android-chapter-seek { flex: 1; margin: 0; max-width: 360px; }
+  .android-chapter-seek { flex: 1; min-width: 0; margin: 0; max-width: 360px; border: 0; }
   .android-reader-actions { flex: 1.6; min-width: 320px; margin: 0; }
 }
 @media (min-width: 769px) {

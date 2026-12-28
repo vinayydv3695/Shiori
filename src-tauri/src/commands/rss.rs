@@ -185,6 +185,18 @@ pub async fn update_all_rss_feeds(
         .collect())
 }
 
+#[tauri::command]
+pub async fn get_rss_article_page(
+    service: State<'_, Arc<RssService>>,
+    article_id: i64,
+) -> crate::error::Result<(String, String)> {
+    validate::require_positive_id(article_id, "article_id")?;
+    tokio::time::timeout(std::time::Duration::from_secs(12), service.article_page(article_id))
+        .await
+        .map_err(|_| ShioriError::Other("Article request timed out".into()))?
+        .map_err(|_| ShioriError::Other("Unable to load article".into()))
+}
+
 /// Get unread articles
 #[tauri::command]
 pub async fn get_unread_articles(

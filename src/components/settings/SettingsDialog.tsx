@@ -431,8 +431,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
           >
             {/* ── 3. MOBILE CATEGORY LIST ── */}
             {isMobile && mobileView === 'root' ? (
-              <div className="flex-1 overflow-y-auto custom-scrollbar px-4 sm:px-6 py-4 space-y-3 pb-28">
-                {shortcuts}
+              <div className="flex-1 overflow-y-auto custom-scrollbar px-5 sm:px-6 pt-1 space-y-2 pb-28">
                 {filteredTabs.length > 0 ? (
                   filteredTabs.map((tab) => (
                     <button
@@ -443,10 +442,10 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                         setActiveTab(tab.id);
                         setMobileView('detail');
                       }}
-                      className="w-full flex items-center p-4 rounded-2xl transition-all duration-150 text-left bg-secondary/35 hover:bg-secondary/60 active:bg-secondary/80 active:scale-[0.985] cursor-pointer group"
+                      className="w-full flex items-center gap-2 p-3 rounded-2xl transition-all duration-150 text-left bg-secondary/35 hover:bg-secondary/60 active:bg-secondary/80 active:scale-[0.985] cursor-pointer group"
                     >
                       <div className="flex items-center gap-4 min-w-0 flex-1">
-                        <div className="w-11 h-11 rounded-2xl bg-secondary flex items-center justify-center shrink-0 text-foreground shadow-2xs">
+                        <div className="w-10 h-10 rounded-xl bg-card flex items-center justify-center shrink-0 text-primary shadow-2xs">
                           <tab.icon className="w-5 h-5 stroke-[2]" />
                         </div>
                         <span className="text-[15px] sm:text-base font-semibold text-foreground tracking-tight truncate">
@@ -454,6 +453,7 @@ export const SettingsDialog = ({ open, onOpenChange }: SettingsDialogProps) => {
                           {matchedSettings && <span className="block text-xs font-normal text-muted-foreground whitespace-normal">{matchingLabels(tab.id)}</span>}
                         </span>
                       </div>
+                      <ChevronRight aria-hidden="true" className="w-4 h-4 shrink-0 text-muted-foreground" />
                     </button>
                   ))
                 ) : (

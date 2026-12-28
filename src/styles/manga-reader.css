@@ -134,9 +134,10 @@
   inset: 0 0 auto;
   transform: none;
   width: 100%;
-  height: 56px;
-  padding: 4px max(6px, env(safe-area-inset-right)) 4px max(6px, env(safe-area-inset-left));
-  border-radius: 0 0 18px 18px;
+  box-sizing: border-box;
+  height: calc(57px + env(safe-area-inset-top, 0px));
+  padding: calc(4px + env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right)) 4px max(6px, env(safe-area-inset-left));
+  border-radius: 0;
   border: 0;
   border-bottom: 1px solid var(--manga-topbar-border);
   background: var(--manga-elevated);
@@ -1524,7 +1525,7 @@
    RESPONSIVE ADJUSTMENTS
    ──────────────────────────────────────────────────────────── */
 @media (max-width: 768px) {
-  .manga-topbar {
+  .manga-topbar:not(.manga-topbar--android) {
     top: max(8px, env(safe-area-inset-top, 0px));
     width: calc(100% - 16px);
     max-width: calc(100% - 16px);

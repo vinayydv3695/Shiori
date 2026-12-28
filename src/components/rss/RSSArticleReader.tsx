@@ -1,7 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ExternalLink, Clock, Calendar, User, ChevronLeft, ChevronRight, Rss } from 'lucide-react';
-import { sanitizeArticleHTML } from '@/lib/sanitize';
+import { invoke } from '@tauri-apps/api/core';
+import { extractRssArticle, readerHtml } from '@/lib/rssArticle';
+import { stripHtmlTags } from '@/lib/rssUtils';
 import { handleExternalLinkClick } from '@/lib/externalLinks';
 import { type RssArticle } from '@/store/rssStore';
 import { openExternal } from '@/lib/externalLinks';
@@ -18,6 +20,34 @@ export const RSSArticleReader: React.FC<RSSArticleReaderProps> = ({ article, onC
   const [touchStart, setTouchStart] = useState<number | null>(null);
   const [touchEnd, setTouchEnd] = useState<number | null>(null);
   const [mounted, setMounted] = useState(false);
+  const feedHtml = useMemo(() => {
+    const body = article.content || '';
+    const summary = article.summary || '';
+    return readerHtml(stripHtmlTags(body) ? body : summary || body, article.url);
+  }, [article.content, article.summary, article.url]);
+  const [fullHtml, setFullHtml] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [status, setStatus] = useState<'loading' | 'feed' | 'ready'>('ready');
+
+  useEffect(() => {
+    if (!article.url || !/^https?:\/\//i.test(article.url)) return;
+    let active = true;
+    setStatus('loading');
+    // Debounce swipes so we only contact publishers for articles the reader stays on.
+    const timer = window.setTimeout(() => {
+      invoke<[string, string]>('get_rss_article_page', { articleId: article.id })
+        .then(([url, html]) => {
+          if (!active) return;
+          const extracted = extractRssArticle(html, url, feedHtml);
+          setFullHtml(extracted);
+          setStatus(extracted || stripHtmlTags(feedHtml).length > 1000 ? 'ready' : 'feed');
+        })
+        .catch(() => { if (active) setStatus('feed'); });
+    }, 200);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [article.id, article.url, feedHtml, attempt]);
+
+  const body = fullHtml || feedHtml;
   const minSwipeDistance = 50;
   const articleRef = useRef<HTMLElement>(null);
 
@@ -67,7 +97,7 @@ export const RSSArticleReader: React.FC<RSSArticleReaderProps> = ({ article, onC
 
   if (!mounted) return null;
 
-  const readingTime = calculateReadingTime(article.content || article.summary || '');
+  const readingTime = calculateReadingTime(body);
 
   return createPortal(
     <div 
@@ -172,9 +202,14 @@ export const RSSArticleReader: React.FC<RSSArticleReaderProps> = ({ article, onC
                 )}
               </div>
 
-              {article.summary && (
-                <div className="p-4 rounded-2xl border-l-4 border-orange-500/70 bg-orange-500/8 border-y border-r border-orange-500/15 text-xs sm:text-sm text-foreground/90 font-semibold leading-relaxed shadow-xs">
-                  {article.summary}
+              {status !== 'ready' && (
+                <div role="status" className="flex items-center gap-3 text-sm text-muted-foreground">
+                  {status === 'loading' ? 'Loading full article…' : (
+                    <>
+                      {feedHtml ? 'Showing the feed version.' : 'Article unavailable. Open the original to read it.'}
+                      <button className="font-semibold text-primary py-2" onClick={() => setAttempt(n => n + 1)}>Retry</button>
+                    </>
+                  )}
                 </div>
               )}
             </header>
@@ -196,7 +231,7 @@ export const RSSArticleReader: React.FC<RSSArticleReaderProps> = ({ article, onC
                 prose-pre:text-foreground prose-pre:bg-secondary/80 prose-pre:border prose-pre:border-border/60 prose-pre:rounded-2xl prose-pre:p-4 prose-pre:shadow-xs
                 prose-blockquote:border-l-4 prose-blockquote:border-primary/50 prose-blockquote:bg-secondary/30 prose-blockquote:py-1 prose-blockquote:pr-3 prose-blockquote:rounded-r-xl prose-blockquote:text-foreground/80 prose-blockquote:italic
                 prose-table:text-foreground prose-th:text-foreground prose-td:text-foreground/90 prose-th:border-border/60 prose-td:border-border/40"
-              dangerouslySetInnerHTML={{ __html: sanitizeArticleHTML(article.content) }}
+              dangerouslySetInnerHTML={{ __html: body }}
             />
           </div>
         </div>

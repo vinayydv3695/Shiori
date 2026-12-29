@@ -1,3 +1,4 @@
+import type { BookSourceFilter } from '@/hooks/useGlobalSearch';
 import { SourceStatus } from './SourceStatus';
 import { useMemo, useState } from 'react';
 import { Globe, Wrench, AlertCircle, ChevronDown, Check, X } from 'lucide-react';
@@ -31,14 +32,21 @@ const SOURCE_DESCRIPTIONS: Record<string, string> = {
   'annas-archive': 'Multi-Source Shadow Library',
 };
 
+export interface BookScope {
+  value: BookSourceFilter;
+  labels: Record<string, string>;
+  onChange: (source: BookSourceFilter) => void;
+}
+
 interface OnlineSourceSelectorProps {
+  bookScope?: BookScope;
   kind: SourceKind;
   className?: string;
   variant?: "link" | "default" | "destructive" | "outline" | "secondary" | "ghost";
   iconOnly?: boolean;
 }
 
-export function OnlineSourceSelector({ kind, className, variant = "outline", iconOnly = false }: OnlineSourceSelectorProps) {
+export function OnlineSourceSelector({ kind, bookScope, className, variant = "outline", iconOnly = false }: OnlineSourceSelectorProps) {
   const [sheetOpen, setSheetOpen] = useState(false);
   const allSources = useSourceStore((state) => state.sources);
   const primarySourceByKind = useSourceStore((state) => state.primarySourceByKind);
@@ -48,21 +56,23 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
 
   const sources = useMemo(() => {
     return [...allSources]
-      .filter((source) => source.kind === kind && source.id !== 'nyaa');
-  }, [allSources, kind]);
+      .filter((source) => source.kind === kind && source.id !== 'nyaa' && (!bookScope || Object.hasOwn(bookScope.labels, source.id)));
+  }, [allSources, kind, bookScope?.labels]);
 
   const activeSources = useMemo(
     () => sources.filter((source) => source.enabled && source.implemented),
     [sources]
   );
 
-  const primarySource = useMemo(() => {
-    const preferredId = primarySourceByKind[kind];
-    const preferred = activeSources.find((source) => source.id === preferredId);
-    return preferred ?? activeSources[0];
-  }, [activeSources, kind, primarySourceByKind]);
-
-  const sourceLabel = primarySource?.name ?? 'Select source';
+  const selectedId = bookScope?.value ?? primarySourceByKind[kind];
+  const primarySource = activeSources.find(source => source.id === selectedId) ?? (bookScope ? undefined : activeSources[0]);
+  const sourceLabel = primarySource ? (bookScope?.labels[primarySource.id] ?? primarySource.name)
+    : bookScope ? 'All sources' : 'Select source';
+  const choose = (id: string) => {
+    if (bookScope) bookScope.onChange(id as BookSourceFilter);
+    else setPrimarySource(kind, id);
+    setSheetOpen(false);
+  };
 
   // ── Mobile / Android: Fitted Bottom Sheet ──
   if (isMobileLayout) {
@@ -108,7 +118,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                   animate={{ y: 0 }}
                   exit={{ y: "100%" }}
                   transition={{ type: "spring", damping: 28, stiffness: 350 }}
-                  className="fixed bottom-0 inset-x-0 z-[121] flex flex-col rounded-t-[32px] bg-background/95 backdrop-blur-2xl border-t border-border/60 shadow-2xl max-h-[85vh] select-none overflow-hidden"
+                  className="fixed bottom-0 inset-x-0 z-[121] flex flex-col rounded-t-[32px] bg-background border-t border-border/60 shadow-2xl max-h-[85vh] select-none overflow-hidden"
                   style={{
                     paddingBottom: 'max(env(safe-area-inset-bottom, 0px), 16px)',
                   }}
@@ -123,14 +133,14 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                         {kind === 'books' ? 'Book Sources' : 'Manga Sources'}
                       </h2>
                       <p className="text-xs text-muted-foreground font-medium">
-                        {activeSources.length} of {sources.length} sources active
+                        {activeSources.length} of {sources.length} sources available
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSheetOpen(false)}
-                      className="w-8 h-8 rounded-full bg-secondary/80 flex items-center justify-center text-muted-foreground hover:text-foreground active:scale-90 transition-transform cursor-pointer"
-                      aria-label="Close"
+                      aria-label="Close sources"
+                      className="size-[44px] rounded-full bg-secondary/80 flex items-center justify-center text-muted-foreground hover:text-foreground active:scale-90 transition-transform cursor-pointer"
                     >
                       <X className="w-4 h-4" />
                     </button>
@@ -138,22 +148,31 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
 
                   {/* Source List */}
                   <div className="p-4 overflow-y-auto flex flex-col gap-2.5 max-h-[60vh] custom-scrollbar">
+                    {bookScope && (
+                      <button type="button" onClick={() => choose('all')} aria-pressed={!primarySource}
+                        className="flex items-center gap-3 rounded-2xl border border-border/50 bg-card p-4 text-sm font-semibold aria-pressed:border-primary/40 aria-pressed:bg-primary/10 aria-pressed:text-primary">
+                        <Globe size={18} />All sources
+                        {!primarySource && <Check className="ml-auto" size={18} />}
+                      </button>
+                    )}
                     {sources.map((source) => {
                       const isSelected = primarySource?.id === source.id;
                       const isAvailable = source.enabled && source.implemented;
                       const desc = SOURCE_DESCRIPTIONS[source.id] || (source.status === 'planned' ? 'Planned integration' : 'Online Source');
 
                       return (
-                        <div
+                        <button
+                          type="button"
+                          disabled={!isAvailable}
+                          aria-pressed={isSelected}
                           key={source.id}
                           onClick={() => {
                             if (isAvailable) {
-                              setPrimarySource(kind, source.id);
-                              setTimeout(() => setSheetOpen(false), 120);
+                              choose(source.id);
                             }
                           }}
                           className={cn(
-                            "flex items-center justify-between gap-3.5 p-3 rounded-2xl transition-all select-none border",
+                            "flex items-center text-left justify-between gap-3.5 p-3 rounded-2xl transition-all select-none border",
                             isSelected
                               ? "bg-primary/10 border-primary/40 shadow-xs text-primary"
                               : isAvailable
@@ -186,7 +205,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                               </span>
                               {isSelected && (
                                 <span className="px-2 py-0.2 rounded-full text-[9px] font-extrabold uppercase tracking-wider bg-primary/20 text-primary border border-primary/30">
-                                  Active
+                                  Selected
                                 </span>
                               )}
                             </div>
@@ -205,7 +224,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                               <div className="w-6 h-6 rounded-full border-2 border-border/60" />
                             )}
                           </div>
-                        </div>
+                        </button>
                       );
                     })}
 
@@ -269,6 +288,11 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
         <DropdownMenuSeparator className="my-1 bg-border/40" />
 
         <div className="flex flex-col gap-0.5 max-h-[380px] overflow-y-auto custom-scrollbar p-0.5">
+          {bookScope && (
+            <DropdownMenuItem onSelect={() => choose('all')} className="flex justify-between rounded-xl px-3 py-2 font-semibold">
+              All sources{!primarySource && <Check size={16} />}
+            </DropdownMenuItem>
+          )}
           {sources.map((source) => {
             const isSelected = primarySource?.id === source.id;
             const isAvailable = source.enabled && source.implemented;
@@ -278,7 +302,7 @@ export function OnlineSourceSelector({ kind, className, variant = "outline", ico
                 key={source.id}
                 onClick={() => {
                   if (isAvailable) {
-                    setPrimarySource(kind, source.id);
+                    choose(source.id);
                   }
                 }}
                 className={cn(

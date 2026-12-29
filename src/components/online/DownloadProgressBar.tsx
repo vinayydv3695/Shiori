@@ -71,7 +71,7 @@ export function DownloadProgressBar({ bookTitle, progress, onOpen, onClear, onCa
                             ? (progress.reason || 'Paused — resume when ready')
                             : progress.status === 'queued' ? 'Queued…'
                     : isPages
-                      ? (hasTotal ? `Downloading page ${progress.downloaded_bytes} of ${totalBytes}…` : 'Fetching chapter pages…')
+                      ? progress.reason || (hasTotal ? `Downloading page ${progress.downloaded_bytes} of ${totalBytes}…` : 'Fetching chapter pages…')
                       : 'Downloading…'}
             </span>
           </div>

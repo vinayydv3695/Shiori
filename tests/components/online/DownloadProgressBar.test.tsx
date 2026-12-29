@@ -29,6 +29,13 @@ const downloading = (overrides: Partial<DownloadProgress> = {}): DownloadProgres
 });
 
 describe('DownloadProgressBar', () => {
+  it('shows retry feedback while keeping chapter progress', () => {
+    const progress = downloading({ unit: 'pages', downloaded_bytes: 2, total_bytes: 18, reason: 'Retry 1/3 in 2s…' });
+    render(<DownloadProgressBar bookTitle="Chapter" progress={progress} />);
+    expect(screen.getByText('Retry 1/3 in 2s…')).toBeTruthy();
+    expect(screen.getByText(/2 \/ 18 pages/)).toBeTruthy();
+  });
+
   it('renders nothing when progress is undefined', () => {
     const { container } = render(<DownloadProgressBar bookTitle="Some Book" progress={undefined} />);
     expect(container.firstChild).toBeNull();

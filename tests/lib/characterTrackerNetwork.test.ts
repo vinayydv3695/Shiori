@@ -151,6 +151,35 @@ describe('characterTracker Network scanning', () => {
     expect(data.edges[0].sampleQuotes).toHaveLength(3);
   });
 
+  it('recognizes dialogue after honorifics and merges supported name-order variants', async () => {
+    mockPages(
+      '<p>Subaru-kun greeted Emilia‑tan.</p><p>Emilia-san answered Subaru-kun.</p>',
+      '<p>Subaru Natsuki nodded.</p><p>Natsuki Subaru replied.</p><p>Witch Cultists arrived. Witch Cultists waited.</p>',
+    );
+    const data = await scanBookCharacterNetwork(60, 2);
+    expect(data.characters.map(c => [c.name, c.totalMentions])).toEqual([
+      ['Subaru Natsuki', 4], ['Emilia', 2],
+    ]);
+    expect(data.edges).toHaveLength(1);
+    expect(data.edges[0].weight).toBe(2);
+    expect(networkThrough(data, 0).characters.map(c => c.name)).toEqual(['Subaru', 'Emilia']);
+    const early = await scanBookCharacterNetwork(60, 2, undefined, '', undefined, false, {
+      chapter: 1, prefix: '<p>Emilia-tan nodded.</p>',
+    });
+    expect(JSON.stringify(early)).not.toContain('Natsuki');
+  });
+
+  it('keeps reversed names separate when they share a scene or lack honorific evidence', async () => {
+    mockPages(
+      '<p>Akira-san said hello.</p><p>Akira smiled.</p><p>Akira Sato greeted Sato Akira.</p>' +
+      '<p>James Dean spoke.</p><p>Dean James replied.</p><p>James said yes.</p><p>Dean nodded.</p>',
+    );
+    const data = await scanBookCharacterNetwork(61, 1);
+    expect(data.characters.map(c => c.name)).toEqual(expect.arrayContaining([
+      'Akira Sato', 'Sato Akira', 'James Dean', 'Dean James',
+    ]));
+  });
+
   it('reads past chapter 30 and reindexes a changed book', async () => {
     mockPages(...Array(30).fill(''), '<p>Sam said hello.</p><p>Sam waved.</p>');
     const data = await scanBookCharacterNetwork(7, 31, undefined, 'v1');

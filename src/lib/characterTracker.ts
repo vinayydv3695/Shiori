@@ -445,6 +445,7 @@ const NON_CHARACTER_NOUNS = new Set([
   'vanity',
   'vainglory',
   'melancholy',
+  'witch cultists',
   'cor leonis',
   'al shamak',
   'minya',
@@ -548,7 +549,7 @@ function extractCleanSentence(text: string, matchIndex: number, matchLength: num
 
 // Keep internal apostrophes, accents and hyphens. A token cannot start inside
 // a longer word, even if that word contains a capital letter.
-const WORD = /[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*/gu;
+const WORD = /[\p{L}\p{M}]+(?:[-‐‑’'][\p{L}\p{M}]+)*/gu;
 const PROPER = /^\p{Lu}[\p{L}\p{M}]+(?:[-’'][\p{L}\p{M}]+)*$/u;
 const TITLE =
   /^(Mr|Mrs|Ms|Miss|Madame|Dr|Doctor|Lord|Lady|Sir|Captain|Professor|Father|Prince|Princess|King|Queen|Duke|Duchess)$/;
@@ -558,7 +559,8 @@ const INTRO =
   /\b(?:said|asked|replied|answered|cried|whispered|shouted|exclaimed|named|known as|called|greeted|met|told|dear|addressed|consulted)\s+$/i;
 const keyOf = (s: string) => s.replace(/’/g, "'").replace(/\./g, '').toLowerCase();
 const compact = (s: string) => s.replace(/\s+/g, ' ').trim();
-const bare = (s: string) => s.replace(/[’']s$/i, '').replace(/-(?:san|sama|tan|kun|chan|dono|senpai)$/u, '');
+const HONORIFIC = /[-‐‑](?:san|sama|tan|kun|chan|dono|senpai|sensei)$/iu;
+const bare = (s: string) => s.replace(/[’']s$/i, '').replace(HONORIFIC, '');
 
 function validWord(s: string) {
   const lower = s.toLowerCase();
@@ -581,6 +583,7 @@ type Candidate = {
   cues: number;
   locations: number;
   titled: boolean;
+  honorific: boolean;
   parts: string[];
 };
 
@@ -695,7 +698,11 @@ function indexText(text: string, candidates: Map<string, Candidate>, lower: Map<
     )
       continue;
     const before = text.slice(Math.max(0, start - 48), start);
-    const after = text.slice(end, end + 42);
+    // Keep the canonical span suffix-free, but read dialogue cues after the
+    // suffix. Leave possessives in place for cues such as “Rem-san’s voice”.
+    const suffix = tokens[i][0].replace(/[’']s$/i, '').match(HONORIFIC)?.[0];
+    const cueStart = end + (suffix?.length ?? 0);
+    const after = text.slice(cueStart, cueStart + 42);
     const location = /\b(?:in|into|from|near|towards|through|at|to|of|city called|town called)\s+$/i.test(
       before,
     );
@@ -718,8 +725,10 @@ function indexText(text: string, candidates: Map<string, Candidate>, lower: Map<
       cues: 0,
       locations: 0,
       titled,
+      honorific: false,
       parts: key.split(' ').slice(titled ? 1 : 0),
     };
+    entry.honorific ||= !!suffix;
     entry.count++;
     if (
       /\b(?:in|into|from|near|towards|through|at|visit|visited|across|outside|city called|town called)\s+$/i.test(
@@ -734,7 +743,7 @@ function indexText(text: string, candidates: Map<string, Candidate>, lower: Map<
   return hits;
 }
 
-function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, number>) {
+function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, number>, passages: Passage[]) {
   const owners = new Map<string, Set<string>>();
   const names = new Map<string, string>();
   function own(token: string, name: string) {
@@ -766,6 +775,40 @@ function resolveNames(candidates: Map<string, Candidate>, lower: Map<string, num
     if (base) names.set(c.parts.join(' '), name);
     own(first, name);
     own(last, name);
+  }
+  // Translations sometimes switch given/family order. Require a supported
+  // short Japanese form and both full forms, and reject ambiguous families
+  // or two people mentioned together. Keep the earliest spelling.
+  const reversals = new Map<string, string>();
+  for (const key of names.keys()) {
+    const { parts, titled } = candidates.get(key)!;
+    if (titled || parts.length !== 2 || parts[0] === parts[1]) continue;
+    const reverse = parts[1] + ' ' + parts[0];
+    const other = names.get(reverse);
+    if (!other || reversals.has(reverse) || !parts.every(p => owners.get(p)?.size === 2)) continue;
+    if (!parts.some(p => {
+      const solo = candidates.get(p);
+      return solo?.honorific && qualified(p, solo);
+    })) continue;
+    reversals.set(key, reverse);
+  }
+  if (reversals.size) {
+    for (const { hits } of passages) {
+      if (!reversals.size) break;
+      let keys: Set<string> | undefined;
+      for (const { key } of hits) {
+        const reverse = reversals.get(key);
+        if (!reverse) continue;
+        keys ??= new Set(hits.map(hit => hit.key));
+        if (keys.has(reverse)) reversals.delete(key);
+      }
+    }
+    for (const [key, reverse] of reversals) {
+      const name = names.get(key)!;
+      const other = names.get(reverse)!;
+      names.set(reverse, name);
+      for (const p of candidates.get(key)!.parts) owners.get(p)!.delete(other);
+    }
   }
   const titles = new Map<string, number>();
   const maleTitles = new Set<string>();
@@ -894,7 +937,7 @@ export function charactersInExcerpt(html: string): TrackedCharacter[] {
   const passages = paragraphs(html).map((text, offset) => ({
     chapter: 0, offset, text, hits: indexText(text, candidates, lower),
   }));
-  return buildNetwork(passages, resolveNames(candidates, lower)).characters;
+  return buildNetwork(passages, resolveNames(candidates, lower, passages)).characters;
 }
 
 export function networkThrough(data: CharacterNetworkData, chapter: number): CharacterNetworkData {
@@ -973,13 +1016,13 @@ export async function scanBookCharacterNetwork(
   // Scope name resolution itself, not just the visible graph, to read text.
   if (boundary) chapterCount = Math.min(chapterCount, boundary.chapter + Number(!!boundary.prefix));
   const signature = JSON.stringify([chapterCount, revision, boundary?.chapter]);
-  const key = 'shiori-char-network-v16-' + bookId;
+  const key = 'shiori-char-network-v17-' + bookId;
   signal?.throwIfAborted();
   if (!refresh && !boundary?.prefix) {
     let cached = memory.get(bookId);
     if (cached?.signature !== signature) {
       try {
-        localStorage.removeItem('shiori-char-network-v15-' + bookId);
+        localStorage.removeItem('shiori-char-network-v16-' + bookId);
         cached = JSON.parse(localStorage.getItem(key) ?? 'null');
       } catch {
         /* Storage may be unavailable. */
@@ -1040,7 +1083,7 @@ export async function scanBookCharacterNetwork(
     onProgress?.(Math.round((90 * (chapter + 1)) / chapterCount));
   }
   signal?.throwIfAborted();
-  const data = { ...buildNetwork(passages, resolveNames(candidates, lower)), chapterCount, skippedChapters };
+  const data = { ...buildNetwork(passages, resolveNames(candidates, lower, passages)), chapterCount, skippedChapters };
   if (!skippedChapters.length && !boundary?.prefix) {
     if (memory.size >= 4) memory.delete(memory.keys().next().value!);
     memory.set(bookId, { signature, data });

@@ -19,9 +19,9 @@ const GENRES = [
 const TYPES = ['Manga', 'One-Shot', 'Doujinshi', 'Novel', 'Manhwa', 'Manhua'];
 const MODES = [
   { id: 'popular', label: 'Popular' },
-  { id: 'Newest', label: 'Newest' },
-  { id: 'Updated', label: 'Updated' },
-  { id: 'Added', label: 'Added' }
+  { id: 'recent', label: 'Recently added' },
+  { id: 'latest', label: 'Updated' },
+  { id: 'top-rated', label: 'Top rated' }
 ];
 
 interface MobileFilterSheetProps {
@@ -30,6 +30,7 @@ interface MobileFilterSheetProps {
   activeGenres: string[];
   activeTypes: string[];
   activeMode: string;
+  browsingFromSearch?: boolean;
   onApply: (genres: string[], types: string[], mode: string) => void;
   onRandomClick?: () => void;
 }
@@ -40,6 +41,7 @@ export function MobileFilterSheet({
   activeGenres: initialGenres,
   activeTypes: initialTypes,
   activeMode: initialMode,
+  browsingFromSearch,
   onApply,
   onRandomClick
 }: MobileFilterSheetProps) {
@@ -56,7 +58,7 @@ export function MobileFilterSheet({
   const handleReset = () => {
     setGenres([]);
     setTypes([]);
-    setMode('popular');
+    setMode('');
   };
 
   const handleApply = () => {
@@ -83,9 +85,9 @@ export function MobileFilterSheet({
         <div className="flex items-center justify-between px-6 py-4 border-b border-border/50 shrink-0 bg-secondary/30">
           <div className="flex items-center gap-2">
             <h2 className="text-lg font-extrabold text-foreground tracking-tight">Filter Manga</h2>
-            {(genres.length > 0 || types.length > 0 || mode !== 'popular') && (
+            {(genres.length > 0 || types.length > 0 || mode !== '') && (
               <span className="bg-primary/20 text-primary text-xs font-bold px-2.5 py-0.5 rounded-full">
-                {genres.length + types.length + (mode !== 'popular' ? 1 : 0)} active
+                {genres.length + types.length + (mode !== '' ? 1 : 0)} active
               </span>
             )}
           </div>
@@ -99,6 +101,9 @@ export function MobileFilterSheet({
           </div>
         </div>
         
+        {browsingFromSearch && (
+          <p className="px-5 pt-3 text-sm text-muted-foreground">Applying filters replaces your search with a filtered catalogue.</p>
+        )}
         {/* Body */}
         <ScrollArea className="flex-1 p-6 overflow-y-auto">
           <div className="space-y-6">
@@ -146,7 +151,8 @@ export function MobileFilterSheet({
                     <button
                       key={m.id}
                       type="button"
-                      onClick={() => setMode(m.id)}
+                      aria-pressed={isSelected}
+                      onClick={() => setMode(isSelected ? '' : m.id)}
                       className={cn(
                         "flex items-center justify-between p-3 rounded-xl text-xs font-extrabold transition-all border",
                         isSelected 

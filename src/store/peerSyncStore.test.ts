@@ -65,6 +65,29 @@ describe('usePeerSyncStore', () => {
     expect(usePeerSyncStore.getState().isScanning).toBe(false);
   });
 
+  it('waits for an active discovery scan when a saved address fails', async () => {
+    const savedHost = { ip: '192.168.1.5', port: 8081, token: 'saved', name: 'My PC' };
+    const moved = { name: 'My_PC', ip: '192.168.1.9', port: 8081 };
+    usePeerSyncStore.setState({ savedHost });
+    let finish!: (devices: typeof moved[]) => void;
+    vi.mocked(SyncClient.scanForCompanions).mockImplementationOnce(
+      () => new Promise(resolve => { finish = resolve; }),
+    );
+    vi.mocked(SyncClient.syncWithCompanion).mockRejectedValueOnce('Cannot reach desktop').mockResolvedValueOnce({
+      host_device_name: 'My PC', received_books: 0, sent_books: 0, received_sessions: 0,
+      sent_sessions: 0, timestamp: '2026-12-01T12:00:00Z', message: '',
+    });
+    const { scanDevices, autoResumeSync } = usePeerSyncStore.getState();
+    const scan = scanDevices();
+    const reconnect = autoResumeSync();
+    await Promise.resolve();
+    finish([moved]);
+    await Promise.all([scan, reconnect]);
+    expect(SyncClient.scanForCompanions).toHaveBeenCalledOnce();
+    expect(SyncClient.syncWithCompanion).toHaveBeenLastCalledWith(moved.ip, moved.port, 'saved');
+    expect(usePeerSyncStore.getState().savedHost?.ip).toBe(moved.ip);
+  });
+
   it('performs sync and persists host info', async () => {
     const mockSummary = {
       sent_books: 2,

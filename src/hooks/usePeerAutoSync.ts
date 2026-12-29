@@ -8,11 +8,22 @@ export function usePeerAutoSync() {
     let mounted = true;
     let lastBackupDay = '';
     let timer: ReturnType<typeof setTimeout>;
+    let running = false;
+    let pending = false;
+    const idle = () => mounted && document.visibilityState === 'visible'
+      && useReaderStore.getState().currentBookId == null;
+
     const schedule = (delay = 1500) => {
       clearTimeout(timer);
+      if (!idle()) return; // Reader close and visibility changes wake us up.
+      if (running) {
+        pending = true;
+        return;
+      }
       timer = setTimeout(async () => {
-        if (document.visibilityState !== 'visible') return;
-        if (useReaderStore.getState().currentBookId == null) {
+        if (!idle()) return;
+        running = true;
+        try {
           // Keep local recovery available even when network sync is disabled.
           const day = new Date().toDateString();
           if (lastBackupDay !== day) {
@@ -20,16 +31,22 @@ export function usePeerAutoSync() {
               const backups = await SyncClient.ensureBackup();
               if (backups.length) lastBackupDay = day;
             } catch {
-              // A failed backup is retried independently of network connectivity.
+              // Retry on the next idle cycle.
             }
           }
-          if (mounted && navigator.onLine !== false && document.visibilityState === 'visible'
-            && useReaderStore.getState().currentBookId == null) {
+          if (idle() && navigator.onLine !== false) {
+            // Changes during backup are covered by the sync about to start.
+            pending = false;
             await usePeerSyncStore.getState().autoResumeSync();
           }
+        } finally {
+          running = false;
+          const { retryAt } = usePeerSyncStore.getState();
+          const wait = retryAt - Date.now();
+          // Do not overwrite a reader-close or reconnect during an in-flight sync.
+          schedule(pending ? 1500 : wait > 0 ? wait : 120_000);
+          pending = false;
         }
-        const { retryAt } = usePeerSyncStore.getState();
-        if (mounted) schedule(retryAt > Date.now() ? retryAt - Date.now() : 120_000);
       }, delay);
     };
     void usePeerSyncStore.getState().initStore().then(() => {

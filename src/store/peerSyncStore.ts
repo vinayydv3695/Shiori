@@ -34,6 +34,9 @@ interface PeerSyncState {
   checkServerStatus: () => Promise<boolean>;
 }
 
+// Pairing and automatic reconnection share a single multicast scan.
+let activeScan: Promise<CompanionInstance[]> | null = null;
+
 export const usePeerSyncStore = create<PeerSyncState>((set, get) => ({
   lastError: null,
   failures: 0,
@@ -87,24 +90,29 @@ export const usePeerSyncStore = create<PeerSyncState>((set, get) => ({
     }
   },
 
-  scanDevices: async () => {
-    if (get().isScanning) return get().discoveredDevices;
+  scanDevices: () => {
+    if (activeScan) return activeScan;
     const discovery = (window as Window & {
       ShioriDiscovery?: { setScanning: (active: boolean) => void };
     }).ShioriDiscovery;
+    activeScan = Promise.resolve().then(async () => {
+      try {
+        discovery?.setScanning(true);
+        const devices = await SyncClient.scanForCompanions();
+        set({ discoveredDevices: devices });
+        return devices;
+      } catch (e) {
+        console.error('Failed to scan for companion devices:', e);
+        set({ discoveredDevices: [] });
+        return [];
+      } finally {
+        activeScan = null;
+        set({ isScanning: false });
+        discovery?.setScanning(false);
+      }
+    });
     set({ isScanning: true });
-    try {
-      discovery?.setScanning(true);
-      const devices = await SyncClient.scanForCompanions();
-      set({ discoveredDevices: devices });
-      return devices;
-    } catch (e) {
-      console.error('Failed to scan for companion devices:', e);
-      return [];
-    } finally {
-      set({ isScanning: false });
-      discovery?.setScanning(false);
-    }
+    return activeScan;
   },
 
   forgetHost: async () => {
@@ -163,6 +171,8 @@ export const usePeerSyncStore = create<PeerSyncState>((set, get) => ({
       localStorage.setItem('sync_host_token', token);
       if (hostInfo.name) {
         localStorage.setItem('sync_host_name', hostInfo.name);
+      } else {
+        localStorage.removeItem('sync_host_name');
       }
       localStorage.setItem('sync_last_synced_at', summary.timestamp);
 

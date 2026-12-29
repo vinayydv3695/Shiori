@@ -22,10 +22,9 @@ import { cn } from '@/lib/utils';
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSearch: () => void;
 }
 
-export function AdvancedOnlineSearchDialog({ open, onOpenChange, onSearch }: Props) {
+export function AdvancedOnlineSearchDialog({ open, onOpenChange }: Props) {
   const filters = useOnlineSearchStore(state => state.filters['online-books']);
   const setFilters = useOnlineSearchStore(state => state.setFilters);
 
@@ -47,16 +46,17 @@ export function AdvancedOnlineSearchDialog({ open, onOpenChange, onSearch }: Pro
   };
 
   const handleApply = () => {
-    setFilters('online-books', localFilters);
+    const active = Object.entries(localFilters).filter(([key, value]) =>
+      value != null && String(value).trim() && !(value === 'any' && (key === 'category' || key === 'format'))
+    );
+    setFilters('online-books', Object.fromEntries(active));
     onOpenChange(false);
-    onSearch();
   };
 
   const handleClear = () => {
     setLocalFilters({});
     setFilters('online-books', {});
     onOpenChange(false);
-    onSearch();
   };
 
   return (

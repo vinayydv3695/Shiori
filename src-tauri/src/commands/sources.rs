@@ -266,7 +266,12 @@ pub async fn plugin_get_chapters(
     let source = get_enabled_source(&state, &source_id).await?;
     let cache = state.source_response_cache.clone();
     let disk = state.source_disk_cache.clone();
-    let key = format!("{}|chapters|{}", source_id, content_id);
+    // Pre-1.0.54 ToonTop entries cache only the 50-chapter title preview.
+    let key = if source_id == "toontop" {
+        format!("toontop|chapters-v2|{content_id}")
+    } else {
+        format!("{source_id}|chapters|{content_id}")
+    };
 
     cache
         .get_or_fetch(&key, CHAPTERS_CACHE_TTL, async {

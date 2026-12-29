@@ -56,6 +56,56 @@ fn parse_items(value: &Value) -> Result<Vec<SearchResult>> {
     Ok(results)
 }
 
+// The title page embeds only the latest 50. The chapter picker loads the
+// complete list by title ID, with cv identifying the current catalog revision.
+fn chapter_list_url(manga: &Value) -> Result<Option<String>> {
+    let count = manga["stats"]["chaptersCount"].as_u64();
+    if let Some(rows) = manga["chapters"].as_array() {
+        if count.map_or(rows.len() < 50, |n| n <= rows.len() as u64) {
+            return Ok(None);
+        }
+    }
+    let id = manga["id"]
+        .as_str()
+        .filter(|v| {
+            !v.is_empty()
+                && v.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        .ok_or_else(parser_error)?;
+    let mut url = format!("https://api.toontop.io/titles/{id}/chapters");
+    if let Some(cv) = manga["cv"].as_u64() {
+        url.push_str(&format!("?cv={cv}"));
+    }
+    Ok(Some(url))
+}
+
+fn parse_chapters(value: &Value, content_id: &str) -> Result<Vec<Chapter>> {
+    let items = value.as_array().ok_or_else(parser_error)?;
+    let mut chapters = Vec::with_capacity(items.len());
+    let mut seen = std::collections::HashSet::new();
+    for item in items {
+        let id = ToonTopSource::sanitize_path_id(item["url"].as_str().ok_or_else(parser_error)?)?;
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        chapters.push(Chapter {
+            id,
+            title: item["name"].as_str().ok_or_else(parser_error)?.to_owned(),
+            number: item["number"].as_f64().unwrap_or(0.0) as f32,
+            volume: None,
+            uploaded_at: item["updated_at"]
+                .as_str()
+                .or_else(|| item["updatedAt"].as_str())
+                .map(str::to_owned),
+            source_id: "toontop".into(),
+            content_id: content_id.to_owned(),
+        });
+    }
+    chapters.sort_by(|a, b| b.number.total_cmp(&a.number));
+    Ok(chapters)
+}
+
 fn parse_pages(chapter: &Value) -> Result<Vec<Page>> {
     // Current chapters use pages[].url. Older ones used images[] strings.
     let rows = ["pages", "images"]
@@ -99,7 +149,10 @@ impl ToonTopSource {
         let parsed = reqwest::Url::parse(url)
             .map_err(|e| ShioriError::Validation(format!("Invalid ToonTop URL: {e}")))?;
         let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if !matches!(host.as_str(), "toontop.io" | "www.toontop.io") {
+        if !matches!(
+            host.as_str(),
+            "toontop.io" | "www.toontop.io" | "api.toontop.io"
+        ) {
             return Err(ShioriError::Validation(format!(
                 "Blocked URL outside toontop.io: {}",
                 host
@@ -149,7 +202,7 @@ impl ToonTopSource {
         Ok((status, text))
     }
 
-    async fn fetch(&self, url: &str) -> Result<Value> {
+    async fn fetch_text(&self, url: &str) -> Result<String> {
         let (status, text) = self.fetch_html(url).await?;
         if let Some(err) = challenge::detect_challenge(status, &text) {
             return Err(ShioriError::Source(err));
@@ -160,7 +213,11 @@ impl ToonTopSource {
                 status, url
             )));
         }
-        extract_next_data(&text)
+        Ok(text)
+    }
+
+    async fn fetch(&self, url: &str) -> Result<Value> {
+        extract_next_data(&self.fetch_text(url).await?)
     }
 }
 
@@ -240,39 +297,22 @@ impl Source for ToonTopSource {
         let safe_id = Self::sanitize_path_id(content_id)?;
         let url = format!("{}/{}", BASE_URL, safe_id);
         let data = self.fetch(&url).await?;
-        let mut chapters = Vec::new();
-
-        let items = data["props"]["pageProps"]["initialManga"]["chapters"]
-            .as_array()
-            .ok_or_else(parser_error)?;
-        for item in items {
-            if let (Some(url_path), Some(name)) = (item["url"].as_str(), item["name"].as_str()) {
-                // e.g. /playing-on-hard-mode/chapter-20
-                let mut id = url_path.to_string();
-                if id.starts_with('/') {
-                    id = id[1..].to_string();
-                }
-                let number = item["number"].as_f64().unwrap_or(0.0);
-                chapters.push(Chapter {
-                    id,
-                    title: name.to_string(),
-                    number: number as f32, // Extract number from JSON directly
-                    volume: None,
-                    uploaded_at: item["updatedAt"].as_str().map(|s| s.to_string()),
-                    source_id: "toontop".into(),
-                    content_id: content_id.to_string(),
-                });
-            }
+        let manga = &data["props"]["pageProps"]["initialManga"];
+        let Some(endpoint) = chapter_list_url(manga)? else {
+            return parse_chapters(&manga["chapters"], content_id);
+        };
+        let body = self.fetch_text(&endpoint).await?;
+        let response: Value = serde_json::from_str(&body).map_err(|_| parser_error())?;
+        let chapters = parse_chapters(&response["data"]["chapters"], content_id)?;
+        if chapters.len() < manga["chapters"].as_array().map_or(0, Vec::len)
+            || manga["stats"]["chaptersCount"]
+                .as_u64()
+                .is_some_and(|n| n > chapters.len() as u64)
+        {
+            return Err(ShioriError::Other(
+                "ToonTop returned an incomplete chapter list. Please refresh.".into(),
+            ));
         }
-        if !items.is_empty() && chapters.is_empty() {
-            return Err(parser_error());
-        }
-
-        chapters.sort_by(|a, b| {
-            b.number
-                .partial_cmp(&a.number)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }); // ensure descending order if needed
         Ok(chapters)
     }
 
@@ -305,6 +345,56 @@ impl Source for ToonTopSource {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn chapter_list_uses_title_id_only_for_incomplete_previews() {
+        let mut manga =
+            json!({"id":"abc123", "cv":42, "chapters":vec![0; 50], "stats":{"chaptersCount":105}});
+        assert_eq!(
+            chapter_list_url(&manga).unwrap().as_deref(),
+            Some("https://api.toontop.io/titles/abc123/chapters?cv=42")
+        );
+        manga["stats"]["chaptersCount"] = json!(50);
+        assert!(chapter_list_url(&manga).unwrap().is_none());
+        manga["stats"] = Value::Null;
+        assert!(chapter_list_url(&manga).unwrap().is_some());
+        manga["id"] = json!("../other");
+        assert!(chapter_list_url(&manga).is_err());
+        assert!(chapter_list_url(&json!({"chapters":[]})).unwrap().is_none());
+    }
+
+    #[test]
+    fn full_list_preserves_older_chapters_and_dates() {
+        let mut rows: Vec<_> = (1..=1209)
+            .map(|n| {
+                json!({
+                    "url":format!("/titles/sample/c-{n}"), "name":format!("Chapter {n}"),
+                    "number":n, "updated_at":"today"
+                })
+            })
+            .collect();
+        rows.push(rows[0].clone());
+        let list = parse_chapters(&Value::Array(rows), "titles/sample").unwrap();
+        assert_eq!(list.len(), 1209);
+        assert_eq!(list[0].number, 1209.0);
+        assert_eq!(list[1208].id, "titles/sample/c-1");
+        assert_eq!(list[1208].uploaded_at.as_deref(), Some("today"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live ToonTop access"]
+    async fn live_long_series_includes_chapter_one() {
+        let source = ToonTopSource::new().unwrap();
+        for (slug, minimum) in [
+            ("titles/9Yr0Xn2M-my-master-is-a-backseat-gamer", 105),
+            ("titles/VYPl53Yz-one-piece", 1209),
+        ] {
+            let list = source.get_chapters(slug).await.unwrap();
+            println!("{slug}: {} chapters", list.len());
+            assert!(list.len() >= minimum);
+            assert!(list.iter().any(|c| c.number == 1.0));
+        }
+    }
 
     #[test]
     fn current_and_legacy_reader_shapes_preserve_order() {

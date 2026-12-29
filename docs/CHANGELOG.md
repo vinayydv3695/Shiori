@@ -1,3 +1,16 @@
+# Release Notes (v1.0.54)
+
+## Online books and manga
+
+- Search, source selection and filters now share a simpler layout across Books and Manga.
+- ToonTop now loads the full chapter list for long series, including chapters older than the latest 50.
+- Interrupted manga downloads retry up to three times and reuse pages already saved. The queue shows when the next attempt starts.
+
+## Characters and sync
+
+- Character tracking recognizes more names with Japanese honorifics and accounts for changes in name order.
+- Automatic peer sync waits until you leave the reader and avoids overlapping sync attempts.
+
 # Release Notes (v1.0.53)
 
 ## RSS reader

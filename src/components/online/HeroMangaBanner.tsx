@@ -15,15 +15,17 @@ interface HeroMangaBannerProps {
 
 export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'generic' }: HeroMangaBannerProps) {
   const [currentIndex, setCurrentIndex] = useState(0);
+  const slideCount = Math.min(items.length, 5);
+  useEffect(() => { setCurrentIndex(0); }, [sourceId, slideCount]);
 
   // Auto rotate every 8 seconds
   useEffect(() => {
-    if (!items || items.length <= 1) return;
+    if (slideCount <= 1) return;
     const interval = setInterval(() => {
-      setCurrentIndex((prev) => (prev + 1) % Math.min(items.length, 5));
+      setCurrentIndex((prev) => (prev + 1) % slideCount);
     }, 8000);
     return () => clearInterval(interval);
-  }, [items]);
+  }, [slideCount, sourceId]);
 
   if (loading) {
     return (
@@ -38,8 +40,6 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
 
   const current = items[currentIndex] || items[0];
   const cover = current?.coverUrl ? getProxyUrl(sourceId, current.coverUrl) : null;
-
-  const slideCount = Math.min(items.length, 5);
 
   const mobileHeroCard = (
     <div className={cn(
@@ -66,7 +66,7 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
         {cover && (
           <div
             onClick={() => onReadClick?.(current)}
-            className="flex-shrink-0 w-[104px] h-[156px] rounded-xl overflow-hidden shadow-xl border border-white/15 bg-muted/40 cursor-pointer active:scale-[0.98] transition-transform"
+            className="flex-shrink-0 w-[clamp(84px,28vw,104px)] aspect-[2/3] rounded-xl overflow-hidden shadow-xl border border-white/15 bg-muted/40 cursor-pointer active:scale-[0.98] transition-transform"
           >
             <img
               src={cover}
@@ -77,15 +77,46 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
         )}
 
         <div className="flex-1 min-w-0 h-full py-1 flex flex-col justify-between">
-          {/* Top badge */}
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/30 text-[10px] font-extrabold tracking-wider uppercase shrink-0">
-              Spotlight
-            </span>
-            <span className="text-[11px] font-semibold text-muted-foreground tabular-nums truncate">
-              {currentIndex + 1} / {slideCount}
-            </span>
-          </div>
+            {slideCount > 1 && (
+              <div className="flex items-center justify-between gap-1 max-w-[210px]">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCurrentIndex((prev) => (prev - 1 + slideCount) % slideCount);
+                  }}
+                  className="size-[36px] shrink-0 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
+                  aria-label="Previous featured manga"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <div className="flex items-center justify-center min-w-0">
+                  {items.slice(0, 5).map((_, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      onClick={() => setCurrentIndex(i)}
+                      className={cn(
+                        "h-8 w-[16px] min-w-0 grid place-items-center after:rounded-full after:size-1.5 after:bg-current",
+                        i === currentIndex ? "text-primary after:w-3" : "text-muted-foreground/35"
+                      )}
+                      aria-label={`Go to slide ${i + 1}`}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCurrentIndex((prev) => (prev + 1) % slideCount);
+                  }}
+                  className="size-[36px] shrink-0 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
+                  aria-label="Next featured manga"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
           {/* Title & Subtitle */}
           <div className="space-y-1 min-w-0">
@@ -99,57 +130,18 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
             )}
           </div>
 
-          {/* Bottom Row: Compact Read Now + Dots */}
+          {/* Reading action */}
           <div className="flex items-center justify-between gap-2">
             <Button
               size="sm"
-              className="h-9 min-h-0 min-w-0 px-4 rounded-full max-md:rounded-full font-bold gap-1.5 shadow-md shadow-primary/25 active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90 text-xs cursor-pointer shrink-0"
+              className="h-[44px] min-w-0 px-4 rounded-full max-md:rounded-full font-bold gap-1.5 shadow-md shadow-primary/25 active:scale-95 bg-primary text-primary-foreground hover:bg-primary/90 text-xs cursor-pointer shrink-0"
               onClick={() => onReadClick?.(current)}
             >
               <IconBookOpen size={14} />
               Read Now
             </Button>
 
-            {slideCount > 1 && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCurrentIndex((prev) => (prev - 1 + slideCount) % slideCount);
-                  }}
-                  className="w-7 h-7 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
-                  aria-label="Previous featured manga"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <div className="flex items-center gap-1 px-1.5 py-1 rounded-full bg-card/65 border border-border/40">
-                  {items.slice(0, 5).map((_, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => setCurrentIndex(i)}
-                      className={cn(
-                        "h-1.5 rounded-full transition-all duration-300 cursor-pointer",
-                        i === currentIndex ? "w-3.5 bg-primary" : "w-1.5 bg-muted-foreground/35"
-                      )}
-                      aria-label={`Go to slide ${i + 1}`}
-                    />
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCurrentIndex((prev) => (prev + 1) % slideCount);
-                  }}
-                  className="w-7 h-7 rounded-full bg-card/75 border border-border/50 flex items-center justify-center text-foreground/85 active:scale-90 transition-transform"
-                  aria-label="Next featured manga"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+
           </div>
         </div>
       </div>
@@ -279,7 +271,7 @@ export function HeroMangaBanner({ items, loading, onReadClick, sourceId = 'gener
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setCurrentIndex((prev) => (prev + 1) % Math.min(items.length, 5));
+                setCurrentIndex((prev) => (prev + 1) % slideCount);
               }}
               className="w-8 h-8 rounded-full bg-card/85 hover:bg-card border border-border/50 backdrop-blur-md flex items-center justify-center text-foreground transition-all active:scale-90 shadow-xs cursor-pointer"
               aria-label="Next featured manga"

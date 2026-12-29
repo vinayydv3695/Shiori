@@ -4,7 +4,7 @@ import { canSkipBrowseFailure, needsCfVerification } from "./browseFailure";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cn } from "@/lib/utils";
-import { BookOpen, Loader2, Download, ArrowRight, Search, Filter, X, Flame, Clock, Trophy, Compass, Shield, ExternalLink } from "lucide-react";
+import { BookOpen, Loader2, Download, ArrowRight, X, Flame, Clock, Trophy, Compass, Shield, ExternalLink } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useInView } from "react-intersection-observer";
 import {
@@ -23,8 +23,7 @@ import { useSourceStore } from "@/store/sourceStore";
 import { useSourceHealthStore } from "@/store/sourceHealthStore";
 import { useOnlineSearchStore } from "@/store/onlineSearchStore";
 import { OnlineSearchHeader } from "./OnlineSearchHeader";
-import { OnlineSourceSelector } from "./OnlineSourceSelector";
-import { DownloadsButton, useDownloadQueueUI } from "./DownloadQueuePanel";
+import { useDownloadQueueUI } from "./DownloadQueuePanel";
 import {
   pluginApi,
   type Chapter as PluginChapter,
@@ -57,6 +56,7 @@ import { listen } from "@tauri-apps/api/event";
 import { MobileFilterSheet } from "./MobileFilterSheet";
 import { openExternal } from "@/lib/externalLinks";
 import { isAndroid, isTauri } from "@/lib/tauri";
+import { cancelChapterRetry, downloadChapterWithRetry } from "@/lib/mangaChapterRetry";
 import { useOnlineDownloadStore } from "@/store/onlineDownloadStore";
 import { MangaDownloadDock } from "./MangaDownloadDock";
 import { MangaDownloadOptionsDialog } from "./MangaDownloadOptionsDialog";
@@ -1486,6 +1486,7 @@ export function OnlineMangaView() {
       setChapterDownloadStatus(prev => ({ ...prev, [chapterId]: 'cancelled' }));
       return;
     }
+    cancelChapterRetry(chapterId);
     try {
       await api.cancelMangaChapterDownload(chapterId);
     } catch {
@@ -1577,12 +1578,19 @@ export function OnlineMangaView() {
             ...prev,
             [ch.id]: "downloading",
           }));
-          const cbzPath = await invoke<string>("download_manga_chapter_as_cbz", {
-            sourceId: effectiveSourceId,
-            mangaTitle: mangaTitle,
-            chapterId: ch.id,
-            chapterTitle: uniqueChapterTitle,
-          });
+          const cbzPath = await downloadChapterWithRetry(
+            ch.id,
+            () => invoke<string>("download_manga_chapter_as_cbz", {
+              sourceId: effectiveSourceId,
+              mangaTitle,
+              chapterId: ch.id,
+              chapterTitle: uniqueChapterTitle,
+            }),
+            (reason) => {
+              const current = useOnlineDownloadStore.getState().downloads[ch.id];
+              if (current?.status === 'downloading') queue.setDownload(ch.id, { ...current, reason });
+            },
+          );
           byPath.set(cbzPath, ch.id);
           useOnlineDownloadStore.getState().setDownload(ch.id, {
             ...useOnlineDownloadStore.getState().downloads[ch.id],
@@ -1972,105 +1980,34 @@ export function OnlineMangaView() {
           </motion.div>
         </DialogContent>
       </Dialog>
-      {/* ── Mobile Search Header ── */}
-      <div className="md:hidden">
-        <OnlineSearchHeader
-          kind="manga"
-          title="Online Manga"
-          subtitle="Search and explore manga from online providers"
-          searchValue={searchQuery}
-          loading={displayLoading}
-          disabled={!hasEnabledMangaSource}
-          disabledMessage="No active manga source. Enable MangaDex in Settings → Online Sources."
-          onSearchValueChange={scheduleSearch}
-          onSubmit={() => {
-            const q = searchQuery.trim();
-            if (!q) return;
-            void handleSearch(1, q);
+      {mobileFilterOpen && (
+        <MobileFilterSheet
+          open
+          onOpenChange={setMobileFilterOpen}
+          activeGenres={activeGenres}
+          activeTypes={activeTypes}
+          activeMode={activeMode}
+          browsingFromSearch={!!searchQuery.trim()}
+          onApply={(genres, types, mode) => {
+            if (searchQuery.trim()) scheduleSearch("");
+            setActiveGenres(genres);
+            setActiveTypes(types);
+            setActiveMode(mode);
           }}
-          onMobileFilterClick={() => setMobileFilterOpen(true)}
+          onRandomClick={handleRandomClick}
         />
-      </div>
-
-      {/* ── Desktop Unified Compact Toolbar ── */}
-      <div className="hidden md:flex items-center justify-between gap-4 lg:gap-6 px-6 lg:px-10 py-3.5 border-b border-border/50 bg-background/85 dark:bg-background/85 backdrop-blur-2xl sticky top-0 z-30 transition-colors shadow-xs">
-        {/* Left: Source Selector Dropdown / Pill */}
-        <div className="flex items-center gap-2 shrink-0">
-          <OnlineSourceSelector 
-            kind="manga" 
-            variant="secondary" 
-            className="h-11 px-5 bg-card/85 hover:bg-card text-foreground border border-border/60 hover:border-primary/40 rounded-full shadow-xs backdrop-blur-xl text-sm font-bold transition-all cursor-pointer gap-2.5" 
-          />
-        </div>
-
-        {/* Center: Search Bar with Filters & Submit */}
-        <div className="flex-1 max-w-2xl lg:max-w-3xl relative group">
-          <div className="flex items-center bg-card/85 hover:bg-card focus-within:bg-card border border-border/60 focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/15 rounded-2xl p-1.5 transition-all duration-300 shadow-xs backdrop-blur-xl">
-            <Search className="w-5 h-5 text-muted-foreground ml-3.5 shrink-0 transition-colors duration-300 group-focus-within:text-primary stroke-[2.2]" />
-            <input
-              value={searchQuery}
-              onChange={(e) => scheduleSearch(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  const q = searchQuery.trim();
-                  if (q) void handleSearch(1, q);
-                }
-              }}
-              placeholder="Search manga by title or author..."
-              className="w-full bg-transparent border-none outline-none text-sm md:text-base font-semibold text-foreground placeholder:text-muted-foreground/50 focus:ring-0 py-2 px-3.5 h-10 transition-all"
-            />
-
-            {searchQuery && (
-              <AppTooltip content="Clear search" side="bottom">
-                <button
-                  type="button"
-                  onClick={() => {
-                    scheduleSearch("");
-                  }}
-                  aria-label="Clear search"
-                  className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg hover:bg-accent transition-colors mr-1.5 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </AppTooltip>
-            )}
-
-            <div className="flex items-center gap-2 shrink-0 pr-1">
-              <AppTooltip content="Filters" side="bottom">
-                <button
-                  type="button"
-                  onClick={() => setMobileFilterOpen(true)}
-                  aria-label="Filters"
-                  className={cn(
-                    "p-2.5 rounded-xl transition-all flex items-center justify-center cursor-pointer",
-                    isAdvancedFilterActive
-                      ? "bg-primary/20 text-primary hover:bg-primary/30 border border-primary/25 shadow-inner"
-                      : "text-muted-foreground hover:text-foreground hover:bg-secondary/60 bg-transparent"
-                  )}
-                >
-                  <Filter className="w-4 h-4 stroke-[2.2]" />
-                </button>
-              </AppTooltip>
-              <button
-                type="button"
-                onClick={() => {
-                  const q = searchQuery.trim();
-                  if (q) void handleSearch(1, q);
-                }}
-                disabled={displayLoading || !searchQuery.trim()}
-                className="px-5 py-2 text-sm rounded-xl bg-primary text-primary-foreground font-bold hover:bg-primary/90 disabled:opacity-40 transition-all shadow-xs shadow-primary/20 active:scale-95 cursor-pointer h-10"
-              >
-                Search
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Right: Downloads Button */}
-        <div className="flex items-center gap-2 shrink-0">
-          <DownloadsButton />
-        </div>
-      </div>
+      )}
+      <OnlineSearchHeader
+        kind="manga"
+        searchValue={searchQuery}
+        loading={displayLoading}
+        disabled={!hasEnabledMangaSource}
+        disabledMessage="Enable a manga source in Settings → Online Sources."
+        onSearchValueChange={scheduleSearch}
+        onSubmit={() => { if (searchQuery.trim()) void handleSearch(1, searchQuery.trim()); }}
+        hasFilters={isAdvancedFilterActive}
+        onFilters={() => setMobileFilterOpen(true)}
+      />
 
       <div className="px-3 md:px-6 pt-1 md:pt-3 max-w-5xl mx-auto w-full">
         {(isAndroid || !isScreenEmpty || cfPopupDismissed) &&
@@ -2289,20 +2226,6 @@ export function OnlineMangaView() {
 
           {!displayLoading && !hasVisibleSearched && hasEnabledMangaSource && (
             <div className="space-y-4">
-              <MobileFilterSheet
-                open={mobileFilterOpen}
-                onOpenChange={setMobileFilterOpen}
-                activeGenres={activeGenres}
-                activeTypes={activeTypes}
-                activeMode={activeMode}
-                onApply={(g, t, m) => {
-                  setActiveGenres(g);
-                  setActiveTypes(t);
-                  setActiveMode(m);
-                }}
-                onRandomClick={handleRandomClick}
-              />
-
               <div className="flex flex-col xl:flex-row gap-8">
                 {isAdvancedFilterActive ? (
                   <div className="flex-1 w-full flex flex-col items-center">

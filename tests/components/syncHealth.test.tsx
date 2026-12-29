@@ -64,3 +64,31 @@ it('backs up offline, waits for reader close, and removes timers when unmounted'
   expect(sync).toHaveBeenCalledTimes(2);
   expect(SyncClient.ensureBackup).toHaveBeenCalledOnce();
 });
+
+it('coalesces wake events during a slow backup and syncs promptly after a reader closes mid-sync', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('navigator', { onLine: true });
+  let finishBackup!: () => void;
+  let finishSync!: () => void;
+  vi.mocked(SyncClient.ensureBackup).mockImplementationOnce(() =>
+    new Promise(resolve => { finishBackup = () => resolve(['today']); }));
+  const sync = vi.fn(async () => undefined as void).mockImplementationOnce(() =>
+    new Promise<void>(resolve => { finishSync = resolve; }));
+  usePeerSyncStore.setState({ initStore: async () => undefined, autoResumeSync: sync });
+  useReaderStore.setState({ currentBookId: null });
+  const { unmount } = renderHook(usePeerAutoSync);
+  await act(() => vi.advanceTimersByTimeAsync(1600));
+  window.dispatchEvent(new Event('online'));
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  expect(SyncClient.ensureBackup).toHaveBeenCalledOnce();
+  expect(sync).not.toHaveBeenCalled();
+  finishBackup();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(sync).toHaveBeenCalledOnce();
+  useReaderStore.setState({ currentBookId: 42 });
+  useReaderStore.setState({ currentBookId: null });
+  finishSync();
+  await act(() => vi.advanceTimersByTimeAsync(1600));
+  expect(sync).toHaveBeenCalledTimes(2);
+  unmount();
+});
